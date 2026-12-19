@@ -7,6 +7,7 @@ pub mod box_prism;
 pub mod curved;
 pub mod fillet;
 pub mod fillet2d;
+pub mod mech;
 pub mod plate;
 pub mod revol;
 pub mod sweep;
@@ -15,6 +16,7 @@ pub use box_prism::{MakeBox, MakePrism};
 pub use curved::{MakeCone, MakeCylinder, MakeSphere, MakeTorus};
 pub use fillet::{MakeChamferBox, MakeFilletBox, MakeHollowBox};
 pub use fillet2d::{MakeChamferPrism, MakeFilletPrism};
+pub use mech::{MakeHelixSweep, MakeHollowCylinder};
 pub use plate::{AxialHole, MakePlateWithHoles, MakeRoundedRectPrism};
 pub use revol::MakeRevol;
 pub use sweep::{MakeLoft, MakePipe, MakeWedge};
@@ -287,5 +289,31 @@ mod tests {
         assert_eq!(r_f.face_count, 14); // 6 cylinder corners (5 convex + 1 concave) + 6 walls + 2 caps
         assert_eq!(r_f.euler_characteristic, 2);
         validate_solid_geometry(&store, fillet, Tolerance::STANDARD).expect("fillet geom");
+    }
+
+    #[test]
+    fn hollow_cylinder_and_helix_sweep_topology() {
+        let mut store = BRepStore::new();
+        let tube = MakeHollowCylinder::new(Ax3::STANDARD, 3.0, 1.5, 5.0)
+            .build(&mut store)
+            .expect("hollow cyl");
+        let rt = validate_solid(&store, tube).expect("tube rep");
+        assert!(rt.is_closed_manifold);
+        assert_eq!(rt.face_count, 4);
+        validate_solid_geometry(&store, tube, Tolerance::STANDARD).expect("tube geom");
+
+        assert!(
+            MakeHollowCylinder::new(Ax3::STANDARD, 1.0, 2.0, 5.0)
+                .build(&mut store)
+                .is_err()
+        );
+
+        let spring = MakeHelixSweep::new(3.0, 0.35, 1.2, 2.0)
+            .with_resolution(6, 10)
+            .build(&mut store)
+            .expect("helix");
+        let rs = validate_solid(&store, spring).expect("spring rep");
+        assert!(rs.is_closed_manifold);
+        assert_eq!(rs.euler_characteristic, 2);
     }
 }
