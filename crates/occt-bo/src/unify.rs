@@ -148,7 +148,12 @@ fn unify_shell(
             continue;
         }
         let frame = Ax3::from_origin_and_z(group.origin, group.normal);
-        let mut outers: Vec<(Vec<VertexId>, Vec<[f64; 2]>, Vec<Vec<VertexId>>)> = Vec::new();
+        struct OuterLoop {
+            verts: Vec<VertexId>,
+            proj: Vec<[f64; 2]>,
+            holes: Vec<Vec<VertexId>>,
+        }
+        let mut outers: Vec<OuterLoop> = Vec::new();
         let mut holes: Vec<(Vec<VertexId>, Vec<[f64; 2]>)> = Vec::new();
         for lp in loops {
             let proj: Vec<[f64; 2]> = lp
@@ -160,7 +165,11 @@ fn unify_shell(
                 .collect();
             let area2 = signed_area2(&proj);
             if area2 > 1e-12 {
-                outers.push((lp, proj, Vec::new()));
+                outers.push(OuterLoop {
+                    verts: lp,
+                    proj,
+                    holes: Vec::new(),
+                });
             } else if area2 < -1e-12 {
                 holes.push((lp, proj));
             }
@@ -169,25 +178,26 @@ fn unify_shell(
             let test_pt = h_proj[0];
             if let Some(owner) = outers
                 .iter_mut()
-                .find(|(_, op, _)| point_in_poly_2d(test_pt, op))
+                .find(|o| point_in_poly_2d(test_pt, &o.proj))
             {
-                owner.2.push(h_lp);
+                owner.holes.push(h_lp);
             } else if let Some(first) = outers.first_mut() {
-                first.2.push(h_lp);
+                first.holes.push(h_lp);
             }
         }
 
-        for (outer_lp, outer_proj, hole_lps) in outers {
-            let outer_wire = build_wire_from_vertices(store, &outer_lp, edge_cache, v_points, tol)?;
-            let mut inner_wires = Vec::with_capacity(hole_lps.len());
-            for hl in hole_lps {
+        for outer in outers {
+            let outer_wire =
+                build_wire_from_vertices(store, &outer.verts, edge_cache, v_points, tol)?;
+            let mut inner_wires = Vec::with_capacity(outer.holes.len());
+            for hl in outer.holes {
                 inner_wires.push(build_wire_from_vertices(
                     store, &hl, edge_cache, v_points, tol,
                 )?);
             }
             let (mut u0, mut u1) = (f64::INFINITY, f64::NEG_INFINITY);
             let (mut v0, mut v1) = (f64::INFINITY, f64::NEG_INFINITY);
-            for &[u, v] in &outer_proj {
+            for &[u, v] in &outer.proj {
                 u0 = u0.min(u);
                 u1 = u1.max(u);
                 v0 = v0.min(v);

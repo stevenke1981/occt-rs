@@ -6,12 +6,14 @@
 pub mod box_prism;
 pub mod curved;
 pub mod fillet;
+pub mod plate;
 pub mod revol;
 pub mod sweep;
 
 pub use box_prism::{MakeBox, MakePrism};
 pub use curved::{MakeCone, MakeCylinder, MakeSphere, MakeTorus};
 pub use fillet::{MakeChamferBox, MakeFilletBox, MakeHollowBox};
+pub use plate::{AxialHole, MakePlateWithHoles, MakeRoundedRectPrism};
 pub use revol::MakeRevol;
 pub use sweep::{MakeLoft, MakePipe, MakeWedge};
 
@@ -226,5 +228,29 @@ mod tests {
         assert!(r_h.is_closed_manifold);
         assert_eq!(r_h.euler_characteristic, 4);
         validate_solid_geometry(&store, hollow, Tolerance::STANDARD).expect("hollow geom");
+    }
+
+    #[test]
+    fn bolt_plate_and_rounded_rect_prism_topology() {
+        let mut store = BRepStore::new();
+        let plate = MakePlateWithHoles::bolt_plate(10.0, 8.0, 1.5, 1.5, 0.5)
+            .build(&mut store)
+            .expect("bolt plate");
+        let r_p = validate_solid(&store, plate).expect("plate rep");
+        assert!(
+            r_p.is_closed_manifold,
+            "open={} nm={}",
+            r_p.open_edges, r_p.non_manifold_edges
+        );
+        assert_eq!(r_p.face_count, 10); // 6 outer planes + 4 cylinder bores
+        validate_solid_geometry(&store, plate, Tolerance::STANDARD).expect("plate geom");
+
+        let rrect = MakeRoundedRectPrism::new(Point3::ORIGIN, 6.0, 4.0, 2.0, 0.8, true)
+            .build(&mut store)
+            .expect("rrect");
+        let r_r = validate_solid(&store, rrect).expect("rrect rep");
+        assert!(r_r.is_closed_manifold);
+        assert_eq!(r_r.euler_characteristic, 2);
+        validate_solid_geometry(&store, rrect, Tolerance::STANDARD).expect("rrect geom");
     }
 }
