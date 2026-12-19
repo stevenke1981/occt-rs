@@ -28,15 +28,19 @@ impl StepEmitter {
         }
     }
 
-    fn emit(&mut self, entity: &str) -> u64 {
+    fn emit_args(&mut self, args: std::fmt::Arguments<'_>) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
-        let _ = writeln!(self.data, "#{id} = {entity};");
+        let _ = writeln!(self.data, "#{id} = {args};");
         id
     }
 
+    fn emit(&mut self, entity: &str) -> u64 {
+        self.emit_args(format_args!("{entity}"))
+    }
+
     fn cartesian_point(&mut self, p: Point3) -> u64 {
-        self.emit(&format!(
+        self.emit_args(format_args!(
             "CARTESIAN_POINT('',({:.8},{:.8},{:.8}))",
             p.x, p.y, p.z
         ))
@@ -44,14 +48,17 @@ impl StepEmitter {
 
     fn direction(&mut self, d: Dir3) -> u64 {
         let v = d.as_vec();
-        self.emit(&format!("DIRECTION('',({:.8},{:.8},{:.8}))", v.x, v.y, v.z))
+        self.emit_args(format_args!(
+            "DIRECTION('',({:.8},{:.8},{:.8}))",
+            v.x, v.y, v.z
+        ))
     }
 
     fn axis2_placement(&mut self, frame: Ax3) -> u64 {
         let pt = self.cartesian_point(frame.origin);
         let z = self.direction(frame.z_dir);
         let x = self.direction(frame.x_dir);
-        self.emit(&format!("AXIS2_PLACEMENT_3D('',#{pt},#{z},#{x})"))
+        self.emit_args(format_args!("AXIS2_PLACEMENT_3D('',#{pt},#{z},#{x})"))
     }
 
     fn vertex_point(&mut self, store: &BRepStore, vid: VertexId) -> KernelResult<u64> {
