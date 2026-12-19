@@ -10,6 +10,7 @@ occt-core = { path = "../occt-core" }
 occt-geom = { path = "../occt-geom" }
 occt-math = { path = "../occt-math" }
 occt-mesh = { path = "../occt-mesh" }
+occt-prim = { path = "../occt-prim" }
 occt-topo = { path = "../occt-topo" }
 
 [lints]

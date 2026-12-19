@@ -31,7 +31,7 @@ use occt_mesh::{
 };
 use occt_topo::{BRepStore, EdgeId, Orientation, SolidId, WireId};
 
-pub use occt_bo::BooleanOp;
+pub use occt_bo::{BooleanOp, boolean_solids_exact};
 pub use occt_topo::{circular_pattern, linear_pattern, mirror_solid, transform_solid};
 
 /// Slices a B-Rep solid with a plane `(origin, normal)`, returning stitched contour polylines.

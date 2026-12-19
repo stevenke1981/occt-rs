@@ -14,20 +14,29 @@ use occt_topo::{
     VertexId, Wire, WireId,
 };
 
+mod tree;
 use crate::step::{StepDocument, StepEntity, parse_step};
+use crate::step_units::{Contexts, Units, invalid};
+pub use tree::read_step_assembly;
 
 /// Parses an analytic ISO 10303-21 STEP AP214 B-Rep solid (`MANIFOLD_SOLID_BREP` or `BREP_WITH_VOIDS`)
 /// directly into a `BRepStore` using descriptor-backed evaluatable curves and surfaces.
 pub fn read_step_solid(input: &str, store: &mut BRepStore) -> KernelResult<SolidId> {
-    load_solids(&parse_step(input)?, store, true)?
+    let doc = parse_step(input)?;
+    if doc.is_assembly() {
+        return doc
+            .load_solids(store)?
+            .into_iter()
+            .next()
+            .ok_or_else(no_solids);
+    }
+    load_solids(&doc, store, true)?
         .into_iter()
         .next()
         .ok_or_else(no_solids)
 }
 
-/// Loads all explicit analytic solid entities in file order, sharing the entity
-/// and topology caches. Geometry must already be placed in world coordinates.
-/// This does not resolve assembly instance transforms or product hierarchy.
+/// Loads explicit analytic solids or placed assembly occurrences in millimetres.
 /// On a load error the store may contain entities created before the error.
 pub fn read_step_solids(input: &str, store: &mut BRepStore) -> KernelResult<Vec<SolidId>> {
     parse_step(input)?.load_solids(store)
@@ -43,6 +52,11 @@ fn no_solids() -> KernelError {
 impl StepDocument {
     /// As [`read_step_solids`], reusing a parsed document.
     pub fn load_solids(&self, store: &mut BRepStore) -> KernelResult<Vec<SolidId>> {
+        if self.is_assembly() {
+            let asm = self.load_assembly(store)?;
+            let (_, placed) = asm.build_compound(store)?;
+            return Ok(placed.into_iter().map(|part| part.solid).collect());
+        }
         let solids = load_solids(self, store, false)?;
         if solids.is_empty() {
             return Err(no_solids());
@@ -56,23 +70,7 @@ fn load_solids(
     store: &mut BRepStore,
     first_only: bool,
 ) -> KernelResult<Vec<SolidId>> {
-    let entities = doc.entities.iter().map(|e| (e.id, e)).collect();
-    let mut loader = StepLoader {
-        entities,
-        vertices: HashMap::new(),
-        edges: HashMap::new(),
-        // Older occt-rs files wrote every bound as forward even when the
-        // stored loop was relative to a reversed surface.
-        legacy_bounds: doc.header_description.contains("occt-rs")
-            && !doc.entities.iter().any(|e| {
-                matches!(e.entity_type.as_str(), "FACE_BOUND" | "FACE_OUTER_BOUND")
-                    && e.params.ends_with(".F.")
-            }),
-        wires: HashMap::new(),
-        faces: HashMap::new(),
-        shells: HashMap::new(),
-    };
-
+    let mut loader = StepLoader::new(doc)?;
     let mut solids = Vec::new();
     for ent in &doc.entities {
         if matches!(
@@ -90,6 +88,8 @@ fn load_solids(
 
 struct StepLoader<'a> {
     entities: HashMap<u64, &'a StepEntity>,
+    contexts: Contexts,
+    units: Units,
     vertices: HashMap<u64, VertexId>,
     edges: HashMap<u64, EdgeId>,
     legacy_bounds: bool,
@@ -99,7 +99,51 @@ struct StepLoader<'a> {
 }
 
 impl<'a> StepLoader<'a> {
+    fn new(doc: &'a StepDocument) -> KernelResult<Self> {
+        if doc.entities.iter().any(|e| e.entity_type == "FACETED_BREP") {
+            return Err(invalid("cannot combine faceted and analytic STEP solids"));
+        }
+        let entities: HashMap<_, _> = doc.entities.iter().map(|e| (e.id, e)).collect();
+        if entities.len() != doc.entities.len() {
+            return Err(invalid("duplicate STEP entity number"));
+        }
+        Ok(Self {
+            contexts: Contexts::resolve(doc, &entities)?,
+            units: Units::default(),
+            entities,
+            vertices: HashMap::new(),
+            edges: HashMap::new(),
+            // Older occt-rs files wrote every bound as forward even when the
+            // stored loop was relative to a reversed surface.
+            legacy_bounds: doc.header_description.contains("occt-rs")
+                && !doc.entities.iter().any(|e| {
+                    matches!(e.entity_type.as_str(), "FACE_BOUND" | "FACE_OUTER_BOUND")
+                        && e.params.ends_with(".F.")
+                }),
+            wires: HashMap::new(),
+            faces: HashMap::new(),
+            shells: HashMap::new(),
+        })
+    }
+    fn use_units(&mut self, units: Units) {
+        if units != self.units {
+            self.vertices.clear();
+            self.edges.clear();
+            self.wires.clear();
+            self.faces.clear();
+            self.shells.clear();
+            self.units = units;
+        }
+    }
     fn load_solid(&mut self, solid: &StepEntity, store: &mut BRepStore) -> KernelResult<SolidId> {
+        self.use_units(
+            self.contexts
+                .solids
+                .get(&solid.id)
+                .copied()
+                .or(self.contexts.fallback)
+                .unwrap_or_default(),
+        );
         let args = split_top_level_args(&solid.params);
         let outer_ref = parse_ref(args.get(1).copied().unwrap_or(""))?;
         let outer_shell = self.load_shell(outer_ref, store)?;
@@ -137,7 +181,15 @@ impl<'a> StepLoader<'a> {
             return Err(expected_err("CARTESIAN_POINT", &ent.entity_type, id));
         }
         let t = parse_vec3_tuple(&ent.params)?;
-        Ok(Point3::new(t[0], t[1], t[2]))
+        let p = Point3::new(
+            t[0] * self.units.mm,
+            t[1] * self.units.mm,
+            t[2] * self.units.mm,
+        );
+        if !p.is_finite() {
+            return Err(invalid("non-finite converted point"));
+        }
+        Ok(p)
     }
 
     fn load_dir(&self, id: u64) -> KernelResult<Dir3> {
@@ -167,11 +219,15 @@ impl<'a> StepLoader<'a> {
             Some(s) if s != "$" && !s.is_empty() => Some(self.load_dir(parse_ref(s)?)?),
             _ => None,
         };
-        Ok(match x_opt {
-            Some(x) => Ax3::try_from_origin_z_x(origin, z_dir, x)
-                .unwrap_or_else(|| Ax3::from_origin_and_z(origin, z_dir)),
-            None => Ax3::from_origin_and_z(origin, z_dir),
-        })
+        let x = x_opt.unwrap_or_else(|| {
+            if z_dir.cross(Dir3::X).norm() <= 1e-12 {
+                Dir3::Y
+            } else {
+                Dir3::X
+            }
+        });
+        Ax3::try_from_origin_z_x(origin, z_dir, x)
+            .ok_or_else(|| invalid(format!("collinear placement axes #{id}")))
     }
 
     fn load_vertex(&mut self, id: u64, store: &mut BRepStore) -> KernelResult<VertexId> {
@@ -215,9 +271,12 @@ impl<'a> StepLoader<'a> {
         let p_start = store.vertex(v_start)?.point;
         let p_end = store.vertex(v_end)?.point;
 
-        let (curve, range): (Arc<dyn Curve3d>, ParamRange) = if let Some(nurbs) =
+        let (curve, range): (Arc<dyn Curve3d>, ParamRange) = if let Some(mut nurbs) =
             crate::step_nurbs::try_parse_nurbs_curve(self.entity(geom_ref)?, &self.entities)?
         {
+            for p in &mut nurbs.control_points {
+                *p = occt_math::Trsf::uniform_scale(self.units.mm).apply_point(*p);
+            }
             let c = RawNurbsCurve3d::try_new(nurbs)?;
             let r = c.domain();
             (Arc::new(c), r)
@@ -270,7 +329,8 @@ impl<'a> StepLoader<'a> {
                     frame.y_dir = -frame.y_dir;
                     frame.z_dir = -frame.z_dir;
                 }
-                let radius = parse_f64(args.get(2).copied().unwrap_or(""), "CIRCLE radius")?;
+                let radius =
+                    parse_f64(args.get(2).copied().unwrap_or(""), "CIRCLE radius")? * self.units.mm;
                 let range = conic_param_range(&frame, p_start, p_end, radius, radius)?;
                 Ok((CurveDescriptor::Circle { frame, radius }, range))
             }
@@ -280,8 +340,10 @@ impl<'a> StepLoader<'a> {
                     frame.y_dir = -frame.y_dir;
                     frame.z_dir = -frame.z_dir;
                 }
-                let major = parse_f64(args.get(2).copied().unwrap_or(""), "ELLIPSE major")?;
-                let minor = parse_f64(args.get(3).copied().unwrap_or(""), "ELLIPSE minor")?;
+                let major =
+                    parse_f64(args.get(2).copied().unwrap_or(""), "ELLIPSE major")? * self.units.mm;
+                let minor =
+                    parse_f64(args.get(3).copied().unwrap_or(""), "ELLIPSE minor")? * self.units.mm;
                 let range = conic_param_range(&frame, p_start, p_end, major, minor)?;
                 Ok((
                     CurveDescriptor::Ellipse {
@@ -348,21 +410,27 @@ impl<'a> StepLoader<'a> {
             "PLANE" => Ok(SurfaceDescriptor::Plane { frame }),
             "CYLINDRICAL_SURFACE" => Ok(SurfaceDescriptor::Cylinder {
                 frame,
-                radius: parse_f64(args.get(2).copied().unwrap_or(""), "CYLINDER radius")?,
+                radius: parse_f64(args.get(2).copied().unwrap_or(""), "CYLINDER radius")?
+                    * self.units.mm,
             }),
             "CONICAL_SURFACE" => Ok(SurfaceDescriptor::Cone {
                 frame,
-                ref_radius: parse_f64(args.get(2).copied().unwrap_or(""), "CONE ref_radius")?,
-                semi_angle: parse_f64(args.get(3).copied().unwrap_or(""), "CONE semi_angle")?,
+                ref_radius: parse_f64(args.get(2).copied().unwrap_or(""), "CONE ref_radius")?
+                    * self.units.mm,
+                semi_angle: parse_f64(args.get(3).copied().unwrap_or(""), "CONE semi_angle")?
+                    * self.units.rad,
             }),
             "SPHERICAL_SURFACE" => Ok(SurfaceDescriptor::Sphere {
                 frame,
-                radius: parse_f64(args.get(2).copied().unwrap_or(""), "SPHERE radius")?,
+                radius: parse_f64(args.get(2).copied().unwrap_or(""), "SPHERE radius")?
+                    * self.units.mm,
             }),
             "TOROIDAL_SURFACE" => Ok(SurfaceDescriptor::Torus {
                 frame,
-                major_radius: parse_f64(args.get(2).copied().unwrap_or(""), "TORUS major")?,
-                minor_radius: parse_f64(args.get(3).copied().unwrap_or(""), "TORUS minor")?,
+                major_radius: parse_f64(args.get(2).copied().unwrap_or(""), "TORUS major")?
+                    * self.units.mm,
+                minor_radius: parse_f64(args.get(3).copied().unwrap_or(""), "TORUS minor")?
+                    * self.units.mm,
             }),
             other => Err(KernelError::UnsupportedOperation {
                 detail: format!("unsupported STEP surface entity '{other}' (#{id})"),
@@ -407,9 +475,12 @@ impl<'a> StepLoader<'a> {
                 detail: format!("ADVANCED_FACE #{id} has no face bounds"),
             })?;
 
-        let surf: Arc<dyn Surface> = if let Some(nurbs) =
+        let surf: Arc<dyn Surface> = if let Some(mut nurbs) =
             crate::step_nurbs::try_parse_nurbs_surface(self.entity(surf_ref)?, &self.entities)?
         {
+            for p in nurbs.control_grid.iter_mut().flatten() {
+                *p = occt_math::Trsf::uniform_scale(self.units.mm).apply_point(*p);
+            }
             Arc::new(RawNurbsSurface::try_new(nurbs)?)
         } else {
             let desc = self.load_surface_desc(surf_ref)?;
@@ -460,12 +531,12 @@ fn conic_param_range(
     major: f64,
     minor: f64,
 ) -> KernelResult<ParamRange> {
-    if p_start.is_equal(p_end, Tolerance::STANDARD) {
-        return ParamRange::try_new(0.0, TAU);
-    }
     let (x0, y0, _) = frame.to_local_coords(p_start);
-    let (x1, y1, _) = frame.to_local_coords(p_end);
     let a0 = (y0 / minor).atan2(x0 / major);
+    if p_start.is_equal(p_end, Tolerance::STANDARD) {
+        return ParamRange::try_new(a0, a0 + TAU);
+    }
+    let (x1, y1, _) = frame.to_local_coords(p_end);
     let mut a1 = (y1 / minor).atan2(x1 / major);
     if a1 <= a0 {
         a1 += TAU;

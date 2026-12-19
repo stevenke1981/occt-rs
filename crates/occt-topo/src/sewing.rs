@@ -259,11 +259,9 @@ fn weld_vertex(
     }
     let v = *store.vertex(vid)?;
     let p = v.point;
-    let base = [
-        (p.x * inv).round() as i64,
-        (p.y * inv).round() as i64,
-        (p.z * inv).round() as i64,
-    ];
+    let base = p
+        .to_array()
+        .map(|x| ((x * inv).round() as i64).clamp(i64::MIN + 1, i64::MAX - 1));
     for dx in -1..=1 {
         for dy in -1..=1 {
             for dz in -1..=1 {

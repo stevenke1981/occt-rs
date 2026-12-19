@@ -7,10 +7,11 @@ use std::process::ExitCode;
 
 use occt_rs::core::{KernelError, KernelResult, TessellationParams, TriangleMesh};
 use occt_rs::io::{
-    SvgOptions, ViewDir, parse_step, read_obj, read_ply, read_step_faceted_mesh, read_stl_ascii,
-    read_stl_binary, render_contours_svg, render_mesh_svg, write_3mf, write_dxf_contours,
-    write_gltf, write_iges_solid_wireframe, write_obj, write_ply_binary, write_step_from_mesh,
-    write_step_solid, write_step_solids, write_stl_ascii, write_stl_binary,
+    StepLengthUnit, SvgOptions, ViewDir, parse_step, read_obj, read_ply, read_step_assembly,
+    read_step_faceted_mesh, read_stl_ascii, read_stl_binary, render_contours_svg, render_mesh_svg,
+    write_3mf, write_dxf_contours, write_gltf, write_iges_solid_wireframe, write_obj,
+    write_ply_binary, write_step_assembly_in_unit, write_step_from_mesh, write_step_solid,
+    write_step_solids_in_unit, write_stl_ascii, write_stl_binary,
 };
 use occt_rs::math::{Ax3, Dir3, Point3, Tolerance};
 use occt_rs::mesh::{
@@ -98,6 +99,8 @@ fn run(args: &[String]) -> KernelResult<()> {
         "slice" => cmd_slice(rest),
         "render" => cmd_render(rest),
         "inspect" => cmd_inspect(rest),
+        "boolean" => cmd_boolean(rest),
+        "assembly" => cmd_assembly(rest),
         "convert" => cmd_convert(rest),
         "-h" | "--help" | "help" => {
             print_usage();
@@ -292,31 +295,150 @@ fn cmd_inspect(args: &[String]) -> KernelResult<()> {
     Ok(())
 }
 
-fn cmd_convert(args: &[String]) -> KernelResult<()> {
-    let [in_str, out_str] = args else {
+fn cmd_boolean(args: &[String]) -> KernelResult<()> {
+    use occt_rs::{
+        BooleanOp, boolean_solids_exact,
+        io::{read_step_solids, write_step_solids},
+    };
+    let usage = || KernelError::InvalidParameter {
+        context: "cli boolean",
+        detail: "usage: occt-rs boolean <cut|fuse|common> <a.step> <b.step> <output.step>".into(),
+    };
+    let [op, left, right, out] = args else {
+        return Err(usage());
+    };
+    let op = match op.as_str() {
+        "cut" => BooleanOp::Cut,
+        "fuse" => BooleanOp::Fuse,
+        "common" => BooleanOp::Common,
+        _ => return Err(usage()),
+    };
+    if !is_step(Path::new(out)) {
+        return Err(usage());
+    }
+    let mut store = BRepStore::new();
+    let mut read_one = |name: &str| -> KernelResult<SolidId> {
+        let ids = read_step_solids(&read_text(Path::new(name))?, &mut store)?;
+        let [id] = ids.as_slice() else {
+            return Err(KernelError::InvalidParameter {
+                context: "cli boolean",
+                detail: format!(
+                    "expected one solid per input, found {} in {name}",
+                    ids.len()
+                ),
+            });
+        };
+        Ok(*id)
+    };
+    let a = read_one(left)?;
+    let b = read_one(right)?;
+    let ids = boolean_solids_exact(&mut store, a, b, op, Tolerance::STANDARD)?;
+    if ids.is_empty() {
+        return Err(KernelError::UnsupportedOperation {
+            detail: "empty Boolean result, no solid STEP file written".into(),
+        });
+    }
+    write_text(Path::new(out), &write_step_solids(&store, &ids, "boolean")?)?;
+    println!("Exact {op:?}: {} solid(s)", ids.len());
+    Ok(())
+}
+
+fn cmd_assembly(args: &[String]) -> KernelResult<()> {
+    let [input] = args else {
         return Err(KernelError::InvalidParameter {
-            context: "cli convert",
-            detail: "usage: occt-rs convert <input> <output>".to_owned(),
+            context: "assembly",
+            detail: "usage: occt-rs assembly <input.step>".into(),
         });
     };
-    let (brep, mesh) = load_mesh(Path::new(in_str))?;
+    let mut store = BRepStore::new();
+    let assembly = read_step_assembly(&read_text(Path::new(input))?, &mut store)?;
+    fn show(nodes: &[occt_rs::topo::AssemblyNode], parent: occt_rs::math::Trsf, depth: usize) {
+        for node in nodes {
+            let world = parent.compose(&node.local_transform);
+            let p = world.apply_point(Point3::ORIGIN);
+            let kind = if node.solid.is_some() {
+                "part"
+            } else {
+                "group"
+            };
+            println!(
+                "{}{kind} {:?} origin_mm=({:.6}, {:.6}, {:.6})",
+                "  ".repeat(depth),
+                node.name,
+                p.x,
+                p.y,
+                p.z
+            );
+            show(&node.children, world, depth + 1);
+        }
+    }
+    println!(
+        "Assembly {:?} ({} parts)",
+        assembly.name,
+        assembly.flatten().len()
+    );
+    show(&assembly.roots, occt_rs::math::Trsf::IDENTITY, 1);
+    Ok(())
+}
+
+fn is_step(path: &Path) -> bool {
+    path.extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case("step") || s.eq_ignore_ascii_case("stp"))
+}
+
+fn cmd_convert(args: &[String]) -> KernelResult<()> {
+    let usage = || {
+        KernelError::InvalidParameter{context:"cli convert",detail:"usage: occt-rs convert <input> <output> [--unit mm|cm|m|in|ft] (units require analytic STEP input and output)".into()}
+    };
+    let ([in_str, out_str], unit) = match args {
+        [i, o] => ([i, o], None),
+        [i, o, flag, unit] if flag == "--unit" => (
+            [i, o],
+            Some(match unit.as_str() {
+                "mm" => StepLengthUnit::Millimetre,
+                "cm" => StepLengthUnit::Centimetre,
+                "m" => StepLengthUnit::Metre,
+                "in" => StepLengthUnit::Inch,
+                "ft" => StepLengthUnit::Foot,
+                _ => return Err(usage()),
+            }),
+        ),
+        _ => return Err(usage()),
+    };
     let out_path = Path::new(out_str);
     let name = out_path
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("converted");
-    if let Some((store, solids)) = brep
-        && matches!(
-            out_path
-                .extension()
-                .and_then(|e| e.to_str())
-                .map(str::to_ascii_lowercase)
-                .as_deref(),
-            Some("step" | "stp")
-        )
-    {
-        return write_text(out_path, &write_step_solids(&store, &solids, name)?);
+    let input = Path::new(in_str);
+    if is_step(input) && is_step(out_path) {
+        let doc = parse_step(&read_text(input)?)?;
+        let mut store = BRepStore::new();
+        if doc.is_assembly() {
+            let asm = doc.load_assembly(&mut store)?;
+            return write_text(
+                out_path,
+                &write_step_assembly_in_unit(&store, &asm, unit.unwrap_or_default())?,
+            );
+        }
+        if doc.entities.iter().any(|e| {
+            matches!(
+                e.entity_type.as_str(),
+                "MANIFOLD_SOLID_BREP" | "BREP_WITH_VOIDS"
+            )
+        }) {
+            let ids = doc.load_solids(&mut store)?;
+            return write_text(
+                out_path,
+                &write_step_solids_in_unit(&store, &ids, name, unit.unwrap_or_default())?,
+            );
+        }
     }
+    if unit.is_some() {
+        return Err(usage());
+    }
+    let (_, mesh) = load_mesh(input)?;
     let ext = out_path
         .extension()
         .and_then(|e| e.to_str())
@@ -519,6 +641,8 @@ fn print_usage() {
            occt-rs principal <input>\n\
            occt-rs render <input> <out.svg> [iso|front|top|right]\n\
            occt-rs inspect <input.(step|stp|stl|obj|ply)>\n\
-           occt-rs convert <input> <output> (including .3mf)"
+           occt-rs boolean <cut|fuse|common> <a.step> <b.step> <output.step>\n\
+           occt-rs assembly <input.step>\n\
+           occt-rs convert <input> <output> [--unit mm|cm|m|in|ft] (units for STEP to STEP, .3mf export supported)"
     );
 }

@@ -18,6 +18,8 @@ use occt_topo::{
 };
 
 pub mod clip;
+mod exact;
+pub use exact::boolean_solids_exact;
 pub mod multi;
 pub mod unify;
 

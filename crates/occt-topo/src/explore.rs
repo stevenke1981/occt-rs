@@ -211,21 +211,15 @@ pub fn make_planar_face(
             detail: "outer wire needs at least 3 distinct vertices".to_owned(),
         });
     }
-    let mut newell = Vec3::ZERO;
-    for i in 0..pts.len() {
-        let a = pts[i];
-        let b = pts[(i + 1) % pts.len()];
-        newell = newell
-            + Vec3::new(
-                (a.y - b.y) * (a.z + b.z),
-                (a.z - b.z) * (a.x + b.x),
-                (a.x - b.x) * (a.y + b.y),
-            );
-    }
-    let normal = Dir3::try_from_vec(newell).ok_or(KernelError::DegenerateGeometry {
+    // Accumulate oriented area about a local origin. A thin wire far from
+    // the world origin can otherwise lose its normal to cancellation.
+    let origin = pts[0];
+    let area = pts[1..].windows(2).fold(Vec3::ZERO, |sum, pair| {
+        sum + (pair[0] - origin).cross(pair[1] - origin)
+    });
+    let normal = Dir3::try_from_vec(area).ok_or(KernelError::DegenerateGeometry {
         context: "make_planar_face(degenerate outer wire)",
     })?;
-    let origin = pts[0];
     if pts
         .iter()
         .any(|&p| (p - origin).dot(normal.as_vec()).abs() > tol * 100.0)

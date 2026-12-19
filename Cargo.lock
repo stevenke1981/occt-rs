@@ -10,6 +10,7 @@ dependencies = [
  "occt-geom",
  "occt-math",
  "occt-mesh",
+ "occt-prim",
  "occt-topo",
 ]
 

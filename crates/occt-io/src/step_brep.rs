@@ -11,7 +11,23 @@ use occt_topo::{BRepStore, EdgeId, Orientation, ShellId, SolidId, VertexId, Wire
 use crate::step::{escape_step_string, extract_cartesian_points, parse_step};
 use crate::step_nurbs::{format_nurbs_curve_entity, format_nurbs_surface_entity};
 
+use crate::StepLengthUnit;
+
+#[derive(Clone, Copy)]
+pub(crate) struct StepContext {
+    product_ctx: u64,
+    def_ctx: u64,
+    pub context: u64,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Product {
+    pub definition: u64,
+    pub rep: u64,
+}
+
 pub(crate) struct StepEmitter {
+    unit: StepLengthUnit,
     next_id: u64,
     pub(crate) data: String,
     vertices: HashMap<VertexId, u64>,
@@ -19,8 +35,9 @@ pub(crate) struct StepEmitter {
 }
 
 impl StepEmitter {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(unit: StepLengthUnit) -> Self {
         Self {
+            unit,
             next_id: 1,
             data: String::new(),
             vertices: HashMap::new(),
@@ -39,9 +56,7 @@ impl StepEmitter {
         self.emit_args(format_args!("{entity}"))
     }
 
-    // STEPControl_Reader transfers product roots. Unreferenced B-Rep entities
-    // alone can parse successfully but leave the reader with zero shapes.
-    fn product_roots(&mut self, name: &str, solids: &[u64]) {
+    pub(crate) fn context(&mut self) -> StepContext {
         let app = self
             .emit("APPLICATION_CONTEXT('core data for automotive mechanical design processes')");
         self.emit(&format!("APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,#{app})"));
@@ -49,26 +64,77 @@ impl StepEmitter {
         let def_ctx = self.emit(&format!(
             "PRODUCT_DEFINITION_CONTEXT('part definition',#{app},'design')"
         ));
-        let length = self.emit("(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.))");
+
+        let length = match self.unit {
+            StepLengthUnit::Millimetre => {
+                self.emit("(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.))")
+            }
+            StepLengthUnit::Centimetre => {
+                self.emit("(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.CENTI.,.METRE.))")
+            }
+            StepLengthUnit::Metre => self.emit("(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT($,.METRE.))"),
+            u => {
+                let name = if u == StepLengthUnit::Inch {
+                    "INCH"
+                } else {
+                    "FOOT"
+                };
+                let base = self.emit("(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.))");
+                let factor = self.emit(&format!(
+                    "LENGTH_MEASURE_WITH_UNIT({},#{base})",
+                    u.millimetres()
+                ));
+                let dims = self.emit("DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.)");
+                self.emit(&format!(
+                    "(CONVERSION_BASED_UNIT('{name}',#{factor}) LENGTH_UNIT() NAMED_UNIT(#{dims}))"
+                ))
+            }
+        };
+        let accuracy = 1e-7 / self.unit.millimetres();
         let angle = self.emit("(NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.))");
         let solid_angle = self.emit("(NAMED_UNIT(*) SI_UNIT($,.STERADIAN.) SOLID_ANGLE_UNIT())");
-        let uncertainty = self.emit(&format!("UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-7),#{length},'distance_accuracy_value','')"));
+        let uncertainty = self.emit(&format!("UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE({accuracy:.15E}),#{length},'distance_accuracy_value','')"));
         let context = self.emit(&format!("(GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#{uncertainty})) GLOBAL_UNIT_ASSIGNED_CONTEXT((#{length},#{angle},#{solid_angle})) REPRESENTATION_CONTEXT('','3D'))"));
-        for (i, solid) in solids.iter().enumerate() {
-            let product = self.emit(&format!("PRODUCT('part_{i}','{name}','',(#{product_ctx}))"));
-            let formation = self.emit(&format!("PRODUCT_DEFINITION_FORMATION('','',#{product})"));
-            let definition = self.emit(&format!(
-                "PRODUCT_DEFINITION('design','',#{formation},#{def_ctx})"
-            ));
-            let shape = self.emit(&format!("PRODUCT_DEFINITION_SHAPE('','',#{definition})"));
-            let rep = self.emit(&format!(
-                "ADVANCED_BREP_SHAPE_REPRESENTATION('',(#{solid}),#{context})"
-            ));
-            self.emit(&format!("SHAPE_DEFINITION_REPRESENTATION(#{shape},#{rep})"));
-            self.emit(&format!(
-                "PRODUCT_RELATED_PRODUCT_CATEGORY('part',$,(#{product}))"
-            ));
+
+        StepContext {
+            product_ctx,
+            def_ctx,
+            context,
         }
+    }
+
+    pub(crate) fn product(
+        &mut self,
+        ctx: StepContext,
+        name: &str,
+        items: &str,
+        part: bool,
+    ) -> Product {
+        let StepContext {
+            product_ctx,
+            def_ctx,
+            context,
+        } = ctx;
+        let i = self.next_id;
+        let product = self.emit(&format!(
+            "PRODUCT('product_{i}','{name}','',(#{product_ctx}))"
+        ));
+        let formation = self.emit(&format!("PRODUCT_DEFINITION_FORMATION('','',#{product})"));
+        let definition = self.emit(&format!(
+            "PRODUCT_DEFINITION('design','',#{formation},#{def_ctx})"
+        ));
+        let shape = self.emit(&format!("PRODUCT_DEFINITION_SHAPE('','',#{definition})"));
+        let kind = if part {
+            "ADVANCED_BREP_SHAPE_REPRESENTATION"
+        } else {
+            "SHAPE_REPRESENTATION"
+        };
+        let rep = self.emit(&format!("{kind}('',({items}),#{context})"));
+        self.emit(&format!("SHAPE_DEFINITION_REPRESENTATION(#{shape},#{rep})"));
+        self.emit(&format!(
+            "PRODUCT_RELATED_PRODUCT_CATEGORY('part',$,(#{product}))"
+        ));
+        Product { definition, rep }
     }
 
     pub(crate) fn emit_solid(
@@ -98,21 +164,24 @@ impl StepEmitter {
     }
 
     fn cartesian_point(&mut self, p: Point3) -> u64 {
+        let mm = self.unit.millimetres();
         self.emit_args(format_args!(
-            "CARTESIAN_POINT('',({:.8},{:.8},{:.8}))",
-            p.x, p.y, p.z
+            "CARTESIAN_POINT('',({:.15E},{:.15E},{:.15E}))",
+            p.x / mm,
+            p.y / mm,
+            p.z / mm
         ))
     }
 
     fn direction(&mut self, d: Dir3) -> u64 {
         let v = d.as_vec();
         self.emit_args(format_args!(
-            "DIRECTION('',({:.8},{:.8},{:.8}))",
+            "DIRECTION('',({:.15E},{:.15E},{:.15E}))",
             v.x, v.y, v.z
         ))
     }
 
-    fn axis2_placement(&mut self, frame: Ax3) -> u64 {
+    pub(crate) fn axis2_placement(&mut self, frame: Ax3) -> u64 {
         let pt = self.cartesian_point(frame.origin);
         let z = self.direction(frame.z_dir);
         let x = self.direction(frame.x_dir);
@@ -157,7 +226,8 @@ impl StepEmitter {
             }
             Some(CurveDescriptor::Circle { frame, radius }) => {
                 let ax = self.axis2_placement(frame);
-                self.emit(&format!("CIRCLE('',#{ax},{radius:.8})"))
+                let radius = radius / self.unit.millimetres();
+                self.emit(&format!("CIRCLE('',#{ax},{radius:.15E})"))
             }
             Some(CurveDescriptor::Ellipse {
                 frame,
@@ -165,8 +235,10 @@ impl StepEmitter {
                 minor_radius,
             }) => {
                 let ax = self.axis2_placement(frame);
+                let major_radius = major_radius / self.unit.millimetres();
+                let minor_radius = minor_radius / self.unit.millimetres();
                 self.emit(&format!(
-                    "ELLIPSE('',#{ax},{major_radius:.8},{minor_radius:.8})"
+                    "ELLIPSE('',#{ax},{major_radius:.15E},{minor_radius:.15E})"
                 ))
             }
             _ => {
@@ -225,7 +297,8 @@ impl StepEmitter {
             }
             SurfaceDescriptor::Cylinder { frame, radius } => {
                 let ax = self.axis2_placement(frame);
-                self.emit(&format!("CYLINDRICAL_SURFACE('',#{ax},{radius:.8})"))
+                let radius = radius / self.unit.millimetres();
+                self.emit(&format!("CYLINDRICAL_SURFACE('',#{ax},{radius:.15E})"))
             }
             SurfaceDescriptor::Cone {
                 frame,
@@ -233,13 +306,15 @@ impl StepEmitter {
                 semi_angle,
             } => {
                 let ax = self.axis2_placement(frame);
+                let ref_radius = ref_radius / self.unit.millimetres();
                 self.emit(&format!(
-                    "CONICAL_SURFACE('',#{ax},{ref_radius:.8},{semi_angle:.8})"
+                    "CONICAL_SURFACE('',#{ax},{ref_radius:.15E},{semi_angle:.15E})"
                 ))
             }
             SurfaceDescriptor::Sphere { frame, radius } => {
                 let ax = self.axis2_placement(frame);
-                self.emit(&format!("SPHERICAL_SURFACE('',#{ax},{radius:.8})"))
+                let radius = radius / self.unit.millimetres();
+                self.emit(&format!("SPHERICAL_SURFACE('',#{ax},{radius:.15E})"))
             }
             SurfaceDescriptor::Torus {
                 frame,
@@ -247,8 +322,10 @@ impl StepEmitter {
                 minor_radius,
             } => {
                 let ax = self.axis2_placement(frame);
+                let major_radius = major_radius / self.unit.millimetres();
+                let minor_radius = minor_radius / self.unit.millimetres();
                 self.emit(&format!(
-                    "TOROIDAL_SURFACE('',#{ax},{major_radius:.8},{minor_radius:.8})"
+                    "TOROIDAL_SURFACE('',#{ax},{major_radius:.15E},{minor_radius:.15E})"
                 ))
             }
             _ => {
@@ -330,6 +407,16 @@ pub fn write_step_solids(
     solids: &[SolidId],
     model_name: &str,
 ) -> KernelResult<String> {
+    write_step_solids_in_unit(store, solids, model_name, StepLengthUnit::Millimetre)
+}
+
+/// Converts kernel millimetres to the requested STEP length unit.
+pub fn write_step_solids_in_unit(
+    store: &BRepStore,
+    solids: &[SolidId],
+    model_name: &str,
+    unit: StepLengthUnit,
+) -> KernelResult<String> {
     if solids.is_empty() {
         return Err(KernelError::InvalidParameter {
             context: "write_step_solids",
@@ -341,13 +428,19 @@ pub fn write_step_solids(
     } else {
         escape_step_string(model_name.trim())
     };
-    let mut emitter = StepEmitter::new();
+    let mut emitter = StepEmitter::new(unit);
     let mut roots = Vec::with_capacity(solids.len());
     for &solid_id in solids {
         roots.push(emitter.emit_solid(store, solid_id, &name)?);
     }
-    emitter.product_roots(&name, &roots);
+    let context = emitter.context();
+    for id in roots {
+        emitter.product(context, &name, &format!("#{id}"), true);
+    }
+    Ok(finish(emitter, &name))
+}
 
+pub(crate) fn finish(emitter: StepEmitter, name: &str) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "ISO-10303-21;");
     let _ = writeln!(out, "HEADER;");
@@ -365,12 +458,20 @@ pub fn write_step_solids(
     out.push_str(&emitter.data);
     let _ = writeln!(out, "ENDSEC;");
     let _ = writeln!(out, "END-ISO-10303-21;");
-    Ok(out)
+    out
 }
 
 /// Parses faceted `CARTESIAN_POINT` + `POLY_LOOP` entities from a STEP document into a `TriangleMesh`.
 pub fn read_step_faceted_mesh(input: &str) -> KernelResult<TriangleMesh> {
     let doc = parse_step(input)?;
+    let index = doc.entities.iter().map(|e| (e.id, e)).collect();
+    let contexts = crate::step_units::Contexts::resolve(&doc, &index)?;
+    if contexts.fallback.is_none() && contexts.reps.values().any(|u| u.mm != 1.) {
+        return Err(crate::step_units::invalid(
+            "mixed-unit faceted STEP is unsupported",
+        ));
+    }
+    let mm = contexts.fallback.unwrap_or_default().mm;
     let mut point_map: HashMap<u64, Point3> = HashMap::new();
     for ent in &doc.entities {
         if ent.entity_type != "CARTESIAN_POINT" {
@@ -384,7 +485,10 @@ pub fn read_step_faceted_mesh(input: &str) -> KernelResult<TriangleMesh> {
                 .filter_map(|v| v.trim().parse::<f64>().ok())
                 .collect();
             if coords.len() == 3 && coords.iter().all(|v| v.is_finite()) {
-                point_map.insert(ent.id, Point3::new(coords[0], coords[1], coords[2]));
+                point_map.insert(
+                    ent.id,
+                    Point3::new(coords[0] * mm, coords[1] * mm, coords[2] * mm),
+                );
             }
         }
     }
