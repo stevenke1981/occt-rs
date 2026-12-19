@@ -1,15 +1,212 @@
 #![forbid(unsafe_code)]
 
-//! Pure-Rust B-Rep topology data structures, generational arena storage, and
-//! Euler/manifold validation replacing Open CASCADE `TKBRep` and `BRepCheck_*`.
+//! Pure-Rust B-Rep topology data structures, generational arena storage,
+//! transforms, and Euler/manifold validation replacing Open CASCADE `TKBRep` and `BRepCheck_*`.
 
 pub mod store;
+pub mod transform;
 pub mod types;
 pub mod validate;
 
 pub use store::BRepStore;
+pub use transform::transform_solid;
 pub use types::{
     Compound, CompoundId, Edge, EdgeId, Face, FaceId, GeometryTag, Orientation, Oriented, Shell,
     ShellId, Solid, SolidId, Vertex, VertexId, Wire, WireId,
 };
-pub use validate::{TopologyReport, validate_solid};
+pub use validate::{TopologyReport, validate_solid, validate_solid_geometry};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use occt_core::{Curve3d, ParamRange, Surface, UvRange};
+    use occt_math::{Dir3, Point3, Tolerance, Trsf, Vec3};
+    use std::sync::Arc;
+
+    #[derive(Debug)]
+    struct DummyPlane;
+    impl Surface for DummyPlane {
+        fn domain(&self) -> UvRange {
+            UvRange::new(
+                ParamRange::try_new(0.0, 1.0).expect("u"),
+                ParamRange::try_new(0.0, 1.0).expect("v"),
+            )
+        }
+        fn point(&self, u: f64, v: f64) -> Point3 {
+            Point3::new(u, v, 0.0)
+        }
+        fn d1(&self, _u: f64, _v: f64) -> (Vec3, Vec3) {
+            (Vec3::X, Vec3::Y)
+        }
+    }
+
+    #[derive(Debug)]
+    struct BadCurve;
+    impl Curve3d for BadCurve {
+        fn domain(&self) -> ParamRange {
+            ParamRange::try_new(0.0, 1.0).expect("r")
+        }
+        fn point(&self, _t: f64) -> Point3 {
+            Point3::new(99.0, 0.0, 0.0)
+        }
+        fn d1(&self, _t: f64) -> Vec3 {
+            Vec3::X
+        }
+        fn d2(&self, _t: f64) -> Vec3 {
+            Vec3::ZERO
+        }
+    }
+
+    fn make_tetra(store: &mut BRepStore, offset: Vec3) -> SolidId {
+        let pts = [
+            Point3::ORIGIN + offset,
+            Point3::new(1.0, 0.0, 0.0) + offset,
+            Point3::new(0.0, 1.0, 0.0) + offset,
+            Point3::new(0.0, 0.0, 1.0) + offset,
+        ];
+        let v: Vec<_> = pts.iter().map(|&p| store.add_vertex(p, 1e-7)).collect();
+        let range = ParamRange::try_new(0.0, 1.0).expect("range");
+        let mut mk_e = |a, b| {
+            store.add_edge(Edge {
+                start: a,
+                end: b,
+                curve: None,
+                range,
+                tolerance: 1e-7,
+                is_degenerated: false,
+            })
+        };
+        let e01 = mk_e(v[0], v[1]);
+        let e12 = mk_e(v[1], v[2]);
+        let e20 = mk_e(v[2], v[0]);
+        let e03 = mk_e(v[0], v[3]);
+        let e13 = mk_e(v[1], v[3]);
+        let e23 = mk_e(v[2], v[3]);
+
+        let mut mk_f = |edges: [Oriented<Edge>; 3]| {
+            let w = store.add_wire(Wire::new(edges.to_vec(), true));
+            Oriented::forward(store.add_face(Face {
+                surface: Arc::new(DummyPlane),
+                outer_wire: w,
+                inner_wires: Vec::new(),
+                orientation: Orientation::Forward,
+                tolerance: 1e-7,
+            }))
+        };
+        let f0 = mk_f([
+            Oriented::reversed(e20),
+            Oriented::reversed(e12),
+            Oriented::reversed(e01),
+        ]);
+        let f1 = mk_f([
+            Oriented::forward(e01),
+            Oriented::forward(e13),
+            Oriented::reversed(e03),
+        ]);
+        let f2 = mk_f([
+            Oriented::forward(e12),
+            Oriented::forward(e23),
+            Oriented::reversed(e13),
+        ]);
+        let f3 = mk_f([
+            Oriented::forward(e20),
+            Oriented::forward(e03),
+            Oriented::reversed(e23),
+        ]);
+        let shell = store.add_shell(Shell::new(vec![f0, f1, f2, f3], true));
+        store.add_solid(Solid::new(shell, Vec::new()))
+    }
+
+    #[test]
+    fn tetra_validation_inner_shell_and_transform() {
+        let mut store = BRepStore::new();
+        let outer = make_tetra(&mut store, Vec3::ZERO);
+        let report = validate_solid(&store, outer).expect("validate");
+        assert!(report.is_closed_manifold);
+        assert_eq!(report.euler_characteristic, 2);
+
+        let cavity = make_tetra(&mut store, Vec3::new(10.0, 0.0, 0.0));
+        let inner_shell = store.solid(cavity).expect("cavity").outer_shell;
+        let outer_shell = store.solid(outer).expect("outer").outer_shell;
+        let hollow = store.add_solid(Solid::new(outer_shell, vec![inner_shell]));
+        let h_report = validate_solid(&store, hollow).expect("hollow");
+        assert!(h_report.is_closed_manifold);
+        assert_eq!(h_report.euler_characteristic, 4);
+
+        let mirrored = transform_solid(
+            &mut store,
+            outer,
+            &Trsf::mirror_plane(Point3::ORIGIN, Dir3::Z),
+        )
+        .expect("mirror");
+        let m_report = validate_solid(&store, mirrored).expect("mirror report");
+        assert!(m_report.is_closed_manifold);
+        let first_face = store.solid_faces(mirrored).expect("faces")[0];
+        assert_eq!(
+            store.face(first_face.id).expect("f").orientation,
+            Orientation::Reversed
+        );
+        assert!(
+            transform_solid(&mut store, outer, &Trsf::non_uniform_scale(1.0, 0.0, 1.0)).is_err()
+        );
+
+        let v0 = store.solid_vertices(outer).expect("verts")[0];
+        assert_eq!(store.vertex_edges(outer, v0).expect("ve").len(), 3);
+        let e0 = store.solid_edges(outer).expect("edges")[0];
+        assert_eq!(store.edge_faces(outer, e0).expect("ef").len(), 2);
+    }
+
+    #[test]
+    fn validate_detects_open_shell_and_curve_mismatch() {
+        let mut store = BRepStore::new();
+        let v0 = store.add_vertex(Point3::ORIGIN, 1e-7);
+        let v1 = store.add_vertex(Point3::new(1.0, 0.0, 0.0), 1e-7);
+        let v2 = store.add_vertex(Point3::new(0.0, 1.0, 0.0), 1e-7);
+        let range = ParamRange::try_new(0.0, 1.0).expect("r");
+        let e0 = store.add_edge(Edge {
+            start: v0,
+            end: v1,
+            curve: Some(Arc::new(BadCurve)),
+            range,
+            tolerance: 1e-7,
+            is_degenerated: false,
+        });
+        let e1 = store.add_edge(Edge {
+            start: v1,
+            end: v2,
+            curve: None,
+            range,
+            tolerance: 1e-7,
+            is_degenerated: false,
+        });
+        let e2 = store.add_edge(Edge {
+            start: v2,
+            end: v0,
+            curve: None,
+            range,
+            tolerance: 1e-7,
+            is_degenerated: false,
+        });
+        let w = store.add_wire(Wire::new(
+            vec![
+                Oriented::forward(e0),
+                Oriented::forward(e1),
+                Oriented::forward(e2),
+            ],
+            true,
+        ));
+        let f = store.add_face(Face {
+            surface: Arc::new(DummyPlane),
+            outer_wire: w,
+            inner_wires: Vec::new(),
+            orientation: Orientation::Forward,
+            tolerance: 1e-7,
+        });
+        let sh = store.add_shell(Shell::new(vec![Oriented::forward(f)], false));
+        let solid = store.add_solid(Solid::new(sh, Vec::new()));
+        let rep = validate_solid(&store, solid).expect("report");
+        assert!(!rep.is_closed_manifold);
+        assert_eq!(rep.open_edges, 3);
+        assert!(validate_solid_geometry(&store, solid, Tolerance::STANDARD).is_err());
+    }
+}

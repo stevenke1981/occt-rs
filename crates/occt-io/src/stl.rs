@@ -68,7 +68,7 @@ pub fn read_stl_ascii(input: &str) -> KernelResult<TriangleMesh> {
                 .split_whitespace()
                 .filter_map(|s| s.parse::<f64>().ok())
                 .collect();
-            if nums.len() != 3 {
+            if nums.len() != 3 || nums.iter().any(|v| !v.is_finite()) {
                 return Err(KernelError::IoFormatError {
                     format: "STL-ASCII",
                     detail: format!("malformed vertex line: '{line}'"),
@@ -148,10 +148,14 @@ pub fn read_stl_binary(bytes: &[u8]) -> KernelResult<TriangleMesh> {
     }
     let count = u32::from_le_bytes([bytes[80], bytes[81], bytes[82], bytes[83]]) as usize;
     let expected = 84usize
-        .checked_add(count.checked_mul(50).ok_or_else(|| KernelError::IoFormatError {
-            format: "STL-Binary",
-            detail: "triangle count overflow".to_owned(),
-        })?)
+        .checked_add(
+            count
+                .checked_mul(50)
+                .ok_or_else(|| KernelError::IoFormatError {
+                    format: "STL-Binary",
+                    detail: "triangle count overflow".to_owned(),
+                })?,
+        )
         .ok_or_else(|| KernelError::IoFormatError {
             format: "STL-Binary",
             detail: "byte length overflow".to_owned(),
@@ -159,7 +163,10 @@ pub fn read_stl_binary(bytes: &[u8]) -> KernelResult<TriangleMesh> {
     if bytes.len() != expected {
         return Err(KernelError::IoFormatError {
             format: "STL-Binary",
-            detail: format!("length mismatch: got {} bytes, expected {expected}", bytes.len()),
+            detail: format!(
+                "length mismatch: got {} bytes, expected {expected}",
+                bytes.len()
+            ),
         });
     }
 

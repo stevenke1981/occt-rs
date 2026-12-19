@@ -3,6 +3,12 @@
 //! Core 2D/3D geometric primitives, coordinate frames, transforms, bounding boxes,
 //! and precision tolerances mirroring OCCT's `gp_*`, `Bnd_Box`, and `Precision`.
 
+pub mod bbox;
+pub mod trsf;
+
+pub use bbox::{BBox2, BBox3};
+pub use trsf::Trsf;
+
 use std::ops::{Add, Div, Mul, Neg, Sub};
 
 /// Standard geometric tolerances matching Open CASCADE `Precision` conventions.
@@ -511,172 +517,6 @@ impl Ax3 {
     }
 }
 
-/// 3D affine/rigid transformation represented as row-major 3x4 matrix (`gp_Trsf`).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Trsf {
-    /// Row-major 3x4 matrix: `[r00, r01, r02, tx; r10, r11, r12, ty; r20, r21, r22, tz]`.
-    pub m: [[f64; 4]; 3],
-}
-
-impl Default for Trsf {
-    fn default() -> Self {
-        Self::IDENTITY
-    }
-}
-
-impl Trsf {
-    pub const IDENTITY: Self = Self {
-        m: [
-            [1.0, 0.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0, 0.0],
-        ],
-    };
-
-    #[must_use]
-    pub const fn translation(v: Vec3) -> Self {
-        Self {
-            m: [
-                [1.0, 0.0, 0.0, v.x],
-                [0.0, 1.0, 0.0, v.y],
-                [0.0, 0.0, 1.0, v.z],
-            ],
-        }
-    }
-
-    #[must_use]
-    pub const fn uniform_scale(s: f64) -> Self {
-        Self {
-            m: [
-                [s, 0.0, 0.0, 0.0],
-                [0.0, s, 0.0, 0.0],
-                [0.0, 0.0, s, 0.0],
-            ],
-        }
-    }
-
-    /// Rodrigues rotation around an arbitrary 3D axis by `angle_rad`.
-    #[must_use]
-    pub fn rotation(axis: Ax1, angle_rad: f64) -> Self {
-        let k = axis.direction.as_vec();
-        let (s, c) = angle_rad.sin_cos();
-        let t = 1.0 - c;
-        let r00 = c + k.x * k.x * t;
-        let r01 = k.x * k.y * t - k.z * s;
-        let r02 = k.x * k.z * t + k.y * s;
-        let r10 = k.y * k.x * t + k.z * s;
-        let r11 = c + k.y * k.y * t;
-        let r12 = k.y * k.z * t - k.x * s;
-        let r20 = k.z * k.x * t - k.y * s;
-        let r21 = k.z * k.y * t + k.x * s;
-        let r22 = c + k.z * k.z * t;
-
-        let o = axis.origin;
-        let tx = o.x - (r00 * o.x + r01 * o.y + r02 * o.z);
-        let ty = o.y - (r10 * o.x + r11 * o.y + r12 * o.z);
-        let tz = o.z - (r20 * o.x + r21 * o.y + r22 * o.z);
-
-        Self {
-            m: [[r00, r01, r02, tx], [r10, r11, r12, ty], [r20, r21, r22, tz]],
-        }
-    }
-
-    #[must_use]
-    pub fn apply_point(&self, p: Point3) -> Point3 {
-        Point3::new(
-            self.m[0][0] * p.x + self.m[0][1] * p.y + self.m[0][2] * p.z + self.m[0][3],
-            self.m[1][0] * p.x + self.m[1][1] * p.y + self.m[1][2] * p.z + self.m[1][3],
-            self.m[2][0] * p.x + self.m[2][1] * p.y + self.m[2][2] * p.z + self.m[2][3],
-        )
-    }
-
-    #[must_use]
-    pub fn apply_vec(&self, v: Vec3) -> Vec3 {
-        Vec3::new(
-            self.m[0][0] * v.x + self.m[0][1] * v.y + self.m[0][2] * v.z,
-            self.m[1][0] * v.x + self.m[1][1] * v.y + self.m[1][2] * v.z,
-            self.m[2][0] * v.x + self.m[2][1] * v.y + self.m[2][2] * v.z,
-        )
-    }
-
-    /// Composes `self * rhs` (applies `rhs` first, then `self`).
-    #[must_use]
-    pub fn compose(&self, rhs: &Self) -> Self {
-        let mut out = [[0.0; 4]; 3];
-        for r in 0..3 {
-            for c in 0..3 {
-                out[r][c] = self.m[r][0] * rhs.m[0][c]
-                    + self.m[r][1] * rhs.m[1][c]
-                    + self.m[r][2] * rhs.m[2][c];
-            }
-            out[r][3] = self.m[r][0] * rhs.m[0][3]
-                + self.m[r][1] * rhs.m[1][3]
-                + self.m[r][2] * rhs.m[2][3]
-                + self.m[r][3];
-        }
-        Self { m: out }
-    }
-}
-
-/// Axis-aligned 3D bounding box (`Bnd_Box`).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct BBox3 {
-    pub min: Point3,
-    pub max: Point3,
-}
-
-impl BBox3 {
-    #[must_use]
-    pub fn from_point(p: Point3) -> Self {
-        Self { min: p, max: p }
-    }
-
-    #[must_use]
-    pub fn from_points(points: impl IntoIterator<Item = Point3>) -> Option<Self> {
-        let mut iter = points.into_iter();
-        let first = iter.next()?;
-        let mut bbox = Self::from_point(first);
-        for p in iter {
-            bbox.expand_point(p);
-        }
-        Some(bbox)
-    }
-
-    pub fn expand_point(&mut self, p: Point3) {
-        self.min.x = self.min.x.min(p.x);
-        self.min.y = self.min.y.min(p.y);
-        self.min.z = self.min.z.min(p.z);
-        self.max.x = self.max.x.max(p.x);
-        self.max.y = self.max.y.max(p.y);
-        self.max.z = self.max.z.max(p.z);
-    }
-
-    pub fn expand_box(&mut self, other: Self) {
-        self.expand_point(other.min);
-        self.expand_point(other.max);
-    }
-
-    #[must_use]
-    pub fn overlaps(&self, other: &Self, tol: f64) -> bool {
-        self.min.x <= other.max.x + tol
-            && self.max.x + tol >= other.min.x
-            && self.min.y <= other.max.y + tol
-            && self.max.y + tol >= other.min.y
-            && self.min.z <= other.max.z + tol
-            && self.max.z + tol >= other.min.z
-    }
-
-    #[must_use]
-    pub fn size(&self) -> Vec3 {
-        self.max - self.min
-    }
-
-    #[must_use]
-    pub fn center(&self) -> Point3 {
-        self.min.midpoint(self.max)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -695,6 +535,39 @@ mod tests {
         let rot = Trsf::rotation(Ax1::OZ, FRAC_PI_2);
         let p = rot.apply_point(Point3::new(1.0, 0.0, 2.0));
         assert!(p.is_equal(Point3::new(0.0, 1.0, 2.0), Tolerance::STANDARD));
+        assert!(rot.is_rigid(Tolerance::STANDARD));
+    }
+
+    #[test]
+    fn trsf_inverse_mirror_and_normal_transform() {
+        let t = Trsf::translation(Vec3::new(3.0, -2.0, 5.0))
+            .compose(&Trsf::rotation(Ax1::OY, 0.7))
+            .compose(&Trsf::uniform_scale(2.5));
+        let inv = t.try_inverse().expect("invertible similarity");
+        let p = Point3::new(1.2, -3.4, 0.8);
+        assert!(
+            inv.apply_point(t.apply_point(p))
+                .is_equal(p, Tolerance::STANDARD)
+        );
+        assert!((t.similarity_scale(Tolerance::STANDARD).expect("sim") - 2.5).abs() < 1e-12);
+        assert!(!t.is_rigid(Tolerance::STANDARD));
+
+        let mirror = Trsf::mirror_plane(Point3::new(0.0, 0.0, 1.0), Dir3::Z);
+        assert!((mirror.determinant() + 1.0).abs() < 1e-12);
+        assert!(
+            mirror
+                .apply_point(Point3::new(2.0, 3.0, 4.0))
+                .is_equal(Point3::new(2.0, 3.0, -2.0), Tolerance::STANDARD)
+        );
+
+        let singular = Trsf::non_uniform_scale(1.0, 0.0, 1.0);
+        assert!(singular.try_inverse().is_none());
+
+        let squash = Trsf::non_uniform_scale(2.0, 1.0, 1.0);
+        let n = Dir3::try_new(1.0, 1.0, 0.0).expect("normal");
+        let nt = squash.try_apply_normal(n).expect("transformed normal");
+        let tangent = squash.apply_vec(Vec3::new(1.0, -1.0, 0.0));
+        assert!(nt.as_vec().dot(tangent).abs() < 1e-12);
     }
 
     #[test]
@@ -709,12 +582,18 @@ mod tests {
     }
 
     #[test]
-    fn bbox_overlaps_and_size() {
+    fn bbox_overlaps_contains_and_size() {
         let a = BBox3::from_points([Point3::ORIGIN, Point3::new(2.0, 3.0, 4.0)])
             .expect("invariant: non-empty");
         let b = BBox3::from_points([Point3::new(2.0, 0.0, 0.0), Point3::new(5.0, 1.0, 1.0)])
             .expect("invariant: non-empty");
         assert!(a.overlaps(&b, 1e-7));
+        assert!(a.contains_point(Point3::new(1.0, 1.0, 1.0), 1e-7));
+        assert!(!a.contains_point(Point3::new(3.0, 1.0, 1.0), 1e-7));
         assert_eq!(a.size(), Vec3::new(2.0, 3.0, 4.0));
+
+        let b2 = BBox2::from_points([Point2::ORIGIN, Point2::new(3.0, 4.0)]).expect("non-empty");
+        assert!(b2.contains_point(Point2::new(1.5, 2.0), 1e-7));
+        assert_eq!(b2.center(), Point2::new(1.5, 2.0));
     }
 }

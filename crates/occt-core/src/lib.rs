@@ -3,6 +3,10 @@
 //! Shared kernel contracts: typed error enum, generational arena storage,
 //! `Curve3d`/`Curve2d`/`Surface` trait contracts, and `TriangleMesh` output model.
 
+pub mod descriptors;
+
+pub use descriptors::{CurveDescriptor, SurfaceDescriptor, TransformedCurve3d, TransformedSurface};
+
 use occt_math::{BBox3, Dir3, Point2, Point3, Tolerance, Vec2, Vec3};
 use std::fmt;
 use std::hash::{Hash, Hasher};
@@ -12,13 +16,31 @@ use std::marker::PhantomData;
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum KernelError {
-    InvalidParameter { context: &'static str, detail: String },
-    DegenerateGeometry { context: &'static str },
-    InvalidTopology { detail: String },
-    EntityNotFound { kind: &'static str, index: u32 },
-    ConvergenceFailure { context: &'static str, iterations: usize },
-    IoFormatError { format: &'static str, detail: String },
-    UnsupportedOperation { detail: String },
+    InvalidParameter {
+        context: &'static str,
+        detail: String,
+    },
+    DegenerateGeometry {
+        context: &'static str,
+    },
+    InvalidTopology {
+        detail: String,
+    },
+    EntityNotFound {
+        kind: &'static str,
+        index: u32,
+    },
+    ConvergenceFailure {
+        context: &'static str,
+        iterations: usize,
+    },
+    IoFormatError {
+        format: &'static str,
+        detail: String,
+    },
+    UnsupportedOperation {
+        detail: String,
+    },
 }
 
 impl fmt::Display for KernelError {
@@ -164,7 +186,10 @@ impl<T> Arena<T> {
             };
             Id::new(index, next_gen)
         } else {
-            assert!(self.slots.len() < u32::MAX as usize, "arena capacity overflow");
+            assert!(
+                self.slots.len() < u32::MAX as usize,
+                "arena capacity overflow"
+            );
             let index = self.slots.len() as u32;
             self.slots.push(Slot::Occupied {
                 generation: 0,
@@ -195,7 +220,12 @@ impl<T> Arena<T> {
         match slot {
             Slot::Occupied { generation, .. } if *generation == id.generation => {
                 let slot_gen = *generation;
-                let prev = std::mem::replace(slot, Slot::Vacant { generation: slot_gen });
+                let prev = std::mem::replace(
+                    slot,
+                    Slot::Vacant {
+                        generation: slot_gen,
+                    },
+                );
                 self.free_list.push(id.index);
                 self.len -= 1;
                 match prev {
@@ -296,6 +326,10 @@ pub trait Curve3d: fmt::Debug + Send + Sync {
         }
         bbox
     }
+    /// Optional analytic curve descriptor for STEP export and exact solvers.
+    fn descriptor(&self) -> Option<CurveDescriptor> {
+        None
+    }
 }
 
 /// Core 2D parametric curve trait (`Geom2d_Curve`, e.g. p-curves on surfaces).
@@ -325,6 +359,10 @@ pub trait Surface: fmt::Debug + Send + Sync {
     /// Whether V parameter is periodic (e.g. torus minor angle).
     fn is_v_periodic(&self) -> bool {
         false
+    }
+    /// Optional analytic surface descriptor for STEP export and exact seam matching.
+    fn descriptor(&self) -> Option<SurfaceDescriptor> {
+        None
     }
 }
 
@@ -382,27 +420,32 @@ impl TriangleMesh {
 
     /// Merges another mesh into `self`, offsetting triangle indices cleanly.
     pub fn append(&mut self, other: &Self) -> KernelResult<()> {
-        let base = u32::try_from(self.positions.len()).map_err(|_| {
-            KernelError::InvalidParameter {
+        let base =
+            u32::try_from(self.positions.len()).map_err(|_| KernelError::InvalidParameter {
                 context: "TriangleMesh::append",
                 detail: "vertex count exceeds u32::MAX".to_owned(),
-            }
-        })?;
+            })?;
         self.positions.extend_from_slice(&other.positions);
         self.normals.extend_from_slice(&other.normals);
         for &[a, b, c] in &other.indices {
-            let na = base.checked_add(a).ok_or_else(|| KernelError::InvalidParameter {
-                context: "TriangleMesh::append",
-                detail: "index overflow".to_owned(),
-            })?;
-            let nb = base.checked_add(b).ok_or_else(|| KernelError::InvalidParameter {
-                context: "TriangleMesh::append",
-                detail: "index overflow".to_owned(),
-            })?;
-            let nc = base.checked_add(c).ok_or_else(|| KernelError::InvalidParameter {
-                context: "TriangleMesh::append",
-                detail: "index overflow".to_owned(),
-            })?;
+            let na = base
+                .checked_add(a)
+                .ok_or_else(|| KernelError::InvalidParameter {
+                    context: "TriangleMesh::append",
+                    detail: "index overflow".to_owned(),
+                })?;
+            let nb = base
+                .checked_add(b)
+                .ok_or_else(|| KernelError::InvalidParameter {
+                    context: "TriangleMesh::append",
+                    detail: "index overflow".to_owned(),
+                })?;
+            let nc = base
+                .checked_add(c)
+                .ok_or_else(|| KernelError::InvalidParameter {
+                    context: "TriangleMesh::append",
+                    detail: "index overflow".to_owned(),
+                })?;
             self.indices.push([na, nb, nc]);
         }
         Ok(())

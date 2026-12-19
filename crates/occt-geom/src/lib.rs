@@ -3,14 +3,21 @@
 //! Pure-Rust 3D analytic and NURBS geometry engine replacing Open CASCADE `TKG3d` / `Geom_*`.
 
 pub mod curves;
+pub mod curves2d;
 pub mod nurbs;
 pub mod projection;
 pub mod surfaces;
+pub mod swept;
 
 pub use curves::{Circle3d, Ellipse3d, Line3d, TrimmedCurve3d};
+pub use curves2d::{BSplineCurve2d, Circle2d, Line2d};
 pub use nurbs::{BSplineCurve3d, BSplineSurface};
-pub use projection::project_point_on_curve;
+pub use projection::{
+    intersect_line_cylinder, intersect_line_plane, intersect_line_sphere, project_point_on_curve,
+    project_point_on_surface,
+};
 pub use surfaces::{Cone, Cylinder, Plane, Sphere, Torus};
+pub use swept::{SurfaceOfLinearExtrusion, SurfaceOfRevolution};
 
 #[inline]
 pub(crate) fn frame_vec(frame: &occt_math::Ax3, lx: f64, ly: f64, lz: f64) -> occt_math::Vec3 {
@@ -25,8 +32,8 @@ mod tests {
     use occt_math::{Ax3, Dir3, Point3, Tolerance, Vec3};
 
     use crate::{
-        BSplineCurve3d, BSplineSurface, Circle3d, Cone, Cylinder, Ellipse3d, Line3d, Plane,
-        Sphere, Torus, TrimmedCurve3d, project_point_on_curve,
+        BSplineCurve3d, BSplineSurface, Circle3d, Cone, Cylinder, Ellipse3d, Line3d, Plane, Sphere,
+        Torus, TrimmedCurve3d, project_point_on_curve,
     };
 
     fn assert_point_close(actual: Point3, expected: Point3, eps: f64, label: &str) {
@@ -67,7 +74,12 @@ mod tests {
         if let Some(n) = surf.normal(u, v) {
             let cross = du.cross(dv);
             if let Some(expected_n) = Dir3::try_from_vec(cross) {
-                assert_vec_close(n.as_vec(), expected_n.as_vec(), 1e-9, &format!("{label} normal"));
+                assert_vec_close(
+                    n.as_vec(),
+                    expected_n.as_vec(),
+                    1e-9,
+                    &format!("{label} normal"),
+                );
             }
         }
     }
@@ -86,7 +98,12 @@ mod tests {
         let frame = Ax3::try_from_origin_z_x(Point3::new(1.0, -2.0, 0.5), Dir3::Z, Dir3::X)
             .expect("valid frame");
         let circle = Circle3d::full(frame, 3.5).expect("valid circle");
-        assert_point_close(circle.point(0.0), circle.point(TAU), 1e-12, "circle closure");
+        assert_point_close(
+            circle.point(0.0),
+            circle.point(TAU),
+            1e-12,
+            "circle closure",
+        );
         check_curve_fd(&circle, 1.1, 1e-5, 1e-7, 1e-4, "circle");
         assert!(Circle3d::full(Ax3::STANDARD, 0.0).is_err());
 
@@ -97,7 +114,9 @@ mod tests {
         let sub = ParamRange::try_new(0.5, 2.0).expect("valid range");
         let trimmed = TrimmedCurve3d::new(circle, sub).expect("valid trim");
         assert_point_close(trimmed.point(1.2), circle.point(1.2), 1e-12, "trimmed");
-        assert!(TrimmedCurve3d::new(circle, ParamRange::try_new(-1.0, 1.0).expect("range")).is_err());
+        assert!(
+            TrimmedCurve3d::new(circle, ParamRange::try_new(-1.0, 1.0).expect("range")).is_err()
+        );
     }
 
     #[test]
@@ -182,7 +201,10 @@ mod tests {
 
         check_curve_fd(&curve, 0.13, 1e-5, 1e-6, 1e-3, "nurbs circle");
         let refined = curve.insert_knot(0.37).expect("knot insertion");
-        assert_eq!(refined.control_points().len(), curve.control_points().len() + 1);
+        assert_eq!(
+            refined.control_points().len(),
+            curve.control_points().len() + 1
+        );
         for i in 0..=50 {
             let t = i as f64 / 50.0;
             assert_point_close(refined.point(t), curve.point(t), 1e-12, "boehm point");
@@ -231,5 +253,144 @@ mod tests {
             "circle proj",
         );
         assert!((dist - 40.0_f64.sqrt()).abs() < 1e-7);
+    }
+
+    #[test]
+    fn curves_2d_and_swept_surfaces_fd() {
+        use crate::{
+            BSplineCurve2d, Circle2d, Line2d, SurfaceOfLinearExtrusion, SurfaceOfRevolution,
+        };
+        use occt_core::Curve2d;
+        use occt_math::{Ax1, Point2};
+        use std::sync::Arc;
+
+        let l2 = Line2d::from_points(Point2::ORIGIN, Point2::new(3.0, 4.0)).expect("line2d");
+        assert!((l2.domain().length() - 5.0).abs() < 1e-12);
+        let c2 = Circle2d::full(Point2::new(1.0, -1.0), 2.0).expect("circle2d");
+        let h = 1e-5;
+        let fd_c2 = (c2.point(0.8 + h) - c2.point(0.8 - h)) * (1.0 / (2.0 * h));
+        assert!((c2.d1(0.8) - fd_c2).norm() < 1e-7);
+
+        let b2 = BSplineCurve2d::new(
+            2,
+            vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            vec![
+                Point2::new(0.0, 0.0),
+                Point2::new(1.0, 2.0),
+                Point2::new(2.0, 0.0),
+            ],
+            vec![1.0, 1.5, 1.0],
+        )
+        .expect("bspline2d");
+        let fd_b2 = (b2.point(0.4 + h) - b2.point(0.4 - h)) * (1.0 / (2.0 * h));
+        assert!((b2.d1(0.4) - fd_b2).norm() < 1e-6);
+
+        let profile: Arc<dyn Curve3d> = Arc::new(
+            Line3d::from_points(Point3::new(2.0, 0.0, 0.0), Point3::new(3.0, 0.0, 4.0))
+                .expect("prof"),
+        );
+        let extr = SurfaceOfLinearExtrusion::new(
+            Arc::clone(&profile),
+            Dir3::Y,
+            ParamRange::try_new(0.0, 5.0).expect("v"),
+        )
+        .expect("extr");
+        check_surface_fd(&extr, 1.2, 2.3, 1e-5, 1e-7, "extrusion");
+
+        let rev = SurfaceOfRevolution::full(profile, Ax1::OZ).expect("revol");
+        check_surface_fd(&rev, 0.9, 1.5, 1e-5, 1e-6, "revolution");
+    }
+
+    #[test]
+    fn surface_projection_intersections_and_nurbs_refinement() {
+        use crate::{
+            intersect_line_cylinder, intersect_line_plane, intersect_line_sphere,
+            project_point_on_surface,
+        };
+
+        let sph_uv = UvRange::new(
+            ParamRange::try_new(0.0, TAU).expect("u"),
+            ParamRange::try_new(-FRAC_PI_2, FRAC_PI_2).expect("v"),
+        );
+        let sphere = Sphere::new(Ax3::STANDARD, 3.0, sph_uv).expect("sphere");
+        let (_, _, p, dist) = project_point_on_surface(
+            &sphere,
+            Point3::new(6.0, 0.0, 0.0),
+            16,
+            12,
+            Tolerance::STANDARD,
+        )
+        .expect("proj surf");
+        assert_point_close(p, Point3::new(3.0, 0.0, 0.0), 1e-6, "sphere proj");
+        assert!((dist - 3.0).abs() < 1e-6);
+
+        let ray = Line3d::new(
+            Point3::new(-10.0, 0.0, 1.0),
+            Dir3::X,
+            ParamRange::try_new(0.0, 20.0).expect("r"),
+        );
+        let hits = intersect_line_sphere(&ray, &sphere, Tolerance::STANDARD);
+        assert_eq!(hits.len(), 2);
+        let expected_x = 8.0_f64.sqrt();
+        assert!((hits[0].1.x + expected_x).abs() < 1e-10);
+        assert!((hits[1].1.x - expected_x).abs() < 1e-10);
+
+        let cyl_uv = UvRange::new(
+            ParamRange::try_new(0.0, TAU).expect("u"),
+            ParamRange::try_new(-5.0, 5.0).expect("v"),
+        );
+        let cyl = Cylinder::new(Ax3::STANDARD, 2.0, cyl_uv).expect("cyl");
+        let chits = intersect_line_cylinder(&ray, &cyl, Tolerance::STANDARD);
+        assert_eq!(chits.len(), 2);
+        assert!((chits[1].1.x - 2.0).abs() < 1e-10);
+
+        let plane_uv = UvRange::new(
+            ParamRange::try_new(-5.0, 5.0).expect("u"),
+            ParamRange::try_new(-5.0, 5.0).expect("v"),
+        );
+        let plane = Plane::new(
+            Ax3::from_origin_and_z(Point3::new(0.0, 0.0, 3.0), Dir3::Z),
+            plane_uv,
+        );
+        let vray = Line3d::new(
+            Point3::new(1.0, 2.0, 0.0),
+            Dir3::Z,
+            ParamRange::try_new(0.0, 10.0).expect("r"),
+        );
+        let (t, _, _, hp) = intersect_line_plane(&vray, &plane, Tolerance::STANDARD).expect("hit");
+        assert!((t - 3.0).abs() < 1e-12);
+        assert_point_close(hp, Point3::new(1.0, 2.0, 3.0), 1e-12, "plane hit");
+
+        let knots = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        let grid = vec![
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(0.0, 1.0, 0.5),
+                Point3::new(0.0, 2.0, 0.0),
+            ],
+            vec![
+                Point3::new(1.0, 0.0, 0.2),
+                Point3::new(1.0, 1.0, 1.0),
+                Point3::new(1.0, 2.0, 0.2),
+            ],
+            vec![
+                Point3::new(2.0, 0.0, 0.0),
+                Point3::new(2.0, 1.0, 0.4),
+                Point3::new(2.0, 2.0, 0.0),
+            ],
+        ];
+        let weights = vec![vec![1.0, 1.2, 1.0]; 3];
+        let surf = BSplineSurface::new(2, 2, knots.clone(), knots, grid, weights).expect("surf");
+        let refined = surf
+            .insert_knot_u(0.4)
+            .expect("insert u")
+            .insert_knot_v(0.7)
+            .expect("insert v");
+        assert_point_close(
+            refined.point(0.35, 0.62),
+            surf.point(0.35, 0.62),
+            1e-12,
+            "surf refine",
+        );
     }
 }

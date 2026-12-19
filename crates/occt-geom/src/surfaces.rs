@@ -3,7 +3,7 @@
 
 use std::f64::consts::FRAC_PI_2;
 
-use occt_core::{KernelError, KernelResult, Surface, UvRange};
+use occt_core::{KernelError, KernelResult, Surface, SurfaceDescriptor, UvRange};
 use occt_math::{Ax3, Dir3, Point3, Vec3};
 
 use crate::frame_vec;
@@ -30,6 +30,11 @@ impl Plane {
     }
 
     #[must_use]
+    pub const fn frame(&self) -> Ax3 {
+        self.frame
+    }
+
+    #[must_use]
     pub fn project_point(&self, p: Point3) -> (f64, f64, Point3) {
         let (u, v, _) = self.frame.to_local_coords(p);
         (u, v, self.frame.to_world_point(u, v, 0.0))
@@ -51,6 +56,10 @@ impl Surface for Plane {
 
     fn normal(&self, _u: f64, _v: f64) -> Option<Dir3> {
         Some(self.frame.z_dir)
+    }
+
+    fn descriptor(&self) -> Option<SurfaceDescriptor> {
+        Some(SurfaceDescriptor::Plane { frame: self.frame })
     }
 }
 
@@ -75,6 +84,16 @@ impl Cylinder {
             radius,
             domain,
         })
+    }
+
+    #[must_use]
+    pub const fn frame(&self) -> Ax3 {
+        self.frame
+    }
+
+    #[must_use]
+    pub const fn radius(&self) -> f64 {
+        self.radius
     }
 }
 
@@ -104,6 +123,13 @@ impl Surface for Cylinder {
     fn is_u_periodic(&self) -> bool {
         true
     }
+
+    fn descriptor(&self) -> Option<SurfaceDescriptor> {
+        Some(SurfaceDescriptor::Cylinder {
+            frame: self.frame,
+            radius: self.radius,
+        })
+    }
 }
 
 /// Circular cone: `S(u, v) = origin + (ref_radius + v*sin(semi_angle))*(cos(u)*X + sin(u)*Y) + v*cos(semi_angle)*Z`.
@@ -116,14 +142,22 @@ pub struct Cone {
 }
 
 impl Cone {
-    pub fn new(frame: Ax3, ref_radius: f64, semi_angle: f64, domain: UvRange) -> KernelResult<Self> {
+    pub fn new(
+        frame: Ax3,
+        ref_radius: f64,
+        semi_angle: f64,
+        domain: UvRange,
+    ) -> KernelResult<Self> {
         if !ref_radius.is_finite() || ref_radius < 0.0 {
             return Err(KernelError::InvalidParameter {
                 context: "Cone::new",
                 detail: format!("ref_radius must be >= 0, got {ref_radius}"),
             });
         }
-        if !semi_angle.is_finite() || semi_angle.abs() <= 1e-12 || semi_angle.abs() >= FRAC_PI_2 - 1e-12 {
+        if !semi_angle.is_finite()
+            || semi_angle.abs() <= 1e-12
+            || semi_angle.abs() >= FRAC_PI_2 - 1e-12
+        {
             return Err(KernelError::InvalidParameter {
                 context: "Cone::new",
                 detail: format!("semi_angle must lie in (-pi/2, 0) U (0, pi/2), got {semi_angle}"),
@@ -135,6 +169,21 @@ impl Cone {
             semi_angle,
             domain,
         })
+    }
+
+    #[must_use]
+    pub const fn frame(&self) -> Ax3 {
+        self.frame
+    }
+
+    #[must_use]
+    pub const fn ref_radius(&self) -> f64 {
+        self.ref_radius
+    }
+
+    #[must_use]
+    pub const fn semi_angle(&self) -> f64 {
+        self.semi_angle
     }
 }
 
@@ -159,8 +208,23 @@ impl Surface for Cone {
         (du, dv)
     }
 
+    fn normal(&self, u: f64, _v: f64) -> Option<Dir3> {
+        // Outward limiting normal stays well-defined even at the cone apex.
+        let (su, cu) = u.sin_cos();
+        let (sa, ca) = self.semi_angle.sin_cos();
+        Dir3::try_from_vec(frame_vec(&self.frame, ca * cu, ca * su, -sa))
+    }
+
     fn is_u_periodic(&self) -> bool {
         true
+    }
+
+    fn descriptor(&self) -> Option<SurfaceDescriptor> {
+        Some(SurfaceDescriptor::Cone {
+            frame: self.frame,
+            ref_radius: self.ref_radius,
+            semi_angle: self.semi_angle,
+        })
     }
 }
 
@@ -186,6 +250,16 @@ impl Sphere {
             domain,
         })
     }
+
+    #[must_use]
+    pub const fn frame(&self) -> Ax3 {
+        self.frame
+    }
+
+    #[must_use]
+    pub const fn radius(&self) -> f64 {
+        self.radius
+    }
 }
 
 impl Surface for Sphere {
@@ -196,14 +270,22 @@ impl Surface for Sphere {
     fn point(&self, u: f64, v: f64) -> Point3 {
         let (su, cu) = u.sin_cos();
         let (sv, cv) = v.sin_cos();
-        self.frame
-            .to_world_point(self.radius * cv * cu, self.radius * cv * su, self.radius * sv)
+        self.frame.to_world_point(
+            self.radius * cv * cu,
+            self.radius * cv * su,
+            self.radius * sv,
+        )
     }
 
     fn d1(&self, u: f64, v: f64) -> (Vec3, Vec3) {
         let (su, cu) = u.sin_cos();
         let (sv, cv) = v.sin_cos();
-        let du = frame_vec(&self.frame, -self.radius * cv * su, self.radius * cv * cu, 0.0);
+        let du = frame_vec(
+            &self.frame,
+            -self.radius * cv * su,
+            self.radius * cv * cu,
+            0.0,
+        );
         let dv = frame_vec(
             &self.frame,
             -self.radius * sv * cu,
@@ -222,6 +304,13 @@ impl Surface for Sphere {
 
     fn is_u_periodic(&self) -> bool {
         true
+    }
+
+    fn descriptor(&self) -> Option<SurfaceDescriptor> {
+        Some(SurfaceDescriptor::Sphere {
+            frame: self.frame,
+            radius: self.radius,
+        })
     }
 }
 
@@ -257,6 +346,21 @@ impl Torus {
             minor_radius,
             domain,
         })
+    }
+
+    #[must_use]
+    pub const fn frame(&self) -> Ax3 {
+        self.frame
+    }
+
+    #[must_use]
+    pub const fn major_radius(&self) -> f64 {
+        self.major_radius
+    }
+
+    #[must_use]
+    pub const fn minor_radius(&self) -> f64 {
+        self.minor_radius
     }
 }
 
@@ -299,5 +403,13 @@ impl Surface for Torus {
 
     fn is_v_periodic(&self) -> bool {
         true
+    }
+
+    fn descriptor(&self) -> Option<SurfaceDescriptor> {
+        Some(SurfaceDescriptor::Torus {
+            frame: self.frame,
+            major_radius: self.major_radius,
+            minor_radius: self.minor_radius,
+        })
     }
 }

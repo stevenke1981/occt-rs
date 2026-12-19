@@ -24,9 +24,9 @@ pub struct StepDocument {
 /// Emits a valid ISO-10303-21 STEP AP214 (`AUTOMOTIVE_DESIGN`) faceted B-Rep file from a `TriangleMesh`.
 pub fn write_step_from_mesh(mesh: &TriangleMesh, model_name: &str) -> KernelResult<String> {
     let name = if model_name.trim().is_empty() {
-        "occt_rs_model"
+        "occt_rs_model".to_owned()
     } else {
-        model_name.trim()
+        escape_step_string(model_name.trim())
     };
     let mut out = String::new();
     let _ = writeln!(out, "ISO-10303-21;");
@@ -85,7 +85,11 @@ pub fn write_step_from_mesh(mesh: &TriangleMesh, model_name: &str) -> KernelResu
     let shell_id = next_id;
     next_id += 1;
     let face_refs: Vec<String> = face_ids.iter().map(|id| format!("#{id}")).collect();
-    let _ = writeln!(out, "#{shell_id} = CLOSED_SHELL('',({}));", face_refs.join(","));
+    let _ = writeln!(
+        out,
+        "#{shell_id} = CLOSED_SHELL('',({}));",
+        face_refs.join(",")
+    );
 
     let brep_id = next_id;
     let _ = writeln!(out, "#{brep_id} = FACETED_BREP('{name}',#{shell_id});");
@@ -131,10 +135,13 @@ pub fn parse_step(input: &str) -> KernelResult<StepDocument> {
             let Some((id_str, rhs)) = rest.split_once('=') else {
                 continue;
             };
-            let id = id_str.trim().parse::<u64>().map_err(|_| KernelError::IoFormatError {
-                format: "STEP",
-                detail: format!("invalid entity id '#{id_str}'"),
-            })?;
+            let id = id_str
+                .trim()
+                .parse::<u64>()
+                .map_err(|_| KernelError::IoFormatError {
+                    format: "STEP",
+                    detail: format!("invalid entity id '#{id_str}'"),
+                })?;
             let rhs = rhs.trim();
             let Some(open_paren) = rhs.find('(') else {
                 continue;
@@ -180,6 +187,10 @@ pub fn extract_cartesian_points(doc: &StepDocument) -> Vec<Point3> {
         }
     }
     points
+}
+
+pub(crate) fn escape_step_string(raw: &str) -> String {
+    raw.replace('\'', "''")
 }
 
 fn split_step_statements(text: &str) -> Vec<String> {

@@ -2,7 +2,7 @@
 
 use std::f64::consts::TAU;
 
-use occt_core::{Curve3d, KernelError, KernelResult, ParamRange};
+use occt_core::{Curve3d, CurveDescriptor, KernelError, KernelResult, ParamRange};
 use occt_math::{Ax3, Dir3, Point3, Tolerance, Vec3};
 
 use crate::frame_vec;
@@ -73,6 +73,13 @@ impl Curve3d for Line3d {
     fn d2(&self, _t: f64) -> Vec3 {
         Vec3::ZERO
     }
+
+    fn descriptor(&self) -> Option<CurveDescriptor> {
+        Some(CurveDescriptor::Line {
+            origin: self.origin,
+            dir: self.dir,
+        })
+    }
 }
 
 /// 3D circle in the XY plane of `frame`.
@@ -133,6 +140,13 @@ impl Curve3d for Circle3d {
         let (s, c) = t.sin_cos();
         frame_vec(&self.frame, -self.radius * c, -self.radius * s, 0.0)
     }
+
+    fn descriptor(&self) -> Option<CurveDescriptor> {
+        Some(CurveDescriptor::Circle {
+            frame: self.frame,
+            radius: self.radius,
+        })
+    }
 }
 
 /// 3D ellipse in the XY plane of `frame`.
@@ -158,7 +172,9 @@ impl Ellipse3d {
         {
             return Err(KernelError::InvalidParameter {
                 context: "Ellipse3d::new",
-                detail: format!("expected major >= minor > 0, got ({major_radius}, {minor_radius})"),
+                detail: format!(
+                    "expected major >= minor > 0, got ({major_radius}, {minor_radius})"
+                ),
             });
         }
         Ok(Self {
@@ -170,7 +186,27 @@ impl Ellipse3d {
     }
 
     pub fn full(frame: Ax3, major_radius: f64, minor_radius: f64) -> KernelResult<Self> {
-        Self::new(frame, major_radius, minor_radius, ParamRange::try_new(0.0, TAU)?)
+        Self::new(
+            frame,
+            major_radius,
+            minor_radius,
+            ParamRange::try_new(0.0, TAU)?,
+        )
+    }
+
+    #[must_use]
+    pub const fn frame(&self) -> Ax3 {
+        self.frame
+    }
+
+    #[must_use]
+    pub const fn major_radius(&self) -> f64 {
+        self.major_radius
+    }
+
+    #[must_use]
+    pub const fn minor_radius(&self) -> f64 {
+        self.minor_radius
     }
 }
 
@@ -187,12 +223,30 @@ impl Curve3d for Ellipse3d {
 
     fn d1(&self, t: f64) -> Vec3 {
         let (s, c) = t.sin_cos();
-        frame_vec(&self.frame, -self.major_radius * s, self.minor_radius * c, 0.0)
+        frame_vec(
+            &self.frame,
+            -self.major_radius * s,
+            self.minor_radius * c,
+            0.0,
+        )
     }
 
     fn d2(&self, t: f64) -> Vec3 {
         let (s, c) = t.sin_cos();
-        frame_vec(&self.frame, -self.major_radius * c, -self.minor_radius * s, 0.0)
+        frame_vec(
+            &self.frame,
+            -self.major_radius * c,
+            -self.minor_radius * s,
+            0.0,
+        )
+    }
+
+    fn descriptor(&self) -> Option<CurveDescriptor> {
+        Some(CurveDescriptor::Ellipse {
+            frame: self.frame,
+            major_radius: self.major_radius,
+            minor_radius: self.minor_radius,
+        })
     }
 }
 
@@ -240,5 +294,9 @@ impl<C: Curve3d> Curve3d for TrimmedCurve3d<C> {
 
     fn d2(&self, t: f64) -> Vec3 {
         self.inner.d2(t)
+    }
+
+    fn descriptor(&self) -> Option<CurveDescriptor> {
+        self.inner.descriptor()
     }
 }

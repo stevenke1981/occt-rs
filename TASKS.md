@@ -8,3 +8,17 @@
 - [x] Wave 3: Merge gate audit (`git diff --stat`), merge Wave 2 lanes into `main`, build `crates/occt-rs` facade & E2E tests
 - [x] Wave 3 Review: Dual Zero-Context Adversarial Code Review & fixes (`gen` keyword in Rust 2024, NURBS guards, cylinder circular cap tessellation, STEP `/* ... */` comments)
 - [x] Cleanup: Remove merged worktrees & temporary lane branches, verify `worktree_lanes.py status`, export `occt-rs.zip`
+- [x] Wave 4: Fix baseline build & expand kernel capabilities
+  - [x] Fix `Oriented<T>` manual trait impls (`occt-topo` build fix), add `clippy.toml` (`allow-expect-in-tests = true`), clean all `rustfmt` & `clippy -D warnings`
+  - [x] `occt-math`: `Trsf` inverse/determinant/mirror/similarity/normal-transform/non-uniform-scale helpers, `BBox2`, `BBox3::contains_point`/`is_finite`
+  - [x] `occt-core`: `CurveDescriptor`, `SurfaceDescriptor`, `TransformedCurve3d`, `TransformedSurface`
+  - [x] `occt-geom`: `Curve2d` implementations (`Line2d`, `Circle2d`, `BSplineCurve2d`), `SurfaceOfLinearExtrusion`, `SurfaceOfRevolution`, `project_point_on_surface`, line-plane/sphere/cylinder intersections, `BSplineSurface::insert_knot_u/v`, `BSplineCurve3d::arc_length`, shared Boehm helper
+  - [x] `occt-topo`: `transform_solid` (with mirror orientation flipping), inner-shell validation, `validate_solid_geometry`, `edge_faces`/`vertex_edges` queries, unit tests
+  - [x] `occt-prim`: Deduplicate onto `occt-geom`, split into `box_prism.rs`/`curved.rs`/`revol.rs`, add `MakeCone`, `MakeTorus`, `MakePrism::extrude_polygon_with_holes`, `MakeRevol`
+  - [x] `occt-mesh`: Eberly polygon-with-holes ear-clipping, explicit `(nu, nv)` surface tessellation, exact-tetrahedron `MassProperties`, 3-ray `classify_point_in_mesh`
+  - [x] `occt-io`: Analytic ISO 10303-21 STEP AP214 writer (`write_step_solid` supporting `MANIFOLD_SOLID_BREP`/`BREP_WITH_VOIDS`), `read_step_faceted_mesh`, STEP quote escaping, STL/OBJ non-finite guards
+  - [x] `occt-rs`: Watertight seam-matched solid tessellation with inner-wire holes, `solid_mass_properties`, `classify_point_in_solid`, E2E tests (box, large cylinder, cone frustum/apex, torus, sphere, hollow prism, revolved shaft)
+- [ ] Next (Wave 5 candidates):
+  - [ ] Boolean / CSG engine (`TKBO` / `BRepAlgoAPI_Fuse`, `Cut`, `Common`)
+  - [ ] STEP AP214 B-Rep reader (`MANIFOLD_SOLID_BREP` -> `BRepStore`) & NURBS STEP entities (`B_SPLINE_CURVE_WITH_KNOTS`, `B_SPLINE_SURFACE_WITH_KNOTS`)
+  - [ ] Fillet / chamfer operations (`BRepFilletAPI`) and `BRepOffsetAPI` (sweep/loft)

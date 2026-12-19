@@ -1,0 +1,369 @@
+//! Analytic ISO 10303-21 STEP AP214 B-Rep writer (`MANIFOLD_SOLID_BREP` / `ADVANCED_FACE`)
+//! and faceted `POLY_LOOP` mesh reader.
+
+use std::collections::HashMap;
+use std::fmt::Write as _;
+
+use occt_core::{CurveDescriptor, KernelError, KernelResult, SurfaceDescriptor, TriangleMesh};
+use occt_math::{Ax3, Dir3, Point3, Vec3};
+use occt_topo::{BRepStore, EdgeId, Orientation, ShellId, SolidId, VertexId, WireId};
+
+use crate::step::{escape_step_string, extract_cartesian_points, parse_step};
+
+struct StepEmitter {
+    next_id: u64,
+    data: String,
+    vertices: HashMap<VertexId, u64>,
+    edges: HashMap<EdgeId, u64>,
+}
+
+impl StepEmitter {
+    fn new() -> Self {
+        Self {
+            next_id: 1,
+            data: String::new(),
+            vertices: HashMap::new(),
+            edges: HashMap::new(),
+        }
+    }
+
+    fn emit(&mut self, entity: &str) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        let _ = writeln!(self.data, "#{id} = {entity};");
+        id
+    }
+
+    fn cartesian_point(&mut self, p: Point3) -> u64 {
+        self.emit(&format!(
+            "CARTESIAN_POINT('',({:.8},{:.8},{:.8}))",
+            p.x, p.y, p.z
+        ))
+    }
+
+    fn direction(&mut self, d: Dir3) -> u64 {
+        let v = d.as_vec();
+        self.emit(&format!("DIRECTION('',({:.8},{:.8},{:.8}))", v.x, v.y, v.z))
+    }
+
+    fn axis2_placement(&mut self, frame: Ax3) -> u64 {
+        let pt = self.cartesian_point(frame.origin);
+        let z = self.direction(frame.z_dir);
+        let x = self.direction(frame.x_dir);
+        self.emit(&format!("AXIS2_PLACEMENT_3D('',#{pt},#{z},#{x})"))
+    }
+
+    fn vertex_point(&mut self, store: &BRepStore, vid: VertexId) -> KernelResult<u64> {
+        if let Some(&id) = self.vertices.get(&vid) {
+            return Ok(id);
+        }
+        let pt = store.vertex(vid)?.point;
+        let cp = self.cartesian_point(pt);
+        let vp = self.emit(&format!("VERTEX_POINT('',#{cp})"));
+        self.vertices.insert(vid, vp);
+        Ok(vp)
+    }
+
+    fn edge_curve(&mut self, store: &BRepStore, eid: EdgeId) -> KernelResult<Option<u64>> {
+        let edge = store.edge(eid)?;
+        if edge.is_degenerated {
+            return Ok(None);
+        }
+        if let Some(&id) = self.edges.get(&eid) {
+            return Ok(Some(id));
+        }
+        let v_start = self.vertex_point(store, edge.start)?;
+        let v_end = self.vertex_point(store, edge.end)?;
+        let curve = edge
+            .curve
+            .as_ref()
+            .ok_or_else(|| KernelError::UnsupportedOperation {
+                detail: format!(
+                    "non-degenerate edge {eid:?} has no analytic curve for STEP export"
+                ),
+            })?;
+        let geom_id = match curve.descriptor() {
+            Some(CurveDescriptor::Line { origin, dir }) => {
+                let pt = self.cartesian_point(origin);
+                let d = self.direction(dir);
+                let vec = self.emit(&format!("VECTOR('',#{d},1.0)"));
+                self.emit(&format!("LINE('',#{pt},#{vec})"))
+            }
+            Some(CurveDescriptor::Circle { frame, radius }) => {
+                let ax = self.axis2_placement(frame);
+                self.emit(&format!("CIRCLE('',#{ax},{radius:.8})"))
+            }
+            Some(CurveDescriptor::Ellipse {
+                frame,
+                major_radius,
+                minor_radius,
+            }) => {
+                let ax = self.axis2_placement(frame);
+                self.emit(&format!(
+                    "ELLIPSE('',#{ax},{major_radius:.8},{minor_radius:.8})"
+                ))
+            }
+            _ => {
+                return Err(KernelError::UnsupportedOperation {
+                    detail: format!(
+                        "edge {eid:?} uses a curve without an analytic STEP AP214 descriptor"
+                    ),
+                });
+            }
+        };
+        let ec = self.emit(&format!(
+            "EDGE_CURVE('',#{v_start},#{v_end},#{geom_id},.T.)"
+        ));
+        self.edges.insert(eid, ec);
+        Ok(Some(ec))
+    }
+
+    fn edge_loop(&mut self, store: &BRepStore, wid: WireId) -> KernelResult<u64> {
+        let wire = store.wire(wid)?;
+        let mut refs = Vec::with_capacity(wire.edges.len());
+        for oe in &wire.edges {
+            let Some(ec_id) = self.edge_curve(store, oe.id)? else {
+                continue;
+            };
+            let flag = if oe.orientation == Orientation::Forward {
+                ".T."
+            } else {
+                ".F."
+            };
+            let oe_id = self.emit(&format!("ORIENTED_EDGE('',*,*,#{ec_id},{flag})"));
+            refs.push(format!("#{oe_id}"));
+        }
+        if refs.is_empty() {
+            return Err(KernelError::InvalidTopology {
+                detail: format!("wire {wid:?} has no non-degenerate edges for STEP export"),
+            });
+        }
+        Ok(self.emit(&format!("EDGE_LOOP('',({}))", refs.join(","))))
+    }
+
+    fn surface(&mut self, desc: SurfaceDescriptor) -> KernelResult<u64> {
+        let id = match desc {
+            SurfaceDescriptor::Plane { frame } => {
+                let ax = self.axis2_placement(frame);
+                self.emit(&format!("PLANE('',#{ax})"))
+            }
+            SurfaceDescriptor::Cylinder { frame, radius } => {
+                let ax = self.axis2_placement(frame);
+                self.emit(&format!("CYLINDRICAL_SURFACE('',#{ax},{radius:.8})"))
+            }
+            SurfaceDescriptor::Cone {
+                frame,
+                ref_radius,
+                semi_angle,
+            } => {
+                let ax = self.axis2_placement(frame);
+                self.emit(&format!(
+                    "CONICAL_SURFACE('',#{ax},{ref_radius:.8},{semi_angle:.8})"
+                ))
+            }
+            SurfaceDescriptor::Sphere { frame, radius } => {
+                let ax = self.axis2_placement(frame);
+                self.emit(&format!("SPHERICAL_SURFACE('',#{ax},{radius:.8})"))
+            }
+            SurfaceDescriptor::Torus {
+                frame,
+                major_radius,
+                minor_radius,
+            } => {
+                let ax = self.axis2_placement(frame);
+                self.emit(&format!(
+                    "TOROIDAL_SURFACE('',#{ax},{major_radius:.8},{minor_radius:.8})"
+                ))
+            }
+            _ => {
+                return Err(KernelError::UnsupportedOperation {
+                    detail: "unsupported analytic surface descriptor for STEP export".to_owned(),
+                });
+            }
+        };
+        Ok(id)
+    }
+
+    fn shell(&mut self, store: &BRepStore, shell_id: ShellId) -> KernelResult<u64> {
+        let shell = store.shell(shell_id)?;
+        let mut face_refs = Vec::with_capacity(shell.faces.len());
+        for of in &shell.faces {
+            let face = store.face(of.id)?;
+            let desc =
+                face.surface
+                    .descriptor()
+                    .ok_or_else(|| KernelError::UnsupportedOperation {
+                        detail: format!(
+                            "face {:?} uses a surface without an analytic STEP AP214 descriptor",
+                            of.id
+                        ),
+                    })?;
+            let outer_loop = self.edge_loop(store, face.outer_wire)?;
+            let mut bounds = vec![format!(
+                "#{}",
+                self.emit(&format!("FACE_OUTER_BOUND('',#{outer_loop},.T.)"))
+            )];
+            for &iw in &face.inner_wires {
+                let inner_loop = self.edge_loop(store, iw)?;
+                bounds.push(format!(
+                    "#{}",
+                    self.emit(&format!("FACE_BOUND('',#{inner_loop},.T.)"))
+                ));
+            }
+            let surf_id = self.surface(desc)?;
+            let same_sense = match of.orientation.compose(face.orientation) {
+                Orientation::Forward => ".T.",
+                Orientation::Reversed => ".F.",
+            };
+            let fid = self.emit(&format!(
+                "ADVANCED_FACE('',({}),#{surf_id},{same_sense})",
+                bounds.join(",")
+            ));
+            face_refs.push(format!("#{fid}"));
+        }
+        let kind = if shell.is_closed {
+            "CLOSED_SHELL"
+        } else {
+            "OPEN_SHELL"
+        };
+        Ok(self.emit(&format!("{kind}('',({}))", face_refs.join(","))))
+    }
+}
+
+/// Exports an analytic B-Rep solid as an ISO 10303-21 STEP AP214 `MANIFOLD_SOLID_BREP`
+/// (or `BREP_WITH_VOIDS` when the solid contains inner cavity shells).
+pub fn write_step_solid(
+    store: &BRepStore,
+    solid_id: SolidId,
+    model_name: &str,
+) -> KernelResult<String> {
+    let name = if model_name.trim().is_empty() {
+        "occt_rs_solid".to_owned()
+    } else {
+        escape_step_string(model_name.trim())
+    };
+    let solid = store.solid(solid_id)?;
+    let mut emitter = StepEmitter::new();
+    let outer_id = emitter.shell(store, solid.outer_shell)?;
+    if solid.inner_shells.is_empty() {
+        let _ = emitter.emit(&format!("MANIFOLD_SOLID_BREP('{name}',#{outer_id})"));
+    } else {
+        let mut voids = Vec::with_capacity(solid.inner_shells.len());
+        for &inner in &solid.inner_shells {
+            let sid = emitter.shell(store, inner)?;
+            let os = emitter.emit(&format!("ORIENTED_CLOSED_SHELL('',*,#{sid},.F.)"));
+            voids.push(format!("#{os}"));
+        }
+        let _ = emitter.emit(&format!(
+            "BREP_WITH_VOIDS('{name}',#{outer_id},({}))",
+            voids.join(",")
+        ));
+    }
+
+    let mut out = String::new();
+    let _ = writeln!(out, "ISO-10303-21;");
+    let _ = writeln!(out, "HEADER;");
+    let _ = writeln!(
+        out,
+        "FILE_DESCRIPTION(('occt-rs analytic B-Rep STEP AP214 export'),'2;1');"
+    );
+    let _ = writeln!(
+        out,
+        "FILE_NAME('{name}.stp','2026-12-19T00:00:00',('occt-rs'),('occt-rs'),'occt-rs 0.1','occt-rs','');"
+    );
+    let _ = writeln!(out, "FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));");
+    let _ = writeln!(out, "ENDSEC;");
+    let _ = writeln!(out, "DATA;");
+    out.push_str(&emitter.data);
+    let _ = writeln!(out, "ENDSEC;");
+    let _ = writeln!(out, "END-ISO-10303-21;");
+    Ok(out)
+}
+
+/// Parses faceted `CARTESIAN_POINT` + `POLY_LOOP` entities from a STEP document into a `TriangleMesh`.
+pub fn read_step_faceted_mesh(input: &str) -> KernelResult<TriangleMesh> {
+    let doc = parse_step(input)?;
+    let mut point_map: HashMap<u64, Point3> = HashMap::new();
+    for ent in &doc.entities {
+        if ent.entity_type != "CARTESIAN_POINT" {
+            continue;
+        }
+        if let (Some(open), Some(close)) = (ent.params.rfind('('), ent.params.rfind(')'))
+            && open < close
+        {
+            let coords: Vec<f64> = ent.params[open + 1..close]
+                .split(',')
+                .filter_map(|v| v.trim().parse::<f64>().ok())
+                .collect();
+            if coords.len() == 3 && coords.iter().all(|v| v.is_finite()) {
+                point_map.insert(ent.id, Point3::new(coords[0], coords[1], coords[2]));
+            }
+        }
+    }
+
+    let mut positions = Vec::new();
+    let mut normals = Vec::new();
+    let mut indices = Vec::new();
+
+    for ent in &doc.entities {
+        if ent.entity_type != "POLY_LOOP" {
+            continue;
+        }
+        let (Some(open), Some(close)) = (ent.params.rfind('('), ent.params.rfind(')')) else {
+            continue;
+        };
+        if open >= close {
+            continue;
+        }
+        let mut loop_pts = Vec::new();
+        for tok in ent.params[open + 1..close].split(',') {
+            let trimmed = tok.trim();
+            if let Some(id_str) = trimmed.strip_prefix('#') {
+                let id = id_str
+                    .parse::<u64>()
+                    .map_err(|_| KernelError::IoFormatError {
+                        format: "STEP",
+                        detail: format!("invalid POLY_LOOP point ref '{trimmed}'"),
+                    })?;
+                let pt = point_map
+                    .get(&id)
+                    .copied()
+                    .ok_or_else(|| KernelError::IoFormatError {
+                        format: "STEP",
+                        detail: format!("unresolved CARTESIAN_POINT #{id}"),
+                    })?;
+                loop_pts.push(pt);
+            }
+        }
+        if loop_pts.len() < 3 {
+            continue;
+        }
+        let base = u32::try_from(positions.len()).map_err(|_| KernelError::IoFormatError {
+            format: "STEP",
+            detail: "vertex count exceeds u32::MAX".to_owned(),
+        })?;
+        let n = Dir3::try_from_vec((loop_pts[1] - loop_pts[0]).cross(loop_pts[2] - loop_pts[0]))
+            .map(Dir3::as_vec)
+            .unwrap_or(Vec3::Z);
+        for p in &loop_pts {
+            positions.push(*p);
+            normals.push(n);
+        }
+        for k in 1..(loop_pts.len() - 1) {
+            indices.push([base, base + k as u32, base + k as u32 + 1]);
+        }
+    }
+
+    if indices.is_empty() && !extract_cartesian_points(&doc).is_empty() {
+        return Err(KernelError::IoFormatError {
+            format: "STEP",
+            detail: "no POLY_LOOP entities found for faceted mesh import".to_owned(),
+        });
+    }
+
+    Ok(TriangleMesh {
+        positions,
+        normals,
+        indices,
+    })
+}

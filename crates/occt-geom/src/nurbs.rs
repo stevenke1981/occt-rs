@@ -4,7 +4,12 @@
 use occt_core::{Curve3d, KernelError, KernelResult, ParamRange, Surface, UvRange};
 use occt_math::{Point3, Vec3};
 
-fn validate_knot_vector(knots: &[f64], n_ctrl: usize, degree: usize, ctx: &'static str) -> KernelResult<()> {
+pub(crate) fn validate_knot_vector(
+    knots: &[f64],
+    n_ctrl: usize,
+    degree: usize,
+    ctx: &'static str,
+) -> KernelResult<()> {
     if degree == 0 {
         return Err(KernelError::InvalidParameter {
             context: ctx,
@@ -43,7 +48,7 @@ fn validate_knot_vector(knots: &[f64], n_ctrl: usize, degree: usize, ctx: &'stat
 
 /// Binary search for knot span index `i` such that `knots[i] <= u < knots[i + 1]`
 /// (clamping right endpoint `u == knots[n]` to `n - 1`).
-fn find_span(n_ctrl: usize, degree: usize, u: f64, knots: &[f64]) -> usize {
+pub(crate) fn find_span(n_ctrl: usize, degree: usize, u: f64, knots: &[f64]) -> usize {
     if n_ctrl <= degree || !u.is_finite() {
         return degree;
     }
@@ -69,7 +74,13 @@ fn find_span(n_ctrl: usize, degree: usize, u: f64, knots: &[f64]) -> usize {
 }
 
 /// Computes non-vanishing B-spline basis functions and derivatives up to `order` (Piegl & Tiller Alg. A2.3).
-fn ders_basis_funs(span: usize, u: f64, p: usize, order: usize, knots: &[f64]) -> Vec<Vec<f64>> {
+pub(crate) fn ders_basis_funs(
+    span: usize,
+    u: f64,
+    p: usize,
+    order: usize,
+    knots: &[f64],
+) -> Vec<Vec<f64>> {
     let n = order.min(p);
     let mut ndu = vec![vec![0.0; p + 1]; p + 1];
     let mut left = vec![0.0; p + 1];
@@ -117,11 +128,7 @@ fn ders_basis_funs(span: usize, u: f64, p: usize, order: usize, knots: &[f64]) -
                 d = a[s2][0] * ndu[rk as usize][pk as usize];
             }
             let j1 = if rk >= -1 { 1usize } else { (-rk) as usize };
-            let j2 = if (r as isize - 1) <= pk {
-                k - 1
-            } else {
-                p - r
-            };
+            let j2 = if (r as isize - 1) <= pk { k - 1 } else { p - r };
             for j in j1..=j2 {
                 let denom = ndu[(pk + 1) as usize][(rk + j as isize) as usize];
                 a[s2][j] = if denom.abs() > 1e-15 {
@@ -146,9 +153,9 @@ fn ders_basis_funs(span: usize, u: f64, p: usize, order: usize, knots: &[f64]) -
     }
 
     let mut factor = p as f64;
-    for k in 1..=n {
-        for j in 0..=p {
-            ders[k][j] *= factor;
+    for (k, row) in ders.iter_mut().enumerate().take(n + 1).skip(1) {
+        for cell in row.iter_mut().take(p + 1) {
+            *cell *= factor;
         }
         factor *= (p - k) as f64;
     }
@@ -209,17 +216,18 @@ impl BSplineCurve3d {
         let n_knots = n + degree + 1;
         let interior = n - degree - 1;
         let mut knots = Vec::with_capacity(n_knots);
-        for _ in 0..=degree {
-            knots.push(0.0);
-        }
+        knots.extend(std::iter::repeat_n(0.0, degree + 1));
         for i in 1..=interior {
             knots.push(i as f64 / (interior + 1) as f64);
         }
-        for _ in 0..=degree {
-            knots.push(1.0);
-        }
+        knots.extend(std::iter::repeat_n(1.0, degree + 1));
         let weights = vec![1.0; n];
         Self::new(degree, knots, control_points, weights)
+    }
+
+    #[must_use]
+    pub const fn degree(&self) -> usize {
+        self.degree
     }
 
     #[must_use]
@@ -228,8 +236,28 @@ impl BSplineCurve3d {
     }
 
     #[must_use]
+    pub fn weights(&self) -> &[f64] {
+        &self.weights
+    }
+
+    #[must_use]
     pub fn knots(&self) -> &[f64] {
         &self.knots
+    }
+
+    /// Estimates arc length over the curve domain using composite Simpson's rule.
+    #[must_use]
+    pub fn arc_length(&self, segments: usize) -> f64 {
+        let n = segments.max(2);
+        let n_even = if n % 2 == 0 { n } else { n + 1 };
+        let h = self.domain.length() / n_even as f64;
+        let mut sum = self.d1(self.domain.start).norm() + self.d1(self.domain.end).norm();
+        for i in 1..n_even {
+            let t = self.domain.start + i as f64 * h;
+            let weight = if i % 2 == 0 { 2.0 } else { 4.0 };
+            sum += weight * self.d1(t).norm();
+        }
+        sum * h / 3.0
     }
 
     /// Evaluates homogeneous `(A, A', A'')` and `(w, w', w'')` at parameter `u`.
@@ -241,12 +269,12 @@ impl BSplineCurve3d {
 
         let mut a = [Vec3::ZERO; 3];
         let mut w = [0.0; 3];
-        for k in 0..=order.min(2) {
-            for j in 0..=p {
+        for (k, row) in ders.iter().enumerate().take(order.min(2) + 1) {
+            for (j, &basis) in row.iter().enumerate().take(p + 1) {
                 let idx = span - p + j;
                 let cp = self.control_points[idx];
                 let wt = self.weights[idx];
-                let b = ders[k][j] * wt;
+                let b = basis * wt;
                 a[k] = a[k] + Vec3::new(cp.x * b, cp.y * b, cp.z * b);
                 w[k] += b;
             }
@@ -256,58 +284,17 @@ impl BSplineCurve3d {
 
     /// Inserts a single knot `u` using Boehm's algorithm, preserving the exact curve geometry.
     pub fn insert_knot(&self, u: f64) -> KernelResult<Self> {
-        if !u.is_finite() || u < self.domain.start || u > self.domain.end {
-            return Err(KernelError::InvalidParameter {
-                context: "BSplineCurve3d::insert_knot",
-                detail: format!("knot {u} outside domain [{}, {}]", self.domain.start, self.domain.end),
-            });
-        }
         let p = self.degree;
-        let n = self.control_points.len();
-        let mult = self.knots.iter().filter(|&&kv| (kv - u).abs() <= 1e-15).count();
-        if mult >= p + 1 {
-            return Err(KernelError::InvalidParameter {
-                context: "BSplineCurve3d::insert_knot",
-                detail: format!("knot {u} already has maximum multiplicity {mult}"),
-            });
-        }
-        let k = find_span(n, p, u, &self.knots);
-
-        let mut new_knots = Vec::with_capacity(self.knots.len() + 1);
-        new_knots.extend_from_slice(&self.knots[..=k]);
-        new_knots.push(u);
-        new_knots.extend_from_slice(&self.knots[k + 1..]);
-
-        let mut new_pts = Vec::with_capacity(n + 1);
-        let mut new_wts = Vec::with_capacity(n + 1);
-
-        for i in 0..=n {
-            if i <= k - p {
-                new_pts.push(self.control_points[i]);
-                new_wts.push(self.weights[i]);
-            } else if i >= k + 1 {
-                new_pts.push(self.control_points[i - 1]);
-                new_wts.push(self.weights[i - 1]);
-            } else {
-                let denom = self.knots[i + p] - self.knots[i];
-                let alpha = if denom.abs() > 1e-15 {
-                    (u - self.knots[i]) / denom
-                } else {
-                    0.0
-                };
-                let w0 = self.weights[i - 1];
-                let w1 = self.weights[i];
-                let p0 = self.control_points[i - 1];
-                let p1 = self.control_points[i];
-                let w_new = (1.0 - alpha) * w0 + alpha * w1;
-                let hx = (1.0 - alpha) * (p0.x * w0) + alpha * (p1.x * w1);
-                let hy = (1.0 - alpha) * (p0.y * w0) + alpha * (p1.y * w1);
-                let hz = (1.0 - alpha) * (p0.z * w0) + alpha * (p1.z * w1);
-                new_pts.push(Point3::new(hx / w_new, hy / w_new, hz / w_new));
-                new_wts.push(w_new);
-            }
-        }
-
+        let (k, new_knots) = insert_knot_vector(
+            &self.knots,
+            self.control_points.len(),
+            p,
+            u,
+            self.domain,
+            "BSplineCurve3d::insert_knot",
+        )?;
+        let (new_pts, new_wts) =
+            boehm_insert_line(&self.knots, p, k, u, &self.control_points, &self.weights);
         Self::new(p, new_knots, new_pts, new_wts)
     }
 }
@@ -385,7 +372,8 @@ impl BSplineSurface {
         {
             return Err(KernelError::InvalidParameter {
                 context: "BSplineSurface::new",
-                detail: "all control points must be finite and weights strictly positive".to_owned(),
+                detail: "all control points must be finite and weights strictly positive"
+                    .to_owned(),
             });
         }
 
@@ -403,6 +391,168 @@ impl BSplineSurface {
             domain,
         })
     }
+
+    #[must_use]
+    pub const fn degree_u(&self) -> usize {
+        self.degree_u
+    }
+
+    #[must_use]
+    pub const fn degree_v(&self) -> usize {
+        self.degree_v
+    }
+
+    #[must_use]
+    pub fn knots_u(&self) -> &[f64] {
+        &self.knots_u
+    }
+
+    #[must_use]
+    pub fn knots_v(&self) -> &[f64] {
+        &self.knots_v
+    }
+
+    #[must_use]
+    pub fn control_grid(&self) -> &[Vec<Point3>] {
+        &self.control_grid
+    }
+
+    #[must_use]
+    pub fn weights(&self) -> &[Vec<f64>] {
+        &self.weights
+    }
+
+    /// Inserts knot `u` along the U direction using Boehm's algorithm.
+    pub fn insert_knot_u(&self, u: f64) -> KernelResult<Self> {
+        let p = self.degree_u;
+        let nu = self.control_grid.len();
+        let nv = self.control_grid[0].len();
+        let (k, new_knots_u) = insert_knot_vector(
+            &self.knots_u,
+            nu,
+            p,
+            u,
+            self.domain.u,
+            "BSplineSurface::insert_knot_u",
+        )?;
+
+        let mut new_grid = vec![vec![Point3::ORIGIN; nv]; nu + 1];
+        let mut new_weights = vec![vec![1.0; nv]; nu + 1];
+        for j in 0..nv {
+            let col_pts: Vec<Point3> = (0..nu).map(|i| self.control_grid[i][j]).collect();
+            let col_wts: Vec<f64> = (0..nu).map(|i| self.weights[i][j]).collect();
+            let (out_pts, out_wts) = boehm_insert_line(&self.knots_u, p, k, u, &col_pts, &col_wts);
+            for i in 0..=nu {
+                new_grid[i][j] = out_pts[i];
+                new_weights[i][j] = out_wts[i];
+            }
+        }
+        Self::new(
+            self.degree_u,
+            self.degree_v,
+            new_knots_u,
+            self.knots_v.clone(),
+            new_grid,
+            new_weights,
+        )
+    }
+
+    /// Inserts knot `v` along the V direction using Boehm's algorithm.
+    pub fn insert_knot_v(&self, v: f64) -> KernelResult<Self> {
+        let p = self.degree_v;
+        let nv = self.control_grid[0].len();
+        let (k, new_knots_v) = insert_knot_vector(
+            &self.knots_v,
+            nv,
+            p,
+            v,
+            self.domain.v,
+            "BSplineSurface::insert_knot_v",
+        )?;
+
+        let mut new_grid = Vec::with_capacity(self.control_grid.len());
+        let mut new_weights = Vec::with_capacity(self.weights.len());
+        for (row_pts, row_wts) in self.control_grid.iter().zip(&self.weights) {
+            let (out_pts, out_wts) = boehm_insert_line(&self.knots_v, p, k, v, row_pts, row_wts);
+            new_grid.push(out_pts);
+            new_weights.push(out_wts);
+        }
+        Self::new(
+            self.degree_u,
+            self.degree_v,
+            self.knots_u.clone(),
+            new_knots_v,
+            new_grid,
+            new_weights,
+        )
+    }
+}
+
+fn insert_knot_vector(
+    knots: &[f64],
+    n: usize,
+    p: usize,
+    u: f64,
+    domain: ParamRange,
+    ctx: &'static str,
+) -> KernelResult<(usize, Vec<f64>)> {
+    if !u.is_finite() || u < domain.start || u > domain.end {
+        return Err(KernelError::InvalidParameter {
+            context: ctx,
+            detail: format!("knot {u} outside domain [{}, {}]", domain.start, domain.end),
+        });
+    }
+    let mult = knots.iter().filter(|&&kv| (kv - u).abs() <= 1e-15).count();
+    if mult > p {
+        return Err(KernelError::InvalidParameter {
+            context: ctx,
+            detail: format!("knot {u} already has maximum multiplicity {mult}"),
+        });
+    }
+    let k = find_span(n, p, u, knots);
+    let mut new_knots = Vec::with_capacity(knots.len() + 1);
+    new_knots.extend_from_slice(&knots[..=k]);
+    new_knots.push(u);
+    new_knots.extend_from_slice(&knots[k + 1..]);
+    Ok((k, new_knots))
+}
+
+fn boehm_insert_line(
+    knots: &[f64],
+    p: usize,
+    k: usize,
+    u: f64,
+    pts: &[Point3],
+    wts: &[f64],
+) -> (Vec<Point3>, Vec<f64>) {
+    let n = pts.len();
+    let mut new_pts = Vec::with_capacity(n + 1);
+    let mut new_wts = Vec::with_capacity(n + 1);
+    for i in 0..=n {
+        if i <= k - p {
+            new_pts.push(pts[i]);
+            new_wts.push(wts[i]);
+        } else if i > k {
+            new_pts.push(pts[i - 1]);
+            new_wts.push(wts[i - 1]);
+        } else {
+            let denom = knots[i + p] - knots[i];
+            let alpha = if denom.abs() > 1e-15 {
+                (u - knots[i]) / denom
+            } else {
+                0.0
+            };
+            let (w0, w1) = (wts[i - 1], wts[i]);
+            let (p0, p1) = (pts[i - 1], pts[i]);
+            let w_new = (1.0 - alpha) * w0 + alpha * w1;
+            let hx = (1.0 - alpha) * (p0.x * w0) + alpha * (p1.x * w1);
+            let hy = (1.0 - alpha) * (p0.y * w0) + alpha * (p1.y * w1);
+            let hz = (1.0 - alpha) * (p0.z * w0) + alpha * (p1.z * w1);
+            new_pts.push(Point3::new(hx / w_new, hy / w_new, hz / w_new));
+            new_wts.push(w_new);
+        }
+    }
+    (new_pts, new_wts)
 }
 
 impl Surface for BSplineSurface {
@@ -422,12 +572,12 @@ impl Surface for BSplineSurface {
 
         let mut num = Vec3::ZERO;
         let mut den = 0.0;
-        for i in 0..=pu {
+        for (i, &bu0) in bu[0].iter().enumerate().take(pu + 1) {
             let ui = su - pu + i;
-            for j in 0..=pv {
+            for (j, &bv0) in bv[0].iter().enumerate().take(pv + 1) {
                 let vj = sv - pv + j;
                 let cp = self.control_grid[ui][vj];
-                let w = bu[0][i] * bv[0][j] * self.weights[ui][vj];
+                let w = bu0 * bv0 * self.weights[ui][vj];
                 num = num + Vec3::new(cp.x * w, cp.y * w, cp.z * w);
                 den += w;
             }
@@ -452,15 +602,15 @@ impl Surface for BSplineSurface {
         let mut w10 = 0.0;
         let mut w01 = 0.0;
 
-        for i in 0..=pu {
+        for (i, (&bu0, &bu1)) in bu[0].iter().zip(&bu[1]).enumerate().take(pu + 1) {
             let ui = su - pu + i;
-            for j in 0..=pv {
+            for (j, (&bv0, &bv1)) in bv[0].iter().zip(&bv[1]).enumerate().take(pv + 1) {
                 let vj = sv - pv + j;
                 let cp = self.control_grid[ui][vj];
                 let wt = self.weights[ui][vj];
-                let b00 = bu[0][i] * bv[0][j] * wt;
-                let b10 = bu[1][i] * bv[0][j] * wt;
-                let b01 = bu[0][i] * bv[1][j] * wt;
+                let b00 = bu0 * bv0 * wt;
+                let b10 = bu1 * bv0 * wt;
+                let b01 = bu0 * bv1 * wt;
 
                 let p = Vec3::new(cp.x, cp.y, cp.z);
                 a00 = a00 + p * b00;

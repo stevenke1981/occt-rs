@@ -3,9 +3,10 @@
 use std::collections::{HashMap, HashSet};
 
 use occt_core::{KernelError, KernelResult};
+use occt_math::Tolerance;
 
 use crate::store::BRepStore;
-use crate::types::{EdgeId, Orientation, SolidId, VertexId, WireId};
+use crate::types::{EdgeId, Orientation, ShellId, SolidId, VertexId, WireId};
 
 /// Summary produced by [`validate_solid`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,36 +20,36 @@ pub struct TopologyReport {
     pub non_manifold_edges: usize,
 }
 
-/// Validates wire closure, manifold edge pairing, and Euler-Poincaré characteristic `V - E + F`.
+/// Validates wire closure, manifold edge pairing, and Euler-Poincaré characteristic `V - E + F`
+/// across both the outer shell and any inner cavity shells.
 pub fn validate_solid(store: &BRepStore, solid_id: SolidId) -> KernelResult<TopologyReport> {
     let solid = store.solid(solid_id)?;
-    let outer_shell = store.shell(solid.outer_shell)?;
-
     let mut vertices: HashSet<VertexId> = HashSet::new();
     let mut non_degen_edges: HashSet<EdgeId> = HashSet::new();
     let mut edge_uses: HashMap<EdgeId, (usize, usize)> = HashMap::new();
+    let mut face_count = 0usize;
+    let mut all_closed = true;
 
-    for oriented_face in &outer_shell.faces {
-        let face = store.face(oriented_face.id)?;
-        let face_orientation = oriented_face.orientation.compose(face.orientation);
-        validate_wire(
+    let outer = validate_shell_into(
+        store,
+        solid.outer_shell,
+        &mut vertices,
+        &mut non_degen_edges,
+        &mut edge_uses,
+    )?;
+    face_count += outer.0;
+    all_closed &= outer.1;
+
+    for &inner_shell_id in &solid.inner_shells {
+        let inner = validate_shell_into(
             store,
-            face.outer_wire,
-            face_orientation,
+            inner_shell_id,
             &mut vertices,
             &mut non_degen_edges,
             &mut edge_uses,
         )?;
-        for &inner_wire in &face.inner_wires {
-            validate_wire(
-                store,
-                inner_wire,
-                face_orientation,
-                &mut vertices,
-                &mut non_degen_edges,
-                &mut edge_uses,
-            )?;
-        }
+        face_count += inner.0;
+        all_closed &= inner.1;
     }
 
     let mut open_edges = 0usize;
@@ -64,9 +65,8 @@ pub fn validate_solid(store: &BRepStore, solid_id: SolidId) -> KernelResult<Topo
 
     let vertex_count = vertices.len();
     let edge_count = non_degen_edges.len();
-    let face_count = outer_shell.faces.len();
     let euler_characteristic = vertex_count as i64 - edge_count as i64 + face_count as i64;
-    let is_closed_manifold = outer_shell.is_closed && open_edges == 0 && non_manifold_edges == 0;
+    let is_closed_manifold = all_closed && open_edges == 0 && non_manifold_edges == 0;
 
     Ok(TopologyReport {
         vertex_count,
@@ -77,6 +77,73 @@ pub fn validate_solid(store: &BRepStore, solid_id: SolidId) -> KernelResult<Topo
         open_edges,
         non_manifold_edges,
     })
+}
+
+/// Checks that every non-degenerate edge with a 3D curve matches its start/end vertices within `tol`.
+pub fn validate_solid_geometry(
+    store: &BRepStore,
+    solid_id: SolidId,
+    tol: Tolerance,
+) -> KernelResult<()> {
+    for edge_id in store.solid_edges(solid_id)? {
+        let edge = store.edge(edge_id)?;
+        if edge.is_degenerated {
+            continue;
+        }
+        let Some(curve) = &edge.curve else {
+            continue;
+        };
+        let p_start = store.vertex(edge.start)?.point;
+        let p_end = store.vertex(edge.end)?.point;
+        let c_start = curve.point(edge.range.start);
+        let c_end = curve.point(edge.range.end);
+        let max_tol = tol.confusion.max(edge.tolerance);
+        if c_start.distance(p_start) > max_tol || c_end.distance(p_end) > max_tol {
+            return Err(KernelError::InvalidTopology {
+                detail: format!(
+                    "edge {:?} curve endpoints diverge from vertices (start_err={:.3e}, end_err={:.3e}, tol={:.3e})",
+                    edge_id,
+                    c_start.distance(p_start),
+                    c_end.distance(p_end),
+                    max_tol,
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn validate_shell_into(
+    store: &BRepStore,
+    shell_id: ShellId,
+    vertices: &mut HashSet<VertexId>,
+    non_degen_edges: &mut HashSet<EdgeId>,
+    edge_uses: &mut HashMap<EdgeId, (usize, usize)>,
+) -> KernelResult<(usize, bool)> {
+    let shell = store.shell(shell_id)?;
+    for oriented_face in &shell.faces {
+        let face = store.face(oriented_face.id)?;
+        let face_orientation = oriented_face.orientation.compose(face.orientation);
+        validate_wire(
+            store,
+            face.outer_wire,
+            face_orientation,
+            vertices,
+            non_degen_edges,
+            edge_uses,
+        )?;
+        for &inner_wire in &face.inner_wires {
+            validate_wire(
+                store,
+                inner_wire,
+                face_orientation,
+                vertices,
+                non_degen_edges,
+                edge_uses,
+            )?;
+        }
+    }
+    Ok((shell.faces.len(), shell.is_closed))
 }
 
 fn validate_wire(

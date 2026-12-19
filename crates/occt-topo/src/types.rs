@@ -55,10 +55,41 @@ impl Orientation {
 }
 
 /// Arena identifier paired with a topological [`Orientation`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Oriented<T> {
     pub id: Id<T>,
     pub orientation: Orientation,
+}
+
+impl<T> Clone for Oriented<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for Oriented<T> {}
+
+impl<T> PartialEq for Oriented<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id && self.orientation == other.orientation
+    }
+}
+
+impl<T> Eq for Oriented<T> {}
+
+impl<T> std::hash::Hash for Oriented<T> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.id.hash(state);
+        self.orientation.hash(state);
+    }
+}
+
+impl<T> fmt::Debug for Oriented<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Oriented")
+            .field("id", &self.id)
+            .field("orientation", &self.orientation)
+            .finish()
+    }
 }
 
 impl<T> Oriented<T> {

@@ -175,6 +175,47 @@ impl BRepStore {
         Ok(result)
     }
 
+    /// Returns all faces of `solid_id` that reference `edge_id` in their outer or inner wires.
+    pub fn edge_faces(&self, solid_id: SolidId, edge_id: EdgeId) -> KernelResult<Vec<FaceId>> {
+        let mut out = Vec::new();
+        for of in self.solid_faces(solid_id)? {
+            let face = self.face(of.id)?;
+            let mut found = self
+                .wire(face.outer_wire)?
+                .edges
+                .iter()
+                .any(|oe| oe.id == edge_id);
+            if !found {
+                for &iw in &face.inner_wires {
+                    if self.wire(iw)?.edges.iter().any(|oe| oe.id == edge_id) {
+                        found = true;
+                        break;
+                    }
+                }
+            }
+            if found {
+                out.push(of.id);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Returns all unique edges of `solid_id` incident to `vertex_id`.
+    pub fn vertex_edges(
+        &self,
+        solid_id: SolidId,
+        vertex_id: VertexId,
+    ) -> KernelResult<Vec<EdgeId>> {
+        let mut out = Vec::new();
+        for eid in self.solid_edges(solid_id)? {
+            let edge = self.edge(eid)?;
+            if edge.start == vertex_id || edge.end == vertex_id {
+                out.push(eid);
+            }
+        }
+        Ok(out)
+    }
+
     pub fn solid_bbox(&self, solid_id: SolidId) -> KernelResult<BBox3> {
         let vertices = self.solid_vertices(solid_id)?;
         let Some(&first_vid) = vertices.first() else {

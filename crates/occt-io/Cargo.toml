@@ -6,8 +6,9 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-occt-math = { path = "../occt-math" }
 occt-core = { path = "../occt-core" }
+occt-math = { path = "../occt-math" }
+occt-topo = { path = "../occt-topo" }
 
 [lints]
 workspace = true

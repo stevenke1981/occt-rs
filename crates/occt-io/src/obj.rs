@@ -52,7 +52,7 @@ pub fn read_obj(input: &str) -> KernelResult<TriangleMesh> {
         match tag {
             "v" => {
                 let coords: Vec<f64> = parts.filter_map(|s| s.parse::<f64>().ok()).collect();
-                if coords.len() < 3 {
+                if coords.len() < 3 || coords.iter().any(|v| !v.is_finite()) {
                     return Err(KernelError::IoFormatError {
                         format: "OBJ",
                         detail: format!("invalid vertex: '{line}'"),

@@ -1,7 +1,14 @@
 #![forbid(unsafe_code)]
 
-//! Adaptive surface tessellation, planar polygon ear-clipping triangulation,
-//! and watertight/manifold mesh quality diagnostics (`BRepMesh_IncrementalMesh` equivalent).
+//! Adaptive surface tessellation, planar polygon-with-holes ear-clipping triangulation,
+//! watertight/manifold mesh quality diagnostics, mass properties, and point classification.
+
+pub mod polygon;
+pub mod props;
+
+pub use props::{
+    MassProperties, PointClassification, classify_point_in_mesh, compute_mass_properties,
+};
 
 use std::collections::HashMap;
 
@@ -10,7 +17,6 @@ use occt_math::{Dir3, Point3, Tolerance, Vec3};
 
 const DEGENERATE_AREA_TWICE_SQ_EPS: f64 = 1e-24;
 const DUPLICATE_POINT_SQ_EPS: f64 = 1e-24;
-const PLANAR_EPS: f64 = 1e-12;
 
 /// Summary metrics for evaluating a triangle mesh's topology and quality.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -29,23 +35,47 @@ pub struct MeshQualityReport {
 pub struct SurfaceTessellator;
 
 impl SurfaceTessellator {
-    /// Adaptively tessellates a parametric surface over its UV domain into a `TriangleMesh`.
-    pub fn tessellate_surface(
+    /// Estimates adaptive `(nu, nv)` subdivisions for `surface` under `params`.
+    pub fn estimate_surface_subdivisions(
         surface: &dyn Surface,
-        flip_orientation: bool,
         params: TessellationParams,
-    ) -> KernelResult<TriangleMesh> {
+    ) -> KernelResult<(usize, usize)> {
         validate_params(params)?;
         let domain = surface.domain();
         let u_len = domain.u.length();
         let v_len = domain.v.length();
         if !u_len.is_finite() || !v_len.is_finite() || u_len <= 0.0 || v_len <= 0.0 {
             return Err(KernelError::DegenerateGeometry {
-                context: "SurfaceTessellator::tessellate_surface",
+                context: "SurfaceTessellator::estimate_surface_subdivisions",
             });
         }
+        Ok(estimate_subdivisions(surface, domain, params))
+    }
 
-        let (nu, nv) = estimate_subdivisions(surface, domain, params);
+    /// Adaptively tessellates a parametric surface over its UV domain into a `TriangleMesh`.
+    pub fn tessellate_surface(
+        surface: &dyn Surface,
+        flip_orientation: bool,
+        params: TessellationParams,
+    ) -> KernelResult<TriangleMesh> {
+        let (nu, nv) = Self::estimate_surface_subdivisions(surface, params)?;
+        Self::tessellate_surface_with_subdivisions(surface, flip_orientation, nu, nv)
+    }
+
+    /// Tessellates a parametric surface using explicit `(nu, nv)` grid subdivisions.
+    pub fn tessellate_surface_with_subdivisions(
+        surface: &dyn Surface,
+        flip_orientation: bool,
+        nu: usize,
+        nv: usize,
+    ) -> KernelResult<TriangleMesh> {
+        if nu == 0 || nv == 0 {
+            return Err(KernelError::InvalidParameter {
+                context: "SurfaceTessellator::tessellate_surface_with_subdivisions",
+                detail: "nu and nv must be >= 1".to_owned(),
+            });
+        }
+        let domain = surface.domain();
         let stride = nu + 1;
         let vert_count = (nu + 1) * (nv + 1);
         let mut positions = Vec::with_capacity(vert_count);
@@ -93,8 +123,20 @@ impl SurfaceTessellator {
                 } else {
                     ([i00, i10, i11], [i00, i11, i01])
                 };
-                push_if_non_degenerate(t1, &positions, &mut normals, &mut valid_normal, &mut indices);
-                push_if_non_degenerate(t2, &positions, &mut normals, &mut valid_normal, &mut indices);
+                push_if_non_degenerate(
+                    t1,
+                    &positions,
+                    &mut normals,
+                    &mut valid_normal,
+                    &mut indices,
+                );
+                push_if_non_degenerate(
+                    t2,
+                    &positions,
+                    &mut normals,
+                    &mut valid_normal,
+                    &mut indices,
+                );
             }
         }
 
@@ -106,130 +148,20 @@ impl SurfaceTessellator {
     }
 
     /// Ear-clipping triangulation for a simple 3D planar polygon aligned with `normal`.
-    pub fn tessellate_planar_polygon(points: &[Point3], normal: Dir3) -> KernelResult<TriangleMesh> {
-        if points.len() < 3 {
-            return Err(KernelError::InvalidParameter {
-                context: "SurfaceTessellator::tessellate_planar_polygon",
-                detail: "polygon requires at least 3 points".to_owned(),
-            });
-        }
-        if points.iter().any(|p| !p.is_finite()) {
-            return Err(KernelError::InvalidParameter {
-                context: "SurfaceTessellator::tessellate_planar_polygon",
-                detail: "polygon contains non-finite vertex".to_owned(),
-            });
-        }
+    pub fn tessellate_planar_polygon(
+        points: &[Point3],
+        normal: Dir3,
+    ) -> KernelResult<TriangleMesh> {
+        polygon::tessellate_planar_polygon(points, normal)
+    }
 
-        let n = normal.as_vec();
-        let mut cleaned: Vec<Point3> = Vec::with_capacity(points.len());
-        for &p in points {
-            let is_dup = cleaned
-                .last()
-                .is_some_and(|prev| prev.distance_squared(p) <= DUPLICATE_POINT_SQ_EPS);
-            if !is_dup {
-                cleaned.push(p);
-            }
-        }
-        while cleaned.len() >= 2
-            && cleaned[0].distance_squared(cleaned[cleaned.len() - 1]) <= DUPLICATE_POINT_SQ_EPS
-        {
-            cleaned.pop();
-        }
-        if cleaned.len() < 3 {
-            return Err(KernelError::DegenerateGeometry {
-                context: "SurfaceTessellator::tessellate_planar_polygon",
-            });
-        }
-
-        let origin = cleaned[0];
-        let u_axis = normal.any_orthogonal().as_vec();
-        let v_axis = n.cross(u_axis);
-        let proj: Vec<[f64; 2]> = cleaned
-            .iter()
-            .map(|&p| {
-                let d = p - origin;
-                [d.dot(u_axis), d.dot(v_axis)]
-            })
-            .collect();
-
-        let area2 = signed_polygon_area_twice(&proj);
-        if area2.abs() <= PLANAR_EPS {
-            return Err(KernelError::DegenerateGeometry {
-                context: "SurfaceTessellator::tessellate_planar_polygon(zero area)",
-            });
-        }
-
-        let mut remaining: Vec<usize> = (0..cleaned.len()).collect();
-        if area2 < 0.0 {
-            remaining.reverse();
-        }
-
-        let mut indices: Vec<[u32; 3]> = Vec::with_capacity(cleaned.len() - 2);
-        let max_iters = cleaned.len() * cleaned.len() + 16;
-        let mut iter = 0usize;
-
-        while remaining.len() > 3 {
-            iter += 1;
-            if iter > max_iters {
-                return Err(KernelError::DegenerateGeometry {
-                    context: "SurfaceTessellator::tessellate_planar_polygon(stalled)",
-                });
-            }
-            let count = remaining.len();
-            let mut clipped = false;
-            for i in 0..count {
-                let i_prev = remaining[(i + count - 1) % count];
-                let i_curr = remaining[i];
-                let i_next = remaining[(i + 1) % count];
-                let (a, b, c) = (proj[i_prev], proj[i_curr], proj[i_next]);
-                if cross2d(a, b, c) <= PLANAR_EPS {
-                    continue;
-                }
-                let contains_other = remaining.iter().any(|&idx| {
-                    idx != i_prev
-                        && idx != i_curr
-                        && idx != i_next
-                        && point_in_triangle_2d(proj[idx], a, b, c)
-                });
-                if !contains_other {
-                    indices.push([i_prev as u32, i_curr as u32, i_next as u32]);
-                    remaining.remove(i);
-                    clipped = true;
-                    break;
-                }
-            }
-            if !clipped {
-                let mut removed_collinear = false;
-                for i in 0..count {
-                    let i_prev = remaining[(i + count - 1) % count];
-                    let i_curr = remaining[i];
-                    let i_next = remaining[(i + 1) % count];
-                    if cross2d(proj[i_prev], proj[i_curr], proj[i_next]).abs() <= PLANAR_EPS {
-                        remaining.remove(i);
-                        removed_collinear = true;
-                        break;
-                    }
-                }
-                if !removed_collinear {
-                    return Err(KernelError::DegenerateGeometry {
-                        context: "SurfaceTessellator::tessellate_planar_polygon(self-intersecting)",
-                    });
-                }
-            }
-        }
-
-        if remaining.len() == 3 {
-            let (a, b, c) = (remaining[0], remaining[1], remaining[2]);
-            if cross2d(proj[a], proj[b], proj[c]).abs() > PLANAR_EPS {
-                indices.push([a as u32, b as u32, c as u32]);
-            }
-        }
-
-        Ok(TriangleMesh {
-            positions: cleaned.clone(),
-            normals: vec![n; cleaned.len()],
-            indices,
-        })
+    /// Ear-clipping triangulation for a 3D planar polygon with inner hole loops.
+    pub fn tessellate_planar_polygon_with_holes(
+        outer: &[Point3],
+        holes: &[Vec<Point3>],
+        normal: Dir3,
+    ) -> KernelResult<TriangleMesh> {
+        polygon::tessellate_planar_polygon_with_holes(outer, holes, normal)
     }
 }
 
@@ -272,11 +204,16 @@ pub fn analyze_mesh_quality(mesh: &TriangleMesh, tol: Tolerance) -> MeshQualityR
 
     for &[ia, ib, ic] in &mesh.indices {
         let (a_i, b_i, c_i) = (ia as usize, ib as usize, ic as usize);
-        if a_i >= mesh.positions.len() || b_i >= mesh.positions.len() || c_i >= mesh.positions.len() {
+        if a_i >= mesh.positions.len() || b_i >= mesh.positions.len() || c_i >= mesh.positions.len()
+        {
             degenerate_triangles += 1;
             continue;
         }
-        let (pa, pb, pc) = (mesh.positions[a_i], mesh.positions[b_i], mesh.positions[c_i]);
+        let (pa, pb, pc) = (
+            mesh.positions[a_i],
+            mesh.positions[b_i],
+            mesh.positions[c_i],
+        );
         let area2 = (pb - pa).cross(pc - pa).norm();
         let (wa, wb, wc) = (welded_idx[a_i], welded_idx[b_i], welded_idx[c_i]);
 
@@ -415,8 +352,10 @@ fn estimate_subdivisions(
                     .distance(p00.midpoint(p01))
                     .max(surface.point(u1, v_mid).distance(p10.midpoint(p11)));
 
-                let u_ang = normal_angle(nrms[i00], nrms[i10]).max(normal_angle(nrms[i01], nrms[i11]));
-                let v_ang = normal_angle(nrms[i00], nrms[i01]).max(normal_angle(nrms[i10], nrms[i11]));
+                let u_ang =
+                    normal_angle(nrms[i00], nrms[i10]).max(normal_angle(nrms[i01], nrms[i11]));
+                let v_ang =
+                    normal_angle(nrms[i00], nrms[i01]).max(normal_angle(nrms[i10], nrms[i11]));
 
                 if u_err > params.linear_deflection || u_ang > params.angular_deflection {
                     refine_u = true;
@@ -490,27 +429,6 @@ fn normal_angle(a: Option<Vec3>, b: Option<Vec3>) -> f64 {
     }
 }
 
-fn signed_polygon_area_twice(pts: &[[f64; 2]]) -> f64 {
-    let n = pts.len();
-    (0..n)
-        .map(|i| {
-            let a = pts[i];
-            let b = pts[(i + 1) % n];
-            a[0] * b[1] - b[0] * a[1]
-        })
-        .sum()
-}
-
-fn cross2d(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 {
-    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
-}
-
-fn point_in_triangle_2d(p: [f64; 2], a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> bool {
-    cross2d(a, b, p) >= -PLANAR_EPS
-        && cross2d(b, c, p) >= -PLANAR_EPS
-        && cross2d(c, a, p) >= -PLANAR_EPS
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -577,5 +495,87 @@ mod tests {
         ];
         let mesh = SurfaceTessellator::tessellate_planar_polygon(&pts, Dir3::Z).expect("L-shape");
         assert_eq!(mesh.triangle_count(), 4);
+    }
+
+    #[test]
+    fn ear_clipping_square_with_hole_exact_area() {
+        let outer = [
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(4.0, 0.0, 0.0),
+            Point3::new(4.0, 4.0, 0.0),
+            Point3::new(0.0, 4.0, 0.0),
+        ];
+        let hole = vec![
+            Point3::new(1.0, 1.0, 0.0),
+            Point3::new(3.0, 1.0, 0.0),
+            Point3::new(3.0, 3.0, 0.0),
+            Point3::new(1.0, 3.0, 0.0),
+        ];
+        let mesh =
+            SurfaceTessellator::tessellate_planar_polygon_with_holes(&outer, &[hole], Dir3::Z)
+                .expect("holed square");
+        let area: f64 = mesh
+            .indices
+            .iter()
+            .map(|&[a, b, c]| {
+                let pa = mesh.positions[a as usize];
+                let pb = mesh.positions[b as usize];
+                let pc = mesh.positions[c as usize];
+                0.5 * (pb - pa).cross(pc - pa).dot(Dir3::Z.as_vec())
+            })
+            .sum();
+        assert!((area - 12.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn mass_properties_and_point_classification_for_box() {
+        let (a, b, c) = (2.0, 3.0, 4.0);
+        let mesh = TriangleMesh {
+            positions: vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(a, 0.0, 0.0),
+                Point3::new(a, b, 0.0),
+                Point3::new(0.0, b, 0.0),
+                Point3::new(0.0, 0.0, c),
+                Point3::new(a, 0.0, c),
+                Point3::new(a, b, c),
+                Point3::new(0.0, b, c),
+            ],
+            normals: vec![Vec3::Z; 8],
+            indices: vec![
+                [0, 2, 1],
+                [0, 3, 2],
+                [4, 5, 6],
+                [4, 6, 7],
+                [0, 1, 5],
+                [0, 5, 4],
+                [2, 3, 7],
+                [2, 7, 6],
+                [1, 2, 6],
+                [1, 6, 5],
+                [3, 0, 4],
+                [3, 4, 7],
+            ],
+        };
+        let props = compute_mass_properties(&mesh).expect("props");
+        assert!((props.volume - 24.0).abs() < 1e-10);
+        assert!((props.surface_area - 52.0).abs() < 1e-10);
+        assert!(props.centroid.distance(Point3::new(1.0, 1.5, 2.0)) < 1e-10);
+        let expected_ixx = 24.0 / 12.0 * (b * b + c * c);
+        assert!((props.inertia[0][0] - expected_ixx).abs() < 1e-10);
+
+        let tol = Tolerance::STANDARD;
+        assert_eq!(
+            classify_point_in_mesh(&mesh, Point3::new(1.0, 1.5, 2.0), tol),
+            PointClassification::Inside
+        );
+        assert_eq!(
+            classify_point_in_mesh(&mesh, Point3::new(5.0, 1.5, 2.0), tol),
+            PointClassification::Outside
+        );
+        assert_eq!(
+            classify_point_in_mesh(&mesh, Point3::new(1.0, 0.0, 2.0), tol),
+            PointClassification::OnBoundary
+        );
     }
 }
