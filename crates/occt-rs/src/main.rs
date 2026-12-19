@@ -7,19 +7,20 @@ use std::process::ExitCode;
 
 use occt_rs::core::{KernelError, KernelResult, TessellationParams, TriangleMesh};
 use occt_rs::io::{
-    SvgOptions, ViewDir, read_obj, read_ply, read_step_faceted_mesh, read_step_solid,
-    read_stl_ascii, read_stl_binary, render_contours_svg, render_mesh_svg, write_dxf_contours,
+    SvgOptions, ViewDir, parse_step, read_obj, read_ply, read_step_faceted_mesh, read_stl_ascii,
+    read_stl_binary, render_contours_svg, render_mesh_svg, write_3mf, write_dxf_contours,
     write_gltf, write_iges_solid_wireframe, write_obj, write_ply_binary, write_step_from_mesh,
-    write_step_solid, write_stl_ascii, write_stl_binary,
+    write_step_solid, write_step_solids, write_stl_ascii, write_stl_binary,
 };
 use occt_rs::math::{Ax3, Dir3, Point3, Tolerance};
 use occt_rs::mesh::{
-    analyze_mesh_quality, compute_mass_properties, contour_area_2d, contour_perimeter,
-    meshes_intersect, section_mesh_by_plane,
+    analyze_draft_angles, analyze_mesh_quality, compute_mass_properties, contour_area_2d,
+    contour_perimeter, meshes_intersect, section_mesh_by_plane, weld_mesh_vertices,
 };
 use occt_rs::prim::{
-    MakeBox, MakeChamferBox, MakeCone, MakeCylinder, MakeFilletBox, MakeFlange, MakeHelixSweep,
-    MakeHexNut, MakeHollowBox, MakeHollowCylinder, MakePlateWithHoles, MakeSphere, MakeTorus,
+    MakeAngleBracket, MakeBox, MakeChamferBox, MakeCone, MakeCounterboreWasher, MakeCylinder,
+    MakeFilletBox, MakeFlange, MakeHelixSweep, MakeHexNut, MakeHollowBox, MakeHollowCylinder,
+    MakePlateWithHoles, MakeSlotPlate, MakeSphere, MakeTorus,
 };
 use occt_rs::topo::{BRepStore, SolidId, validate_solid};
 use occt_rs::{principal_properties, tessellate_solid};
@@ -81,6 +82,16 @@ fn run(args: &[String]) -> KernelResult<()> {
         "flange" => build_and_export(rest, 6, |s, v| {
             MakeFlange::new(v[0], v[1], v[2], v[3], v[4].round().max(0.0) as usize, v[5]).build(s)
         }),
+        "slot-plate" => build_and_export(rest, 5, |s, v| {
+            MakeSlotPlate::new(v[0], v[1], v[2], v[3], v[4]).build(s)
+        }),
+        "angle-bracket" => build_and_export(rest, 4, |s, v| {
+            MakeAngleBracket::new(v[0], v[1], v[2], v[3]).build(s)
+        }),
+        "counterbore-washer" => build_and_export(rest, 5, |s, v| {
+            MakeCounterboreWasher::new(Ax3::STANDARD, v[0], v[1], v[2], v[3], v[4]).build(s)
+        }),
+        "draft" => cmd_draft(rest),
         "collide" => cmd_collide(rest),
         "dxf-slice" => cmd_dxf_slice(rest),
         "principal" => cmd_principal(rest),
@@ -167,6 +178,15 @@ fn export_mesh(mesh: &TriangleMesh, path: &Path, name: &str) -> KernelResult<()>
             let bytes = write_ply_binary(mesh)?;
             std::fs::write(path, bytes).map_err(io_err)
         }
+        "3mf" => {
+            let indexed = weld_mesh_vertices(mesh, Tolerance::STANDARD);
+            if indexed.triangle_count() != mesh.triangle_count() {
+                return Err(KernelError::InvalidTopology {
+                    detail: "3MF welding would discard invalid or collapsed triangles".into(),
+                });
+            }
+            std::fs::write(path, write_3mf(&indexed)?).map_err(io_err)
+        }
         "gltf" => write_text(path, &write_gltf(mesh, name, None)?),
         "step" | "stp" => write_text(path, &write_step_from_mesh(mesh, name)?),
         other => Err(KernelError::UnsupportedOperation {
@@ -175,7 +195,9 @@ fn export_mesh(mesh: &TriangleMesh, path: &Path, name: &str) -> KernelResult<()>
     }
 }
 
-fn load_mesh(path: &Path) -> KernelResult<(Option<(BRepStore, SolidId)>, TriangleMesh)> {
+type LoadedBrep = (BRepStore, Vec<SolidId>);
+
+fn load_mesh(path: &Path) -> KernelResult<(Option<LoadedBrep>, TriangleMesh)> {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -184,13 +206,26 @@ fn load_mesh(path: &Path) -> KernelResult<(Option<(BRepStore, SolidId)>, Triangl
     match ext.as_str() {
         "step" | "stp" => {
             let text = read_text(path)?;
-            let mut store = BRepStore::new();
-            if let Ok(solid) = read_step_solid(&text, &mut store) {
-                let mesh = tessellate_solid(&store, solid, TessellationParams::default())?;
-                return Ok((Some((store, solid)), mesh));
+            let doc = parse_step(&text)?;
+            if !doc.entities.iter().any(|ent| {
+                matches!(
+                    ent.entity_type.as_str(),
+                    "MANIFOLD_SOLID_BREP" | "BREP_WITH_VOIDS"
+                )
+            }) {
+                return Ok((None, read_step_faceted_mesh(&text)?));
             }
-            let mesh = read_step_faceted_mesh(&text)?;
-            Ok((None, mesh))
+            let mut store = BRepStore::new();
+            let solids = doc.load_solids(&mut store)?;
+            let mut mesh = TriangleMesh::new();
+            for &id in &solids {
+                mesh.append(&tessellate_solid(
+                    &store,
+                    id,
+                    TessellationParams::default(),
+                )?)?;
+            }
+            Ok((Some((store, solids)), mesh))
         }
         "obj" => Ok((None, read_obj(&read_text(path)?)?)),
         "ply" => Ok((None, read_ply(&std::fs::read(path).map_err(io_err)?)?)),
@@ -224,16 +259,21 @@ fn cmd_inspect(args: &[String]) -> KernelResult<()> {
         });
     };
     let (brep, mesh) = load_mesh(Path::new(path_str))?;
-    if let Some((store, solid)) = brep {
-        let rep = validate_solid(&store, solid)?;
-        println!(
-            "B-Rep: V={} E={} F={} euler={} closed_manifold={}",
-            rep.vertex_count,
-            rep.edge_count,
-            rep.face_count,
-            rep.euler_characteristic,
-            rep.is_closed_manifold
-        );
+    if let Some((store, solids)) = brep {
+        if solids.len() > 1 {
+            println!("Solids: {}", solids.len());
+        }
+        for solid in solids {
+            let rep = validate_solid(&store, solid)?;
+            println!(
+                "B-Rep: V={} E={} F={} euler={} closed_manifold={}",
+                rep.vertex_count,
+                rep.edge_count,
+                rep.face_count,
+                rep.euler_characteristic,
+                rep.is_closed_manifold
+            );
+        }
     }
     let qa = analyze_mesh_quality(&mesh, Tolerance::STANDARD.with_confusion(1e-4));
     let props = compute_mass_properties(&mesh)?;
@@ -265,7 +305,7 @@ fn cmd_convert(args: &[String]) -> KernelResult<()> {
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("converted");
-    if let Some((store, solid)) = brep
+    if let Some((store, solids)) = brep
         && matches!(
             out_path
                 .extension()
@@ -275,7 +315,7 @@ fn cmd_convert(args: &[String]) -> KernelResult<()> {
             Some("step" | "stp")
         )
     {
-        return export_solid(&store, solid, out_path, name);
+        return write_text(out_path, &write_step_solids(&store, &solids, name)?);
     }
     let ext = out_path
         .extension()
@@ -385,6 +425,44 @@ fn cmd_principal(args: &[String]) -> KernelResult<()> {
     Ok(())
 }
 
+fn cmd_draft(args: &[String]) -> KernelResult<()> {
+    const USAGE: &str = "usage: occt-rs draft <input> <dx> <dy> <dz> <min_degrees> (nonzero direction, 0..=90 degrees)";
+    let invalid = || KernelError::InvalidParameter {
+        context: "cli draft",
+        detail: USAGE.into(),
+    };
+    let [input, x, y, z, angle] = args else {
+        return Err(invalid());
+    };
+    let number = |s: &str| {
+        s.parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .ok_or_else(invalid)
+    };
+    let (x, y, z) = (number(x)?, number(y)?, number(z)?);
+    let scale = x.abs().max(y.abs()).max(z.abs());
+    if scale == 0.0 {
+        return Err(invalid());
+    }
+    let direction = Dir3::try_new(x / scale, y / scale, z / scale).ok_or_else(invalid)?;
+    let degrees = number(angle)?;
+    if !(0.0..=90.0).contains(&degrees) {
+        return Err(invalid());
+    }
+    let (_, mesh) = load_mesh(Path::new(input))?;
+    let report = analyze_draft_angles(&mesh, direction, degrees);
+    println!(
+        "Draft: positive={} insufficient={} undercut={} degenerate={} total={}",
+        report.positive_draft_triangles,
+        report.insufficient_draft_triangles,
+        report.undercut_triangles,
+        report.degenerate_triangles,
+        report.total_triangles
+    );
+    Ok(())
+}
+
 fn cmd_collide(args: &[String]) -> KernelResult<()> {
     let [a_str, b_str] = args else {
         return Err(KernelError::InvalidParameter {
@@ -431,12 +509,16 @@ fn print_usage() {
            occt-rs spring <R> <wire_r> <pitch> <turns> <out>\n\
            occt-rs hex-nut <flat> <h> <bore_r> <out>\n\
            occt-rs flange <r_out> <r_in> <t> <bcd_r> <count> <bolt_r> <out>\n\
+           occt-rs slot-plate <dx> <dy> <dz> <slot_length> <slot_width> <out>\n\
+           occt-rs angle-bracket <width> <leg_x> <leg_z> <thickness> <out>\n\
+           occt-rs counterbore-washer <outer_r> <through_r> <cbore_r> <height> <depth> <out>\n\
+           occt-rs draft <input> <dx> <dy> <dz> <min_degrees>\n\
            occt-rs collide <input_a> <input_b>\n\
            occt-rs slice <input> <z> [out.svg]\n\
            occt-rs dxf-slice <input> <z> <out.dxf>\n\
            occt-rs principal <input>\n\
            occt-rs render <input> <out.svg> [iso|front|top|right]\n\
            occt-rs inspect <input.(step|stp|stl|obj|ply)>\n\
-           occt-rs convert <input> <output>"
+           occt-rs convert <input> <output> (including .3mf)"
     );
 }

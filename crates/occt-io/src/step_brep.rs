@@ -39,6 +39,38 @@ impl StepEmitter {
         self.emit_args(format_args!("{entity}"))
     }
 
+    // STEPControl_Reader transfers product roots. Unreferenced B-Rep entities
+    // alone can parse successfully but leave the reader with zero shapes.
+    fn product_roots(&mut self, name: &str, solids: &[u64]) {
+        let app = self
+            .emit("APPLICATION_CONTEXT('core data for automotive mechanical design processes')");
+        self.emit(&format!("APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,#{app})"));
+        let product_ctx = self.emit(&format!("PRODUCT_CONTEXT('',#{app},'mechanical')"));
+        let def_ctx = self.emit(&format!(
+            "PRODUCT_DEFINITION_CONTEXT('part definition',#{app},'design')"
+        ));
+        let length = self.emit("(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.))");
+        let angle = self.emit("(NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.))");
+        let solid_angle = self.emit("(NAMED_UNIT(*) SI_UNIT($,.STERADIAN.) SOLID_ANGLE_UNIT())");
+        let uncertainty = self.emit(&format!("UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-7),#{length},'distance_accuracy_value','')"));
+        let context = self.emit(&format!("(GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#{uncertainty})) GLOBAL_UNIT_ASSIGNED_CONTEXT((#{length},#{angle},#{solid_angle})) REPRESENTATION_CONTEXT('','3D'))"));
+        for (i, solid) in solids.iter().enumerate() {
+            let product = self.emit(&format!("PRODUCT('part_{i}','{name}','',(#{product_ctx}))"));
+            let formation = self.emit(&format!("PRODUCT_DEFINITION_FORMATION('','',#{product})"));
+            let definition = self.emit(&format!(
+                "PRODUCT_DEFINITION('design','',#{formation},#{def_ctx})"
+            ));
+            let shape = self.emit(&format!("PRODUCT_DEFINITION_SHAPE('','',#{definition})"));
+            let rep = self.emit(&format!(
+                "ADVANCED_BREP_SHAPE_REPRESENTATION('',(#{solid}),#{context})"
+            ));
+            self.emit(&format!("SHAPE_DEFINITION_REPRESENTATION(#{shape},#{rep})"));
+            self.emit(&format!(
+                "PRODUCT_RELATED_PRODUCT_CATEGORY('part',$,(#{product}))"
+            ));
+        }
+    }
+
     pub(crate) fn emit_solid(
         &mut self,
         store: &BRepStore,
@@ -233,16 +265,20 @@ impl StepEmitter {
         let mut face_refs = Vec::with_capacity(shell.faces.len());
         for of in &shell.faces {
             let face = store.face(of.id)?;
+            let same_sense = match of.orientation.compose(face.orientation) {
+                Orientation::Forward => ".T.",
+                Orientation::Reversed => ".F.",
+            };
             let outer_loop = self.edge_loop(store, face.outer_wire)?;
             let mut bounds = vec![format!(
                 "#{}",
-                self.emit(&format!("FACE_OUTER_BOUND('',#{outer_loop},.T.)"))
+                self.emit(&format!("FACE_OUTER_BOUND('',#{outer_loop},{same_sense})"))
             )];
             for &iw in &face.inner_wires {
                 let inner_loop = self.edge_loop(store, iw)?;
                 bounds.push(format!(
                     "#{}",
-                    self.emit(&format!("FACE_BOUND('',#{inner_loop},.T.)"))
+                    self.emit(&format!("FACE_BOUND('',#{inner_loop},{same_sense})"))
                 ));
             }
             let surf_id = if let Some(desc) = face.surface.descriptor() {
@@ -262,10 +298,6 @@ impl StepEmitter {
                         of.id
                     ),
                 });
-            };
-            let same_sense = match of.orientation.compose(face.orientation) {
-                Orientation::Forward => ".T.",
-                Orientation::Reversed => ".F.",
             };
             let fid = self.emit(&format!(
                 "ADVANCED_FACE('',({}),#{surf_id},{same_sense})",
@@ -289,13 +321,32 @@ pub fn write_step_solid(
     solid_id: SolidId,
     model_name: &str,
 ) -> KernelResult<String> {
+    write_step_solids(store, &[solid_id], model_name)
+}
+
+/// Writes explicit world-space solids in order without assembly metadata.
+pub fn write_step_solids(
+    store: &BRepStore,
+    solids: &[SolidId],
+    model_name: &str,
+) -> KernelResult<String> {
+    if solids.is_empty() {
+        return Err(KernelError::InvalidParameter {
+            context: "write_step_solids",
+            detail: "at least one solid is required".into(),
+        });
+    }
     let name = if model_name.trim().is_empty() {
         "occt_rs_solid".to_owned()
     } else {
         escape_step_string(model_name.trim())
     };
     let mut emitter = StepEmitter::new();
-    let _ = emitter.emit_solid(store, solid_id, &name)?;
+    let mut roots = Vec::with_capacity(solids.len());
+    for &solid_id in solids {
+        roots.push(emitter.emit_solid(store, solid_id, &name)?);
+    }
+    emitter.product_roots(&name, &roots);
 
     let mut out = String::new();
     let _ = writeln!(out, "ISO-10303-21;");

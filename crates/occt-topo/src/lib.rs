@@ -5,6 +5,7 @@
 
 pub mod assembly;
 pub mod explore;
+pub mod pattern;
 pub mod sewing;
 pub mod store;
 pub mod tolerance;
@@ -14,6 +15,7 @@ pub mod validate;
 
 pub use assembly::{Assembly, AssemblyInstance, AssemblyNode, ColorRgb};
 pub use explore::{TopExp, make_planar_face, make_polygon_wire, solid_optimal_bbox};
+pub use pattern::{circular_pattern, linear_pattern, mirror_solid};
 pub use sewing::{SewResult, clone_solid, sew_faces};
 pub use store::BRepStore;
 pub use tolerance::{ToleranceStats, analyze_solid_tolerance, limit_solid_tolerance};

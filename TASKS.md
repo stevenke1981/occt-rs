@@ -62,3 +62,30 @@
   - [x] Round 8: Zero-dep glTF 2.0 embedded Base64 writer (`occt-io::gltf`) & multi-part STEP AP214 assembly exporter (`occt-io::step_asm`)
   - [x] Round 9: Split `occt-geom/src/lib.rs` tests into `tests/geom_tests.rs`, expose `check_solids_interference`/`solid_deviation`, extend CLI (`hex-nut`, `flange`, `collide`, `.gltf`)
   - [x] Round 10: Wave 8 E2E suite (`wave8_e2e.rs`), line-count/`unsafe`/zero-dep audit, docs update & full verification gate
+- [x] Wave 9 (OCCT interoperability and mechanical workflows)
+  - [x] Round 1 — quaternion matrix and Euler conversions, TRS decomposition
+  - [x] Round 2 — B-spline surface splits, arc-length inversion and continuity
+  - [x] Round 3 — `HelixCurve3d` and surface principal curvatures
+  - [x] Round 4 — `analyze_solid_tolerance` and `limit_solid_tolerance`
+  - [x] Round 5 — slot plate, angle bracket and counterbore washer
+  - [x] Round 6 — distinguish contact from interference, reuse BVHs, classify triangle draft
+  - [x] Round 7 — linear and circular patterns, mirrored solids
+  - [x] Round 8 — explicit multi-solid STEP I/O, OCCT curve wrappers and product roots, 3MF Core writer
+  - [x] Round 9 — analytic face draft, solid draft report, CLI builders, multi-solid conversion
+  - [x] Round 10 — `crates/occt-rs/tests/wave9_e2e.rs`, interop checks, independent review and docs
+
+### Wave 9 verification
+
+Windows x86-64 MSVC, Intel Core i7-11800H, rustc 1.95.0. OCP and lib3mf were used as external readers for verification only.
+
+| Target | Observation and evidence | Status |
+| --- | --- | --- |
+| Workspace gate | README commands for fmt, Clippy and tests. 80 tests passed. The ignored timing test ran separately in release mode. | PASS |
+| Kernel invariants | Offline Cargo metadata shows 9 workspace packages and zero external dependencies. No unsafe blocks. Largest Rust file under 800 lines. | PASS |
+| Draft and placement | `wave9_e2e` checks axial cone values ±0.46364760900080615 rad from OCP 7.9.3.1, plane and cylinder angles, reversal, off-axis errors, pattern centres and signed mirror volume. | PASS |
+| Contact and containment | `clearance_contact_and_material_overlap` checks both input orders for a pin through a bore, tangency, penetration and flush contact. Mesh unit tests cover identical and nested boxes. | PASS |
+| Interference timing | `cargo test --release -p occt-rs --test wave9_e2e bore_clearance_timing -- --ignored --nocapture`. Median of 21 batches of 20 calls after warmup, 256 × 12 triangles, tessellation excluded. Incoming Wave 9 working tree 250,590 ns/query, final 88,495 ns/query. This measures the bore-clearance case only. | PASS |
+| STEP exchange | Two OCP box roots of size 2 × 3 × 4 at X offsets 0 and 10 survived CLI conversion and OCP transfer. Combined volume 48 mm³, centroid (6, 1.5, 2) mm. OCP cylinder and frustum both imported as closed manifolds. OCP BRepCheck accepted the two-box output, slot plate, bracket, washer, cylinder and hollow box. | PASS |
+| Slot seams | `multi_step_keeps_order_cavities_slots_and_later_errors` checks watertightness and centroid after reload. The README plate produced 311.028439 mm³ at default tessellation versus 310.867259 mm³ analytically. | PASS |
+| 3MF and CLI | lib3mf 2.5.0 strict mode reported no warnings and valid oriented meshes for six exports (two boxes, bracket, washer, sphere, plate directly and via STEP). ZIP CRC, XML and opposite edge pairing also checked. CLI regression covers invalid direction, recovery and preservation of both solids. | PASS |
+| Independent review | A separate Rust reviewer inspected the changes and repeated CLI, OCP and package checks, including the corrected slot seam, curved-face bounds and extreme direction scale. | PASS |

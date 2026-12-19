@@ -12,7 +12,9 @@ pub mod repair;
 pub mod section;
 pub mod subdivide;
 
-pub use analyze::{mesh_deviation, meshes_intersect, smooth_mesh_taubin};
+pub use analyze::{
+    DraftReport, analyze_draft_angles, mesh_deviation, meshes_intersect, smooth_mesh_taubin,
+};
 pub use bvh::{MeshBvh, RayHit};
 pub use csg::{BooleanOp, boolean_mesh};
 pub use props::{

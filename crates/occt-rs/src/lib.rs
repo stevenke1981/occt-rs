@@ -15,6 +15,8 @@ pub use occt_mesh as mesh;
 pub use occt_prim as prim;
 pub use occt_topo as topo;
 
+pub mod draft;
+pub use draft::{analyze_solid_draft, face_draft_angle};
 pub mod gprop;
 pub use gprop::{PrincipalProperties, principal_properties, solid_analytic_properties};
 
@@ -30,7 +32,7 @@ use occt_mesh::{
 use occt_topo::{BRepStore, EdgeId, Orientation, SolidId, WireId};
 
 pub use occt_bo::BooleanOp;
-pub use occt_topo::transform_solid;
+pub use occt_topo::{circular_pattern, linear_pattern, mirror_solid, transform_solid};
 
 /// Slices a B-Rep solid with a plane `(origin, normal)`, returning stitched contour polylines.
 pub fn slice_solid_by_plane(
@@ -45,7 +47,7 @@ pub fn slice_solid_by_plane(
     Ok(section_mesh_by_plane(&mesh, origin, normal, tol))
 }
 
-/// Returns `true` if two B-Rep solids overlap or intersect (`meshes_intersect` SAT check).
+/// Tests tessellated solid interiors for interference. Contact alone does not count.
 pub fn check_solids_interference(
     store: &BRepStore,
     solid_a: SolidId,

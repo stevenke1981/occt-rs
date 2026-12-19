@@ -110,8 +110,15 @@ pub fn classify_point_in_mesh(
     point: Point3,
     tol: Tolerance,
 ) -> PointClassification {
+    classify_with_bvh(&crate::bvh::MeshBvh::build(mesh), point, tol)
+}
+
+pub(crate) fn classify_with_bvh(
+    bvh: &crate::bvh::MeshBvh<'_>,
+    point: Point3,
+    tol: Tolerance,
+) -> PointClassification {
     let eps = tol.confusion.max(1e-12);
-    let bvh = crate::bvh::MeshBvh::build(mesh);
     if bvh.min_distance_squared(point) <= eps * eps {
         return PointClassification::OnBoundary;
     }

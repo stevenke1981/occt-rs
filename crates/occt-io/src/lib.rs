@@ -16,6 +16,8 @@ pub mod step_nurbs;
 pub mod step_reader;
 pub mod stl;
 pub mod svg;
+pub mod threemf;
+pub use threemf::write_3mf;
 
 pub use dxf::write_dxf_contours;
 pub use gltf::{write_gltf, write_gltf_assembly};
@@ -30,11 +32,11 @@ pub use step::{
     StepDocument, StepEntity, extract_cartesian_points, parse_step, write_step_from_mesh,
 };
 pub use step_asm::write_step_assembly;
-pub use step_brep::{read_step_faceted_mesh, write_step_solid};
+pub use step_brep::{read_step_faceted_mesh, write_step_solid, write_step_solids};
 pub use step_nurbs::{
     read_step_nurbs_curves, read_step_nurbs_surfaces, write_step_nurbs_curve,
     write_step_nurbs_surface,
 };
-pub use step_reader::read_step_solid;
+pub use step_reader::{read_step_solid, read_step_solids};
 pub use stl::{read_stl_ascii, read_stl_binary, write_stl_ascii, write_stl_binary};
 pub use svg::{SvgOptions, ViewDir, render_contours_svg, render_mesh_svg};

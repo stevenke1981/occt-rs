@@ -215,11 +215,9 @@ fn find_t_junction_on_tri(tri: [u32; 3], ctx: &TJuncGrid<'_>) -> Option<(usize, 
 }
 
 fn quantize(p: Point3, cell: f64) -> [i64; 3] {
-    [
-        (p.x / cell).round() as i64,
-        (p.y / cell).round() as i64,
-        (p.z / cell).round() as i64,
-    ]
+    // Reserve one cell at both ends for the 27-neighbour search.
+    p.to_array()
+        .map(|x| ((x / cell).round() as i64).clamp(i64::MIN + 1, i64::MAX - 1))
 }
 
 /// Recomputes smooth area-weighted vertex normals from triangle geometry.

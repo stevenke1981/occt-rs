@@ -9,9 +9,9 @@
 | `TKernel`, `TKMath` (`gp_*`, `Bnd_*`, `Precision`) | `crates/occt-math` | `Point2`/`Point3`, `Vec2`/`Vec3`, `Dir3`, `Ax1`/`Ax3`, `Trsf` (`from_ax3_to_ax3`), `Quaternion`, `Mat3` (Jacobi eigen), Brent/golden/Gauss solvers, `BBox2`/`BBox3`, `Tolerance` |
 | `Standard_*`, shared interfaces | `crates/occt-core` | `KernelError` (`#[non_exhaustive]`), generational `Id<T>` + `Arena<T>`, `Curve3d`/`Curve2d`/`Surface` traits, descriptors, shared NURBS evaluator, `TriangleMesh` |
 | `TKG2d`, `TKG3d`, `IntPatch` | `crates/occt-geom` | Analytic/conic/2D/swept/offset/trimmed curves & surfaces, NURBS (interp, least-squares fit, split, elevate, Boehm), `BndLib`, GL4 quadrature, `IntSS` marching |
-| `TKBRep`, `TKTopAlgo`, `TKPrim`, `XCAF` | `crates/occt-topo`, `crates/occt-prim` | Arena B-Rep, `TopExp`, `sew_faces`, `clone_solid`, `Assembly` tree, validation, full analytic + mechanical primitive suite (`Flange`, `HexNut`, `Helix`, `FilletPrism`) |
-| `TKMesh`, `TKSTEP`, `TKIGES`, `TKSTL`, `TKHLR`, `TKBO` | `crates/occt-mesh`, `crates/occt-io`, `crates/occt-bo` | Adaptive tessellator, BVH raycast/distance/classify, SAT clash, Taubin smooth, multi-boolean/split/offset shell, STEP AP214/assembly, IGES 5.3, glTF 2.0, DXF R12, HLR dashed SVG, STL/OBJ/PLY |
-| Unified Facade & CLI | `crates/occt-rs` | Re-exports, watertight tessellation, closed-form & principal `GProp`, `pick_solid`, `check_solids_interference`, `solid_deviation`, `slice`/`split_solid_by_plane`, zero-dep CLI |
+| `TKBRep`, `TKTopAlgo`, `TKPrim`, `XCAF` | `crates/occt-topo`, `crates/occt-prim` | Arena B-Rep, `TopExp`, `sew_faces`, `clone_solid`, `Assembly` tree, linear and circular patterns, reflection, tolerance analysis, validation, full analytic + mechanical primitive suite (`Flange`, `HexNut`, `Helix`, `FilletPrism`) |
+| `TKMesh`, `TKSTEP`, `TKIGES`, `TKSTL`, `TKHLR`, `TKBO` | `crates/occt-mesh`, `crates/occt-io`, `crates/occt-bo` | Adaptive tessellator, BVH raycast/distance/classify, SAT clash, Taubin smooth, multi-boolean/split/offset shell, STEP AP214 multi-solid I/O and assembly export, 3MF Core export, IGES 5.3, glTF 2.0, DXF R12, HLR dashed SVG, STL/OBJ/PLY |
+| Unified Facade & CLI | `crates/occt-rs` | Re-exports, watertight tessellation, closed-form & principal `GProp`, `pick_solid`, `check_solids_interference`, `face_draft_angle`, `analyze_solid_draft`, `solid_deviation`, `slice`/`split_solid_by_plane`, zero-dep CLI |
 
 ## 2. Multi-Agent Worktree Execution Plan
 
