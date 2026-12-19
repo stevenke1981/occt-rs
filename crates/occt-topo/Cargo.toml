@@ -1,0 +1,13 @@
+[package]
+name = "occt-topo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+occt-core = { path = "../occt-core" }
+occt-math = { path = "../occt-math" }
+
+[lints]
+workspace = true
