@@ -44,6 +44,9 @@ fn validate_knot_vector(knots: &[f64], n_ctrl: usize, degree: usize, ctx: &'stat
 /// Binary search for knot span index `i` such that `knots[i] <= u < knots[i + 1]`
 /// (clamping right endpoint `u == knots[n]` to `n - 1`).
 fn find_span(n_ctrl: usize, degree: usize, u: f64, knots: &[f64]) -> usize {
+    if n_ctrl <= degree || !u.is_finite() {
+        return degree;
+    }
     let n = n_ctrl - 1;
     if u >= knots[n + 1] {
         return n;
@@ -128,7 +131,7 @@ fn ders_basis_funs(span: usize, u: f64, p: usize, order: usize, knots: &[f64]) -
                 };
                 d += a[s2][j] * ndu[(rk + j as isize) as usize][pk as usize];
             }
-            if r <= pk as usize {
+            if (r as isize) <= pk {
                 let denom = ndu[(pk + 1) as usize][r];
                 a[s2][k] = if denom.abs() > 1e-15 {
                     -a[s1][k - 1] / denom
@@ -261,6 +264,13 @@ impl BSplineCurve3d {
         }
         let p = self.degree;
         let n = self.control_points.len();
+        let mult = self.knots.iter().filter(|&&kv| (kv - u).abs() <= 1e-15).count();
+        if mult >= p + 1 {
+            return Err(KernelError::InvalidParameter {
+                context: "BSplineCurve3d::insert_knot",
+                detail: format!("knot {u} already has maximum multiplicity {mult}"),
+            });
+        }
         let k = find_span(n, p, u, &self.knots);
 
         let mut new_knots = Vec::with_capacity(self.knots.len() + 1);

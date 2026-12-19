@@ -13,6 +13,8 @@ pub use occt_mesh as mesh;
 pub use occt_prim as prim;
 pub use occt_topo as topo;
 
+use std::f64::consts::TAU;
+
 use occt_core::{KernelResult, TessellationParams, TriangleMesh};
 use occt_math::{Point3, Tolerance};
 use occt_mesh::SurfaceTessellator;
@@ -20,10 +22,10 @@ use occt_topo::{BRepStore, Orientation, SolidId};
 
 /// Tessellates every face of a B-Rep solid's outer shell into a unified `TriangleMesh`.
 ///
-/// For planar faces bounded by a simple polygonal wire (`>= 3` distinct vertices,
-/// non-periodic surface), uses exact ear-clipping on the outer wire vertices so
-/// arbitrary extruded prisms and boxes match their exact boundary polygon.
-/// For curved surfaces (cylinders, spheres, NURBS), uses adaptive surface tessellation.
+/// For planar faces bounded by polygonal or curved wires (such as box faces, prism caps,
+/// or cylinder circular caps), samples wire edges according to `params` and triangulates
+/// the exact boundary loop via ear-clipping. For curved surfaces (cylinders, spheres,
+/// NURBS), uses adaptive surface tessellation.
 pub fn tessellate_solid(
     store: &BRepStore,
     solid_id: SolidId,
@@ -32,6 +34,12 @@ pub fn tessellate_solid(
     let faces = store.solid_faces(solid_id)?;
     let mut combined = TriangleMesh::new();
 
+    // Determine consistent angular subdivisions for closed curved wires (e.g., cylinder caps)
+    // matching adaptive angular deflection.
+    let curved_segments = ((TAU / params.angular_deflection.max(1e-3)).ceil() as usize)
+        .next_power_of_two()
+        .clamp(params.min_subdivisions.max(8), params.max_subdivisions);
+
     for oriented_face in faces {
         let face = store.face(oriented_face.id)?;
         let effective_orient = oriented_face.orientation.compose(face.orientation);
@@ -39,29 +47,41 @@ pub fn tessellate_solid(
         let surf = face.surface.as_ref();
 
         let face_mesh = if !surf.is_u_periodic() && !surf.is_v_periodic() {
-            // Check if the face is planar and bounded by >= 3 distinct wire vertices.
             let dom = surf.domain();
             let u_mid = dom.u.lerp(0.5);
             let v_mid = dom.v.lerp(0.5);
             let n_opt = surf.normal(u_mid, v_mid).map(|n| if flip { -n } else { n });
 
             let wire = store.wire(face.outer_wire)?;
-            let mut loop_pts: Vec<Point3> = Vec::with_capacity(wire.edges.len());
+            let mut loop_pts: Vec<Point3> = Vec::new();
             for oe in &wire.edges {
                 let edge = store.edge(oe.id)?;
                 if edge.is_degenerated {
                     continue;
                 }
-                let vid = edge.oriented_start(oe.orientation);
-                loop_pts.push(store.vertex(vid)?.point);
+                let is_closed_curve_edge = edge.start == edge.end && edge.curve.is_some();
+                if is_closed_curve_edge {
+                    if let Some(curve) = &edge.curve {
+                        for k in 0..curved_segments {
+                            let frac = k as f64 / curved_segments as f64;
+                            let alpha = match oe.orientation {
+                                Orientation::Forward => frac,
+                                Orientation::Reversed => 1.0 - frac,
+                            };
+                            loop_pts.push(curve.point(edge.range.lerp(alpha)));
+                        }
+                    }
+                } else {
+                    let vid = edge.oriented_start(oe.orientation);
+                    loop_pts.push(store.vertex(vid)?.point);
+                }
             }
 
             if let (Some(n), true) = (n_opt, loop_pts.len() >= 3) {
-                // Verify all wire vertices are coplanar before using exact planar ear-clipping.
                 let origin = loop_pts[0];
-                let coplanar = loop_pts
-                    .iter()
-                    .all(|&p| (p - origin).dot(n.as_vec()).abs() <= Tolerance::STANDARD.confusion * 100.0);
+                let coplanar = loop_pts.iter().all(|&p| {
+                    (p - origin).dot(n.as_vec()).abs() <= Tolerance::STANDARD.confusion * 100.0
+                });
                 if coplanar {
                     SurfaceTessellator::tessellate_planar_polygon(&loop_pts, n)?
                 } else {
@@ -87,9 +107,9 @@ mod tests {
         extract_cartesian_points, parse_step, read_obj, read_stl_ascii, read_stl_binary, write_obj,
         write_step_from_mesh, write_stl_ascii, write_stl_binary,
     };
-    use occt_math::{Point3, Vec3};
+    use occt_math::{Ax3, Point3, Vec3};
     use occt_mesh::analyze_mesh_quality;
-    use occt_prim::{MakeBox, MakePrism, MakeSphere};
+    use occt_prim::{MakeBox, MakeCylinder, MakePrism, MakeSphere};
     use occt_topo::validate_solid;
 
     #[test]
@@ -123,7 +143,7 @@ mod tests {
     }
 
     #[test]
-    fn e2e_prism_and_sphere_tessellation() {
+    fn e2e_prism_cylinder_and_sphere_tessellation() {
         let mut store = BRepStore::new();
         let tri = [
             Point3::new(0.0, 0.0, 0.0),
@@ -136,8 +156,18 @@ mod tests {
         let mesh = tessellate_solid(&store, prism, TessellationParams::default()).expect("mesh");
         let qa = analyze_mesh_quality(&mesh, Tolerance::STANDARD.with_confusion(1e-5));
         assert!(qa.is_watertight);
-        // Area of 3-4-5 right triangle is 6; volume = 6 * 5 = 30.
         assert!((qa.signed_volume - 30.0).abs() < 1e-6);
+
+        let cyl = MakeCylinder::new(Ax3::STANDARD, 2.0, 5.0)
+            .build(&mut store)
+            .expect("cyl");
+        let cmesh = tessellate_solid(&store, cyl, TessellationParams::default()).expect("cmesh");
+        let cqa = analyze_mesh_quality(&cmesh, Tolerance::STANDARD.with_confusion(1e-4));
+        let expected_cyl_vol = std::f64::consts::PI * 4.0 * 5.0;
+        assert!((cqa.signed_volume - expected_cyl_vol).abs() < 2.0);
+        // Verify caps do not protrude outside radius 2.0 (fixing square-cap bug).
+        let bbox = cmesh.bbox().expect("cyl bbox");
+        assert!(bbox.max.x <= 2.0 + 1e-6 && bbox.min.x >= -2.0 - 1e-6);
 
         let sphere = MakeSphere::new(Point3::ORIGIN, 2.0)
             .build(&mut store)

@@ -186,7 +186,21 @@ fn split_step_statements(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut in_quote = false;
-    for ch in text.chars() {
+    let mut in_comment = false;
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if in_comment {
+            if ch == '*' && chars.peek() == Some(&'/') {
+                let _ = chars.next();
+                in_comment = false;
+            }
+            continue;
+        }
+        if !in_quote && ch == '/' && chars.peek() == Some(&'*') {
+            let _ = chars.next();
+            in_comment = true;
+            continue;
+        }
         if ch == '\'' {
             in_quote = !in_quote;
             cur.push(ch);

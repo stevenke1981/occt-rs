@@ -164,7 +164,8 @@ impl<T> Arena<T> {
             };
             Id::new(index, next_gen)
         } else {
-            let index = u32::try_from(self.slots.len()).unwrap_or(u32::MAX);
+            assert!(self.slots.len() < u32::MAX as usize, "arena capacity overflow");
+            let index = self.slots.len() as u32;
             self.slots.push(Slot::Occupied {
                 generation: 0,
                 value,
@@ -193,8 +194,8 @@ impl<T> Arena<T> {
         let slot = self.slots.get_mut(id.index as usize)?;
         match slot {
             Slot::Occupied { generation, .. } if *generation == id.generation => {
-                let gen = *generation;
-                let prev = std::mem::replace(slot, Slot::Vacant { generation: gen });
+                let slot_gen = *generation;
+                let prev = std::mem::replace(slot, Slot::Vacant { generation: slot_gen });
                 self.free_list.push(id.index);
                 self.len -= 1;
                 match prev {
