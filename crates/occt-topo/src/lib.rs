@@ -4,12 +4,14 @@
 //! transforms, and Euler/manifold validation replacing Open CASCADE `TKBRep` and `BRepCheck_*`.
 
 pub mod explore;
+pub mod sewing;
 pub mod store;
 pub mod transform;
 pub mod types;
 pub mod validate;
 
 pub use explore::{TopExp, make_planar_face, make_polygon_wire, solid_optimal_bbox};
+pub use sewing::{SewResult, clone_solid, sew_faces};
 pub use store::BRepStore;
 pub use transform::{reverse_shell_orientation, transform_solid};
 pub use types::{
@@ -245,5 +247,51 @@ mod tests {
         assert_eq!(exp.vertices.len(), 8);
         let bb = solid_optimal_bbox(&store, sol).expect("bbox");
         assert_eq!(bb.max, Point3::new(4.0, 4.0, 0.0));
+    }
+
+    #[test]
+    fn sew_six_loose_box_faces_and_clone_solid() {
+        let mut store = BRepStore::new();
+        let p = [
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(2.0, 0.0, 0.0),
+            Point3::new(2.0, 2.0, 0.0),
+            Point3::new(0.0, 2.0, 0.0),
+            Point3::new(0.0, 0.0, 2.0),
+            Point3::new(2.0, 0.0, 2.0),
+            Point3::new(2.0, 2.0, 2.0),
+            Point3::new(0.0, 2.0, 2.0),
+        ];
+        let quads = [
+            [p[0], p[3], p[2], p[1]], // -Z
+            [p[4], p[5], p[6], p[7]], // +Z
+            [p[0], p[1], p[5], p[4]], // -Y
+            [p[2], p[3], p[7], p[6]], // +Y
+            [p[1], p[2], p[6], p[5]], // +X
+            [p[3], p[0], p[4], p[7]], // -X
+        ];
+        let mut loose_faces = Vec::with_capacity(6);
+        for q in quads {
+            let w = make_polygon_wire(&mut store, &q).expect("quad wire");
+            loose_faces.push(make_planar_face(&mut store, w, Vec::new()).expect("quad face"));
+        }
+        let sewn = sew_faces(&mut store, &loose_faces, Tolerance::STANDARD).expect("sew");
+        assert!(sewn.is_closed_manifold);
+        assert_eq!(sewn.welded_vertices, 16);
+        assert_eq!(sewn.merged_edges, 12);
+        assert_eq!(sewn.free_edges, 0);
+
+        let solid = store.add_solid(Solid::new(sewn.shell, Vec::new()));
+        let rep = validate_solid(&store, solid).expect("validate sewn");
+        assert!(rep.is_closed_manifold);
+        assert_eq!(rep.euler_characteristic, 2);
+
+        let copy = clone_solid(&mut store, solid).expect("clone");
+        assert_ne!(copy, solid);
+        let c_rep = validate_solid(&store, copy).expect("validate copy");
+        assert!(c_rep.is_closed_manifold);
+        assert_eq!(c_rep.face_count, 6);
+        assert_eq!(c_rep.edge_count, 12);
+        assert_eq!(c_rep.vertex_count, 8);
     }
 }
