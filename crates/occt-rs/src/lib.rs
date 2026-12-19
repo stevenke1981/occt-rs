@@ -45,6 +45,31 @@ pub fn slice_solid_by_plane(
     Ok(section_mesh_by_plane(&mesh, origin, normal, tol))
 }
 
+/// Returns `true` if two B-Rep solids overlap or intersect (`meshes_intersect` SAT check).
+pub fn check_solids_interference(
+    store: &BRepStore,
+    solid_a: SolidId,
+    solid_b: SolidId,
+    params: TessellationParams,
+    tol: Tolerance,
+) -> KernelResult<bool> {
+    let mesh_a = tessellate_solid(store, solid_a, params)?;
+    let mesh_b = tessellate_solid(store, solid_b, params)?;
+    Ok(occt_mesh::meshes_intersect(&mesh_a, &mesh_b, tol))
+}
+
+/// Computes symmetric `(mean, max)` Hausdorff surface deviation between two B-Rep solids.
+pub fn solid_deviation(
+    store: &BRepStore,
+    solid_a: SolidId,
+    solid_b: SolidId,
+    params: TessellationParams,
+) -> KernelResult<(f64, f64)> {
+    let mesh_a = tessellate_solid(store, solid_a, params)?;
+    let mesh_b = tessellate_solid(store, solid_b, params)?;
+    Ok(occt_mesh::mesh_deviation(&mesh_a, &mesh_b))
+}
+
 /// Computes the closest forward ray intersection against a B-Rep solid (`IntCurvesFace`).
 pub fn pick_solid(
     store: &BRepStore,

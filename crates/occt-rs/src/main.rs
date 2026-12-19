@@ -9,17 +9,17 @@ use occt_rs::core::{KernelError, KernelResult, TessellationParams, TriangleMesh}
 use occt_rs::io::{
     SvgOptions, ViewDir, read_obj, read_ply, read_step_faceted_mesh, read_step_solid,
     read_stl_ascii, read_stl_binary, render_contours_svg, render_mesh_svg, write_dxf_contours,
-    write_iges_solid_wireframe, write_obj, write_ply_binary, write_step_from_mesh,
+    write_gltf, write_iges_solid_wireframe, write_obj, write_ply_binary, write_step_from_mesh,
     write_step_solid, write_stl_ascii, write_stl_binary,
 };
 use occt_rs::math::{Ax3, Dir3, Point3, Tolerance};
 use occt_rs::mesh::{
     analyze_mesh_quality, compute_mass_properties, contour_area_2d, contour_perimeter,
-    section_mesh_by_plane,
+    meshes_intersect, section_mesh_by_plane,
 };
 use occt_rs::prim::{
-    MakeBox, MakeChamferBox, MakeCone, MakeCylinder, MakeFilletBox, MakeHelixSweep, MakeHollowBox,
-    MakeHollowCylinder, MakePlateWithHoles, MakeSphere, MakeTorus,
+    MakeBox, MakeChamferBox, MakeCone, MakeCylinder, MakeFilletBox, MakeFlange, MakeHelixSweep,
+    MakeHexNut, MakeHollowBox, MakeHollowCylinder, MakePlateWithHoles, MakeSphere, MakeTorus,
 };
 use occt_rs::topo::{BRepStore, SolidId, validate_solid};
 use occt_rs::{principal_properties, tessellate_solid};
@@ -75,6 +75,13 @@ fn run(args: &[String]) -> KernelResult<()> {
         "spring" => build_and_export(rest, 4, |s, v| {
             MakeHelixSweep::new(v[0], v[1], v[2], v[3]).build(s)
         }),
+        "hex-nut" => build_and_export(rest, 3, |s, v| {
+            MakeHexNut::new(Point3::ORIGIN, v[0], v[1], v[2]).build(s)
+        }),
+        "flange" => build_and_export(rest, 6, |s, v| {
+            MakeFlange::new(v[0], v[1], v[2], v[3], v[4].round().max(0.0) as usize, v[5]).build(s)
+        }),
+        "collide" => cmd_collide(rest),
         "dxf-slice" => cmd_dxf_slice(rest),
         "principal" => cmd_principal(rest),
         "slice" => cmd_slice(rest),
@@ -160,6 +167,7 @@ fn export_mesh(mesh: &TriangleMesh, path: &Path, name: &str) -> KernelResult<()>
             let bytes = write_ply_binary(mesh)?;
             std::fs::write(path, bytes).map_err(io_err)
         }
+        "gltf" => write_text(path, &write_gltf(mesh, name, None)?),
         "step" | "stp" => write_text(path, &write_step_from_mesh(mesh, name)?),
         other => Err(KernelError::UnsupportedOperation {
             detail: format!("unsupported output extension '.{other}'"),
@@ -377,6 +385,20 @@ fn cmd_principal(args: &[String]) -> KernelResult<()> {
     Ok(())
 }
 
+fn cmd_collide(args: &[String]) -> KernelResult<()> {
+    let [a_str, b_str] = args else {
+        return Err(KernelError::InvalidParameter {
+            context: "cli collide",
+            detail: "usage: occt-rs collide <input_a> <input_b>".to_owned(),
+        });
+    };
+    let (_, ma) = load_mesh(Path::new(a_str))?;
+    let (_, mb) = load_mesh(Path::new(b_str))?;
+    let hit = meshes_intersect(&ma, &mb, Tolerance::STANDARD);
+    println!("Interference: {hit}");
+    Ok(())
+}
+
 fn read_text(path: &Path) -> KernelResult<String> {
     std::fs::read_to_string(path).map_err(io_err)
 }
@@ -407,6 +429,9 @@ fn print_usage() {
            occt-rs bolt-plate <dx> <dy> <dz> <inset> <hole_r> <out>\n\
            occt-rs hollow-cyl <r_out> <r_in> <h> <out>\n\
            occt-rs spring <R> <wire_r> <pitch> <turns> <out>\n\
+           occt-rs hex-nut <flat> <h> <bore_r> <out>\n\
+           occt-rs flange <r_out> <r_in> <t> <bcd_r> <count> <bolt_r> <out>\n\
+           occt-rs collide <input_a> <input_b>\n\
            occt-rs slice <input> <z> [out.svg]\n\
            occt-rs dxf-slice <input> <z> <out.dxf>\n\
            occt-rs principal <input>\n\
