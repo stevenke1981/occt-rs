@@ -4,6 +4,7 @@
 
 pub mod bounds;
 pub mod conics;
+pub mod continuity;
 pub mod curves;
 pub mod curves2d;
 pub mod geom_ext;
@@ -18,6 +19,7 @@ pub mod trimmed;
 
 pub use bounds::{Ellipse2d, curve_bbox, curve2d_bbox, surface_area_quadrature, surface_bbox};
 pub use conics::{Hyperbola3d, Parabola3d, fit_bspline_curve_least_squares};
+pub use continuity::{Continuity, check_curve_continuity, param_at_arc_length};
 pub use curves::{Circle3d, Ellipse3d, Line3d, TrimmedCurve3d};
 pub use curves2d::{BSplineCurve2d, Circle2d, Line2d};
 pub use geom_ext::{
