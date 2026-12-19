@@ -3,16 +3,20 @@
 //! Adaptive surface tessellation, planar polygon-with-holes ear-clipping triangulation,
 //! watertight/manifold mesh quality diagnostics, mass properties, and point classification.
 
+pub mod bvh;
 pub mod csg;
 pub mod polygon;
 pub mod props;
 pub mod repair;
 
+pub use bvh::MeshBvh;
 pub use csg::{BooleanOp, boolean_mesh};
 pub use props::{
     MassProperties, PointClassification, classify_point_in_mesh, compute_mass_properties,
 };
-pub use repair::{resolve_t_junctions, weld_mesh_vertices};
+pub use repair::{
+    fix_consistent_winding, recompute_vertex_normals, resolve_t_junctions, weld_mesh_vertices,
+};
 
 use std::collections::HashMap;
 
@@ -169,7 +173,8 @@ impl SurfaceTessellator {
     }
 }
 
-/// Analyzes watertightness, manifold edge pairing, degeneracy, and signed volume.
+/// Analyzes watertightness, manifold edge pairing, degeneracy, and signed volume
+/// using 27-neighbor vertex welding (avoiding rounding-boundary splits).
 #[must_use]
 pub fn analyze_mesh_quality(mesh: &TriangleMesh, tol: Tolerance) -> MeshQualityReport {
     let cell = if tol.confusion > 0.0 && tol.confusion.is_finite() {
@@ -178,31 +183,9 @@ pub fn analyze_mesh_quality(mesh: &TriangleMesh, tol: Tolerance) -> MeshQualityR
         1e-7
     };
     let deg_eps = cell * cell;
-
-    let mut weld_map: HashMap<[i64; 3], usize> = HashMap::with_capacity(mesh.positions.len());
-    let mut welded_idx: Vec<usize> = Vec::with_capacity(mesh.positions.len());
-    let mut next_id = 0usize;
-
-    for p in &mesh.positions {
-        let key = if p.is_finite() {
-            [
-                (p.x / cell).round() as i64,
-                (p.y / cell).round() as i64,
-                (p.z / cell).round() as i64,
-            ]
-        } else {
-            [i64::MIN, i64::MIN, i64::MIN]
-        };
-        let id = *weld_map.entry(key).or_insert_with(|| {
-            let cur = next_id;
-            next_id += 1;
-            cur
-        });
-        welded_idx.push(id);
-    }
-
-    let mut directed_edges: HashMap<(usize, usize), usize> = HashMap::new();
-    let mut undirected_edges: HashMap<(usize, usize), usize> = HashMap::new();
+    let welded = weld_mesh_vertices(mesh, tol);
+    let mut directed_edges: HashMap<(u32, u32), usize> = HashMap::new();
+    let mut undirected_edges: HashMap<(u32, u32), usize> = HashMap::new();
     let mut degenerate_triangles = 0usize;
     let mut signed_volume = 0.0;
 
@@ -219,23 +202,28 @@ pub fn analyze_mesh_quality(mesh: &TriangleMesh, tol: Tolerance) -> MeshQualityR
             mesh.positions[c_i],
         );
         let area2 = (pb - pa).cross(pc - pa).norm();
-        let (wa, wb, wc) = (welded_idx[a_i], welded_idx[b_i], welded_idx[c_i]);
-
-        if !area2.is_finite() || area2 <= deg_eps || wa == wb || wb == wc || wc == wa {
+        if !area2.is_finite() || area2 <= deg_eps {
             degenerate_triangles += 1;
-            continue;
         }
+    }
+
+    for &[wa, wb, wc] in &welded.indices {
+        let (pa, pb, pc) = (
+            welded.positions[wa as usize],
+            welded.positions[wb as usize],
+            welded.positions[wc as usize],
+        );
         let va = Vec3::new(pa.x, pa.y, pa.z);
         let vb = Vec3::new(pb.x, pb.y, pb.z);
         let vc = Vec3::new(pc.x, pc.y, pc.z);
         signed_volume += va.dot(vb.cross(vc)) / 6.0;
-
         for (u, v) in [(wa, wb), (wb, wc), (wc, wa)] {
             *directed_edges.entry((u, v)).or_insert(0) += 1;
             let key = if u < v { (u, v) } else { (v, u) };
             *undirected_edges.entry(key).or_insert(0) += 1;
         }
     }
+    let degenerate_triangles = degenerate_triangles.max(mesh.indices.len() - welded.indices.len());
 
     let mut boundary_edges = 0usize;
     let mut non_manifold_edges = 0usize;
@@ -631,5 +619,48 @@ mod tests {
         let far = box_mesh(10.0, 0.0, 0.0, 12.0, 2.0, 2.0);
         let disj = boolean_mesh(&a, &far, BooleanOp::Fuse).expect("disjoint fuse");
         assert!((disj.signed_volume() - 16.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn bvh_and_winding_repair_recover_inverted_box() {
+        let mut inverted = TriangleMesh {
+            positions: vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(2.0, 0.0, 0.0),
+                Point3::new(2.0, 2.0, 0.0),
+                Point3::new(0.0, 2.0, 0.0),
+                Point3::new(0.0, 0.0, 2.0),
+                Point3::new(2.0, 0.0, 2.0),
+                Point3::new(2.0, 2.0, 2.0),
+                Point3::new(0.0, 2.0, 2.0),
+            ],
+            normals: vec![Vec3::Z; 8],
+            indices: vec![
+                [0, 1, 2],
+                [0, 3, 2],
+                [4, 6, 5],
+                [4, 7, 6],
+                [0, 5, 1],
+                [0, 4, 5],
+                [2, 7, 3],
+                [2, 6, 7],
+                [1, 6, 2],
+                [1, 5, 6],
+                [3, 4, 0],
+                [3, 7, 4],
+            ],
+        };
+        inverted.indices[1].swap(1, 2);
+        let fixed = fix_consistent_winding(&inverted, Tolerance::STANDARD);
+        let qa = analyze_mesh_quality(&fixed, Tolerance::STANDARD);
+        assert!(qa.is_watertight);
+        assert!((qa.signed_volume - 8.0).abs() < 1e-9);
+
+        let bvh = MeshBvh::build(&fixed);
+        assert!((bvh.min_distance_squared(Point3::new(3.0, 1.0, 1.0)) - 1.0).abs() < 1e-12);
+        assert_eq!(
+            classify_point_in_mesh(&fixed, Point3::new(1.0, 1.0, 1.0), Tolerance::STANDARD),
+            PointClassification::Inside
+        );
     }
 }

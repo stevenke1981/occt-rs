@@ -102,8 +102,8 @@ pub fn compute_mass_properties(mesh: &TriangleMesh) -> KernelResult<MassProperti
     })
 }
 
-/// Classifies `point` relative to a closed `TriangleMesh` using exact triangle-distance
-/// boundary checks and 3-ray Möller-Trumbore parity voting.
+/// Classifies `point` relative to a closed `TriangleMesh` using BVH-accelerated
+/// triangle-distance boundary checks and 3-ray Möller-Trumbore parity voting.
 #[must_use]
 pub fn classify_point_in_mesh(
     mesh: &TriangleMesh,
@@ -111,18 +111,9 @@ pub fn classify_point_in_mesh(
     tol: Tolerance,
 ) -> PointClassification {
     let eps = tol.confusion.max(1e-12);
-    let eps_sq = eps * eps;
-    for &[ia, ib, ic] in &mesh.indices {
-        let (Some(&a), Some(&b), Some(&c)) = (
-            mesh.positions.get(ia as usize),
-            mesh.positions.get(ib as usize),
-            mesh.positions.get(ic as usize),
-        ) else {
-            continue;
-        };
-        if point_triangle_dist_sq(point, a, b, c) <= eps_sq {
-            return PointClassification::OnBoundary;
-        }
+    let bvh = crate::bvh::MeshBvh::build(mesh);
+    if bvh.min_distance_squared(point) <= eps * eps {
+        return PointClassification::OnBoundary;
     }
 
     // Three mutually skew unit directions for robust odd/even parity majority voting.
@@ -133,22 +124,8 @@ pub fn classify_point_in_mesh(
     ];
     let mut inside_votes = 0u8;
     for raw in raw_dirs {
-        let inv = 1.0 / raw.norm();
-        let dir = raw * inv;
-        let mut hits = 0usize;
-        for &[ia, ib, ic] in &mesh.indices {
-            let (Some(&a), Some(&b), Some(&c)) = (
-                mesh.positions.get(ia as usize),
-                mesh.positions.get(ib as usize),
-                mesh.positions.get(ic as usize),
-            ) else {
-                continue;
-            };
-            if ray_intersects_triangle(point, dir, a, b, c) {
-                hits += 1;
-            }
-        }
-        if hits % 2 == 1 {
+        let dir = raw * (1.0 / raw.norm());
+        if bvh.ray_hit_count(point, dir) % 2 == 1 {
             inside_votes += 1;
         }
     }
@@ -160,7 +137,13 @@ pub fn classify_point_in_mesh(
     }
 }
 
-fn ray_intersects_triangle(orig: Point3, dir: Vec3, v0: Point3, v1: Point3, v2: Point3) -> bool {
+pub(crate) fn ray_intersects_triangle(
+    orig: Point3,
+    dir: Vec3,
+    v0: Point3,
+    v1: Point3,
+    v2: Point3,
+) -> bool {
     let eps = 1e-12;
     let e1 = v1 - v0;
     let e2 = v2 - v0;
@@ -185,7 +168,7 @@ fn ray_intersects_triangle(orig: Point3, dir: Vec3, v0: Point3, v1: Point3, v2: 
 }
 
 /// Closest squared distance from point `p` to triangle `(a, b, c)` (Ericson, RTCD).
-fn point_triangle_dist_sq(p: Point3, a: Point3, b: Point3, c: Point3) -> f64 {
+pub(crate) fn point_triangle_dist_sq(p: Point3, a: Point3, b: Point3, c: Point3) -> f64 {
     let ab = b - a;
     let ac = c - a;
     let ap = p - a;

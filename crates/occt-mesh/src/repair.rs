@@ -221,3 +221,104 @@ fn quantize(p: Point3, cell: f64) -> [i64; 3] {
         (p.z / cell).round() as i64,
     ]
 }
+
+/// Recomputes smooth area-weighted vertex normals from triangle geometry.
+#[must_use]
+pub fn recompute_vertex_normals(mesh: &TriangleMesh) -> TriangleMesh {
+    let mut acc = vec![Vec3::ZERO; mesh.positions.len()];
+    for &[ia, ib, ic] in &mesh.indices {
+        let (Some(&pa), Some(&pb), Some(&pc)) = (
+            mesh.positions.get(ia as usize),
+            mesh.positions.get(ib as usize),
+            mesh.positions.get(ic as usize),
+        ) else {
+            continue;
+        };
+        let weighted = (pb - pa).cross(pc - pa);
+        acc[ia as usize] = acc[ia as usize] + weighted;
+        acc[ib as usize] = acc[ib as usize] + weighted;
+        acc[ic as usize] = acc[ic as usize] + weighted;
+    }
+    let normals = acc
+        .into_iter()
+        .map(|v| {
+            occt_math::Dir3::try_from_vec(v)
+                .map(occt_math::Dir3::as_vec)
+                .unwrap_or(Vec3::Z)
+        })
+        .collect();
+    TriangleMesh {
+        positions: mesh.positions.clone(),
+        normals,
+        indices: mesh.indices.clone(),
+    }
+}
+
+/// Propagates consistent triangle winding across shared edges via BFS and flips
+/// any closed connected component whose signed volume is negative.
+#[must_use]
+pub fn fix_consistent_winding(mesh: &TriangleMesh, tol: Tolerance) -> TriangleMesh {
+    let mut out = weld_mesh_vertices(mesh, tol);
+    let n_tris = out.indices.len();
+    let mut edge_to_tris: HashMap<(u32, u32), Vec<(usize, bool)>> = HashMap::new();
+    for (ti, &[a, b, c]) in out.indices.iter().enumerate() {
+        for (u, v) in [(a, b), (b, c), (c, a)] {
+            let (key, forward) = if u < v {
+                ((u, v), true)
+            } else {
+                ((v, u), false)
+            };
+            edge_to_tris.entry(key).or_default().push((ti, forward));
+        }
+    }
+
+    let mut visited = vec![false; n_tris];
+    let mut queue = std::collections::VecDeque::new();
+    for start in 0..n_tris {
+        if visited[start] {
+            continue;
+        }
+        visited[start] = true;
+        queue.push_back(start);
+        let mut comp = Vec::new();
+        while let Some(ti) = queue.pop_front() {
+            comp.push(ti);
+            let [a, b, c] = out.indices[ti];
+            for (u, v) in [(a, b), (b, c), (c, a)] {
+                let (key, dir) = if u < v {
+                    ((u, v), true)
+                } else {
+                    ((v, u), false)
+                };
+                if let Some(adj) = edge_to_tris.get(&key) {
+                    for &(nb, nb_dir) in adj {
+                        if nb != ti && !visited[nb] {
+                            // Neighbor must traverse shared edge in the opposite direction.
+                            if nb_dir == dir {
+                                out.indices[nb].swap(1, 2);
+                            }
+                            visited[nb] = true;
+                            queue.push_back(nb);
+                        }
+                    }
+                }
+            }
+        }
+        let vol: f64 = comp
+            .iter()
+            .map(|&ti| {
+                let [a, b, c] = out.indices[ti];
+                let va = out.positions[a as usize] - Point3::ORIGIN;
+                let vb = out.positions[b as usize] - Point3::ORIGIN;
+                let vc = out.positions[c as usize] - Point3::ORIGIN;
+                va.dot(vb.cross(vc)) / 6.0
+            })
+            .sum();
+        if vol < 0.0 {
+            for &ti in &comp {
+                out.indices[ti].swap(1, 2);
+            }
+        }
+    }
+    recompute_vertex_normals(&out)
+}

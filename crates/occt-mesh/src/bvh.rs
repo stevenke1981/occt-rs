@@ -1,0 +1,273 @@
+//! Iterative axis-aligned Bounding Volume Hierarchy (BVH) accelerating ray-cast parity
+//! checks and closest-point queries on triangle meshes.
+
+use occt_core::TriangleMesh;
+use occt_math::{BBox3, Point3, Vec3};
+
+const LEAF_SIZE: usize = 8;
+
+#[derive(Debug, Clone)]
+struct BvhNode {
+    bbox: BBox3,
+    left_or_first: usize,
+    count: usize, // 0 => internal node (children: left_or_first, left_or_first + 1)
+}
+
+/// Flattened median-split BVH over triangle indices.
+#[derive(Debug, Clone)]
+pub struct MeshBvh<'a> {
+    mesh: &'a TriangleMesh,
+    tri_indices: Vec<usize>,
+    nodes: Vec<BvhNode>,
+}
+
+impl<'a> MeshBvh<'a> {
+    #[must_use]
+    pub fn build(mesh: &'a TriangleMesh) -> Self {
+        let count = mesh.indices.len();
+        let mut tri_indices: Vec<usize> = (0..count).collect();
+        let mut nodes = Vec::with_capacity(count.max(1) * 2);
+        if count == 0 {
+            return Self {
+                mesh,
+                tri_indices,
+                nodes,
+            };
+        }
+        let centroids: Vec<Point3> = mesh
+            .indices
+            .iter()
+            .map(|&[a, b, c]| {
+                let (pa, pb, pc) = (
+                    mesh.positions[a as usize],
+                    mesh.positions[b as usize],
+                    mesh.positions[c as usize],
+                );
+                Point3::new(
+                    (pa.x + pb.x + pc.x) / 3.0,
+                    (pa.y + pb.y + pc.y) / 3.0,
+                    (pa.z + pb.z + pc.z) / 3.0,
+                )
+            })
+            .collect();
+
+        nodes.push(BvhNode {
+            bbox: range_bbox(mesh, &tri_indices),
+            left_or_first: 0,
+            count,
+        });
+        let mut stack = vec![0usize];
+        while let Some(node_idx) = stack.pop() {
+            let start = nodes[node_idx].left_or_first;
+            let len = nodes[node_idx].count;
+            if len <= LEAF_SIZE {
+                continue;
+            }
+            let size = nodes[node_idx].bbox.size();
+            let axis = if size.x >= size.y && size.x >= size.z {
+                0
+            } else if size.y >= size.z {
+                1
+            } else {
+                2
+            };
+            let slice = &mut tri_indices[start..start + len];
+            let mid = len / 2;
+            slice.select_nth_unstable_by(mid, |&lhs, &rhs| {
+                let la = centroids[lhs].to_array()[axis];
+                let rb = centroids[rhs].to_array()[axis];
+                la.total_cmp(&rb)
+            });
+
+            let left_idx = nodes.len();
+            let right_idx = left_idx + 1;
+            nodes.push(BvhNode {
+                bbox: range_bbox(mesh, &tri_indices[start..start + mid]),
+                left_or_first: start,
+                count: mid,
+            });
+            nodes.push(BvhNode {
+                bbox: range_bbox(mesh, &tri_indices[start + mid..start + len]),
+                left_or_first: start + mid,
+                count: len - mid,
+            });
+            nodes[node_idx].left_or_first = left_idx;
+            nodes[node_idx].count = 0;
+            stack.push(right_idx);
+            stack.push(left_idx);
+        }
+
+        Self {
+            mesh,
+            tri_indices,
+            nodes,
+        }
+    }
+
+    /// Counts strictly forward Möller-Trumbore ray-triangle hits (`t > 1e-12`).
+    #[must_use]
+    pub fn ray_hit_count(&self, origin: Point3, dir: Vec3) -> usize {
+        if self.nodes.is_empty() {
+            return 0;
+        }
+        let inv_dir = Vec3::new(
+            if dir.x.abs() > 1e-15 {
+                1.0 / dir.x
+            } else {
+                f64::INFINITY
+            },
+            if dir.y.abs() > 1e-15 {
+                1.0 / dir.y
+            } else {
+                f64::INFINITY
+            },
+            if dir.z.abs() > 1e-15 {
+                1.0 / dir.z
+            } else {
+                f64::INFINITY
+            },
+        );
+        let mut hits = 0usize;
+        let mut stack = vec![0usize];
+        while let Some(ni) = stack.pop() {
+            let node = &self.nodes[ni];
+            if !ray_hits_bbox(origin, inv_dir, &node.bbox) {
+                continue;
+            }
+            if node.count == 0 {
+                stack.push(node.left_or_first);
+                stack.push(node.left_or_first + 1);
+            } else {
+                let end = node.left_or_first + node.count;
+                for &ti in &self.tri_indices[node.left_or_first..end] {
+                    let [a, b, c] = self.mesh.indices[ti];
+                    if crate::props::ray_intersects_triangle(
+                        origin,
+                        dir,
+                        self.mesh.positions[a as usize],
+                        self.mesh.positions[b as usize],
+                        self.mesh.positions[c as usize],
+                    ) {
+                        hits += 1;
+                    }
+                }
+            }
+        }
+        hits
+    }
+
+    /// Returns the squared distance from `query` to the closest triangle on the mesh.
+    #[must_use]
+    pub fn min_distance_squared(&self, query: Point3) -> f64 {
+        if self.nodes.is_empty() {
+            return f64::INFINITY;
+        }
+        let mut best_sq = f64::INFINITY;
+        let mut stack = vec![(0usize, point_bbox_dist_sq(query, &self.nodes[0].bbox))];
+        while let Some((ni, bound_sq)) = stack.pop() {
+            if bound_sq > best_sq {
+                continue;
+            }
+            let node = &self.nodes[ni];
+            if node.count == 0 {
+                let li = node.left_or_first;
+                let ri = li + 1;
+                let ld = point_bbox_dist_sq(query, &self.nodes[li].bbox);
+                let rd = point_bbox_dist_sq(query, &self.nodes[ri].bbox);
+                if ld < rd {
+                    if rd <= best_sq {
+                        stack.push((ri, rd));
+                    }
+                    if ld <= best_sq {
+                        stack.push((li, ld));
+                    }
+                } else {
+                    if ld <= best_sq {
+                        stack.push((li, ld));
+                    }
+                    if rd <= best_sq {
+                        stack.push((ri, rd));
+                    }
+                }
+            } else {
+                let end = node.left_or_first + node.count;
+                for &ti in &self.tri_indices[node.left_or_first..end] {
+                    let [a, b, c] = self.mesh.indices[ti];
+                    let d2 = crate::props::point_triangle_dist_sq(
+                        query,
+                        self.mesh.positions[a as usize],
+                        self.mesh.positions[b as usize],
+                        self.mesh.positions[c as usize],
+                    );
+                    if d2 < best_sq {
+                        best_sq = d2;
+                    }
+                }
+            }
+        }
+        best_sq
+    }
+}
+
+fn range_bbox(mesh: &TriangleMesh, tris: &[usize]) -> BBox3 {
+    let first = mesh.indices[tris[0]];
+    let mut bbox = BBox3::from_point(mesh.positions[first[0] as usize]);
+    for &ti in tris {
+        for vi in mesh.indices[ti] {
+            bbox.expand_point(mesh.positions[vi as usize]);
+        }
+    }
+    bbox
+}
+
+fn point_bbox_dist_sq(p: Point3, b: &BBox3) -> f64 {
+    let dx = if p.x < b.min.x {
+        b.min.x - p.x
+    } else if p.x > b.max.x {
+        p.x - b.max.x
+    } else {
+        0.0
+    };
+    let dy = if p.y < b.min.y {
+        b.min.y - p.y
+    } else if p.y > b.max.y {
+        p.y - b.max.y
+    } else {
+        0.0
+    };
+    let dz = if p.z < b.min.z {
+        b.min.z - p.z
+    } else if p.z > b.max.z {
+        p.z - b.max.z
+    } else {
+        0.0
+    };
+    dx * dx + dy * dy + dz * dz
+}
+
+fn ray_hits_bbox(orig: Point3, inv_dir: Vec3, b: &BBox3) -> bool {
+    let (mut tmin, mut tmax) = (0.0_f64, f64::INFINITY);
+    for (o, inv, lo, hi) in [
+        (orig.x, inv_dir.x, b.min.x, b.max.x),
+        (orig.y, inv_dir.y, b.min.y, b.max.y),
+        (orig.z, inv_dir.z, b.min.z, b.max.z),
+    ] {
+        if !inv.is_finite() {
+            if o < lo || o > hi {
+                return false;
+            }
+            continue;
+        }
+        let mut t1 = (lo - o) * inv;
+        let mut t2 = (hi - o) * inv;
+        if t1 > t2 {
+            std::mem::swap(&mut t1, &mut t2);
+        }
+        tmin = tmin.max(t1);
+        tmax = tmax.min(t2);
+        if tmax < tmin {
+            return false;
+        }
+    }
+    true
+}
