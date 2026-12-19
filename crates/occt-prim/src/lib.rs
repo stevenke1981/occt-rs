@@ -5,11 +5,13 @@
 
 pub mod box_prism;
 pub mod curved;
+pub mod fillet;
 pub mod revol;
 pub mod sweep;
 
 pub use box_prism::{MakeBox, MakePrism};
 pub use curved::{MakeCone, MakeCylinder, MakeSphere, MakeTorus};
+pub use fillet::{MakeChamferBox, MakeFilletBox, MakeHollowBox};
 pub use revol::MakeRevol;
 pub use sweep::{MakeLoft, MakePipe, MakeWedge};
 
@@ -182,5 +184,47 @@ mod tests {
         assert!(r_p.is_closed_manifold);
         assert_eq!(r_p.euler_characteristic, 2);
         validate_solid_geometry(&store, pipe, Tolerance::STANDARD).expect("pipe geom");
+    }
+
+    #[test]
+    fn fillet_chamfer_and_hollow_box_topology() {
+        let mut store = BRepStore::new();
+        let fillet = MakeFilletBox::new(Point3::ORIGIN, 4.0, 5.0, 6.0, 0.5)
+            .build(&mut store)
+            .expect("fillet box");
+        let r_f = validate_solid(&store, fillet).expect("fillet report");
+        assert!(
+            r_f.is_closed_manifold,
+            "fillet open={} non_m={}",
+            r_f.open_edges, r_f.non_manifold_edges
+        );
+        assert_eq!(r_f.vertex_count, 24);
+        assert_eq!(r_f.edge_count, 48);
+        assert_eq!(r_f.face_count, 26);
+        assert_eq!(r_f.euler_characteristic, 2);
+        validate_solid_geometry(&store, fillet, Tolerance::STANDARD).expect("fillet geom");
+
+        let chamfer = MakeChamferBox::new(Point3::ORIGIN, 4.0, 5.0, 6.0, 0.5)
+            .build(&mut store)
+            .expect("chamfer box");
+        let r_c = validate_solid(&store, chamfer).expect("chamfer report");
+        assert!(
+            r_c.is_closed_manifold,
+            "chamfer open={} non_m={}",
+            r_c.open_edges, r_c.non_manifold_edges
+        );
+        assert_eq!(r_c.vertex_count, 24);
+        assert_eq!(r_c.edge_count, 48);
+        assert_eq!(r_c.face_count, 26);
+        assert_eq!(r_c.euler_characteristic, 2);
+        validate_solid_geometry(&store, chamfer, Tolerance::STANDARD).expect("chamfer geom");
+
+        let hollow = MakeHollowBox::new(Point3::ORIGIN, 4.0, 4.0, 4.0, 0.5)
+            .build(&mut store)
+            .expect("hollow box");
+        let r_h = validate_solid(&store, hollow).expect("hollow report");
+        assert!(r_h.is_closed_manifold);
+        assert_eq!(r_h.euler_characteristic, 4);
+        validate_solid_geometry(&store, hollow, Tolerance::STANDARD).expect("hollow geom");
     }
 }
