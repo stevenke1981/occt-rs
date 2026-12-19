@@ -278,6 +278,51 @@ impl Trsf {
         Ax3::try_from_origin_z_x(origin, z_dir, x_ref)
     }
 
+    /// Rigid transform mapping coordinates expressed in `from` directly into `to`
+    /// (`gp_Trsf::SetDisplacement`).
+    #[must_use]
+    pub fn from_ax3_to_ax3(from: Ax3, to: Ax3) -> Self {
+        let to_world = Self::from_ax3_to_world(to);
+        let from_local = Self::from_world_to_ax3(from);
+        to_world.compose(&from_local)
+    }
+
+    /// Rigid transform mapping local coordinates of `frame` into world coordinates.
+    #[must_use]
+    pub fn from_ax3_to_world(frame: Ax3) -> Self {
+        let (x, y, z, o) = (
+            frame.x_dir.as_vec(),
+            frame.y_dir.as_vec(),
+            frame.z_dir.as_vec(),
+            frame.origin,
+        );
+        Self {
+            m: [
+                [x.x, y.x, z.x, o.x],
+                [x.y, y.y, z.y, o.y],
+                [x.z, y.z, z.z, o.z],
+            ],
+        }
+    }
+
+    /// Rigid transform mapping world coordinates into local coordinates of `frame`.
+    #[must_use]
+    pub fn from_world_to_ax3(frame: Ax3) -> Self {
+        let (x, y, z) = (
+            frame.x_dir.as_vec(),
+            frame.y_dir.as_vec(),
+            frame.z_dir.as_vec(),
+        );
+        let ov = Vec3::new(frame.origin.x, frame.origin.y, frame.origin.z);
+        Self {
+            m: [
+                [x.x, x.y, x.z, -x.dot(ov)],
+                [y.x, y.y, y.z, -y.dot(ov)],
+                [z.x, z.y, z.z, -z.dot(ov)],
+            ],
+        }
+    }
+
     /// Composes `self * rhs` (applies `rhs` first, then `self`).
     #[must_use]
     pub fn compose(&self, rhs: &Self) -> Self {
