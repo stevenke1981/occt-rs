@@ -3,6 +3,7 @@
 //! Adaptive surface tessellation, planar polygon-with-holes ear-clipping triangulation,
 //! watertight/manifold mesh quality diagnostics, mass properties, and point classification.
 
+pub mod analyze;
 pub mod bvh;
 pub mod csg;
 pub mod polygon;
@@ -11,6 +12,7 @@ pub mod repair;
 pub mod section;
 pub mod subdivide;
 
+pub use analyze::{mesh_deviation, meshes_intersect, smooth_mesh_taubin};
 pub use bvh::{MeshBvh, RayHit};
 pub use csg::{BooleanOp, boolean_mesh};
 pub use props::{
