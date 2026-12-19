@@ -5,6 +5,7 @@
 pub mod curves;
 pub mod curves2d;
 pub mod geom_ext;
+pub mod interp;
 pub mod nurbs;
 pub mod nurbs_ops;
 pub mod projection;
@@ -16,6 +17,7 @@ pub use curves2d::{BSplineCurve2d, Circle2d, Line2d};
 pub use geom_ext::{
     curve_curvature, curve_frenet_frame, intersect_plane_plane, intersect_plane_sphere,
 };
+pub use interp::{extrema_curve_curve, interpolate_bspline_curve, uniform_abscissa};
 pub use nurbs::{BSplineCurve3d, BSplineSurface};
 pub use projection::{
     intersect_line_cylinder, intersect_line_plane, intersect_line_sphere, project_point_on_curve,
@@ -489,5 +491,39 @@ mod tests {
         .expect("sph");
         let circ = intersect_plane_sphere(&pz, &sph, Tolerance::STANDARD).expect("ps circle");
         assert!((circ.radius() - 4.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn interpolation_uniform_abscissa_and_extrema() {
+        use crate::{extrema_curve_curve, interpolate_bspline_curve, uniform_abscissa};
+
+        let pts = [
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(1.0, 1.5, 0.2),
+            Point3::new(3.0, 0.5, 1.0),
+            Point3::new(4.5, 2.0, 0.4),
+            Point3::new(6.0, 0.0, -0.5),
+        ];
+        let curve = interpolate_bspline_curve(&pts).expect("interp");
+        assert_eq!(curve.degree(), 3);
+        let ts = uniform_abscissa(&curve, 10).expect("abscissa");
+        assert_eq!(ts.len(), 11);
+        let chord_lens: Vec<f64> = ts
+            .windows(2)
+            .map(|w| curve.point(w[0]).distance(curve.point(w[1])))
+            .collect();
+        let avg = chord_lens.iter().sum::<f64>() / chord_lens.len() as f64;
+        assert!(chord_lens.iter().all(|&l| (l - avg).abs() / avg < 0.15));
+
+        // Verify skew lines minimum distance = 3.0
+        let l1 = Line3d::from_points(Point3::new(-5.0, 0.0, 0.0), Point3::new(5.0, 0.0, 0.0))
+            .expect("l1");
+        let l2 = Line3d::from_points(Point3::new(0.0, -5.0, 3.0), Point3::new(0.0, 5.0, 3.0))
+            .expect("l2");
+        let (_, _, p1, p2, dist) =
+            extrema_curve_curve(&l1, &l2, 20, Tolerance::STANDARD).expect("extrema");
+        assert!((dist - 3.0).abs() < 1e-8);
+        assert_point_close(p1, Point3::new(0.0, 0.0, 0.0), 1e-7, "ext p1");
+        assert_point_close(p2, Point3::new(0.0, 0.0, 3.0), 1e-7, "ext p2");
     }
 }
