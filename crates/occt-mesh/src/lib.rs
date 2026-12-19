@@ -3,9 +3,11 @@
 //! Adaptive surface tessellation, planar polygon-with-holes ear-clipping triangulation,
 //! watertight/manifold mesh quality diagnostics, mass properties, and point classification.
 
+pub mod csg;
 pub mod polygon;
 pub mod props;
 
+pub use csg::{BooleanOp, boolean_mesh};
 pub use props::{
     MassProperties, PointClassification, classify_point_in_mesh, compute_mass_properties,
 };
@@ -577,5 +579,55 @@ mod tests {
             classify_point_in_mesh(&mesh, Point3::new(1.0, 0.0, 2.0), tol),
             PointClassification::OnBoundary
         );
+    }
+
+    #[test]
+    fn csg_boolean_fuse_cut_common_exact_volumes() {
+        let box_mesh = |x0: f64, y0: f64, z0: f64, x1: f64, y1: f64, z1: f64| TriangleMesh {
+            positions: vec![
+                Point3::new(x0, y0, z0),
+                Point3::new(x1, y0, z0),
+                Point3::new(x1, y1, z0),
+                Point3::new(x0, y1, z0),
+                Point3::new(x0, y0, z1),
+                Point3::new(x1, y0, z1),
+                Point3::new(x1, y1, z1),
+                Point3::new(x0, y1, z1),
+            ],
+            normals: vec![Vec3::Z; 8],
+            indices: vec![
+                [0, 2, 1],
+                [0, 3, 2],
+                [4, 5, 6],
+                [4, 6, 7],
+                [0, 1, 5],
+                [0, 5, 4],
+                [2, 3, 7],
+                [2, 7, 6],
+                [1, 2, 6],
+                [1, 6, 5],
+                [3, 0, 4],
+                [3, 4, 7],
+            ],
+        };
+        let a = box_mesh(0.0, 0.0, 0.0, 2.0, 2.0, 2.0);
+        let b = box_mesh(1.0, 0.0, 0.0, 3.0, 2.0, 2.0);
+
+        let fused = boolean_mesh(&a, &b, BooleanOp::Fuse).expect("fuse");
+        assert!((fused.signed_volume() - 12.0).abs() < 1e-6);
+
+        let cut = boolean_mesh(&a, &b, BooleanOp::Cut).expect("cut");
+        assert!((cut.signed_volume() - 4.0).abs() < 1e-6);
+
+        let common = boolean_mesh(&a, &b, BooleanOp::Common).expect("common");
+        assert!((common.signed_volume() - 4.0).abs() < 1e-6);
+
+        let inner = box_mesh(0.5, 0.5, 0.5, 1.5, 1.5, 1.5);
+        let hollow = boolean_mesh(&a, &inner, BooleanOp::Cut).expect("hollow");
+        assert!((hollow.signed_volume() - 7.0).abs() < 1e-6);
+
+        let far = box_mesh(10.0, 0.0, 0.0, 12.0, 2.0, 2.0);
+        let disj = boolean_mesh(&a, &far, BooleanOp::Fuse).expect("disjoint fuse");
+        assert!((disj.signed_volume() - 16.0).abs() < 1e-6);
     }
 }
