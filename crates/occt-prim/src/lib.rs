@@ -6,10 +6,12 @@
 pub mod box_prism;
 pub mod curved;
 pub mod revol;
+pub mod sweep;
 
 pub use box_prism::{MakeBox, MakePrism};
 pub use curved::{MakeCone, MakeCylinder, MakeSphere, MakeTorus};
 pub use revol::MakeRevol;
+pub use sweep::{MakeLoft, MakePipe, MakeWedge};
 
 use std::sync::Arc;
 
@@ -147,5 +149,38 @@ mod tests {
         assert_eq!(r_rev.edge_count, 8);
         assert_eq!(r_rev.face_count, 5);
         validate_solid_geometry(&store, revol, Tolerance::STANDARD).expect("revol geom");
+    }
+
+    #[test]
+    fn wedge_loft_and_pipe_topology() {
+        let mut store = BRepStore::new();
+        let wedge = MakeWedge::new(Point3::ORIGIN, 4.0, 3.0, 2.0, 1.0)
+            .build(&mut store)
+            .expect("wedge");
+        let r_w = validate_solid(&store, wedge).expect("wedge report");
+        assert!(r_w.is_closed_manifold);
+        assert_eq!(r_w.euler_characteristic, 2);
+        validate_solid_geometry(&store, wedge, Tolerance::STANDARD).expect("wedge geom");
+
+        let tri_wedge = MakeWedge::new(Point3::ORIGIN, 4.0, 3.0, 2.0, 0.0)
+            .build(&mut store)
+            .expect("tri wedge");
+        let r_tw = validate_solid(&store, tri_wedge).expect("tri wedge report");
+        assert!(r_tw.is_closed_manifold);
+        assert_eq!(r_tw.face_count, 5);
+
+        let prof = [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]];
+        let spine = [
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.0, 0.0, 3.0),
+            Point3::new(2.0, 0.0, 5.0),
+        ];
+        let pipe = MakePipe::new(&prof, &spine)
+            .build(&mut store)
+            .expect("pipe");
+        let r_p = validate_solid(&store, pipe).expect("pipe report");
+        assert!(r_p.is_closed_manifold);
+        assert_eq!(r_p.euler_characteristic, 2);
+        validate_solid_geometry(&store, pipe, Tolerance::STANDARD).expect("pipe geom");
     }
 }
