@@ -3,6 +3,7 @@
 //! Pure-Rust B-Rep topology data structures, generational arena storage,
 //! transforms, and Euler/manifold validation replacing Open CASCADE `TKBRep` and `BRepCheck_*`.
 
+pub mod assembly;
 pub mod explore;
 pub mod sewing;
 pub mod store;
@@ -10,6 +11,7 @@ pub mod transform;
 pub mod types;
 pub mod validate;
 
+pub use assembly::{Assembly, AssemblyInstance, AssemblyNode, ColorRgb};
 pub use explore::{TopExp, make_planar_face, make_polygon_wire, solid_optimal_bbox};
 pub use sewing::{SewResult, clone_solid, sew_faces};
 pub use store::BRepStore;
