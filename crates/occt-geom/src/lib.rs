@@ -8,6 +8,7 @@ pub mod continuity;
 pub mod curves;
 pub mod curves2d;
 pub mod geom_ext;
+pub mod helix;
 pub mod interp;
 pub mod nurbs;
 pub mod nurbs_ops;
@@ -26,6 +27,7 @@ pub use geom_ext::{
     CylinderPlaneIntersection, curve_curvature, curve_frenet_frame, intersect_cylinder_plane,
     intersect_plane_plane, intersect_plane_sphere, intersect_sphere_sphere,
 };
+pub use helix::{HelixCurve3d, SurfaceCurvature, surface_principal_curvatures};
 pub use interp::{extrema_curve_curve, interpolate_bspline_curve, uniform_abscissa};
 pub use nurbs::{BSplineCurve3d, BSplineSurface};
 pub use offsets::{OffsetCurve3d, OffsetSurface, interpolate_bspline_surface};
