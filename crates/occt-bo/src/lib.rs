@@ -18,9 +18,11 @@ use occt_topo::{
 };
 
 pub mod clip;
+pub mod multi;
 pub mod unify;
 
 pub use clip::{boolean_meshes_to_solid_unified, split_mesh_by_plane, split_mesh_to_solids};
+pub use multi::{cut_all_meshes, fuse_all_meshes, offset_mesh_shell};
 pub use occt_mesh::BooleanOp;
 pub use unify::unify_same_domain;
 
