@@ -4,13 +4,18 @@
 
 pub mod curves;
 pub mod curves2d;
+pub mod geom_ext;
 pub mod nurbs;
+pub mod nurbs_ops;
 pub mod projection;
 pub mod surfaces;
 pub mod swept;
 
 pub use curves::{Circle3d, Ellipse3d, Line3d, TrimmedCurve3d};
 pub use curves2d::{BSplineCurve2d, Circle2d, Line2d};
+pub use geom_ext::{
+    curve_curvature, curve_frenet_frame, intersect_plane_plane, intersect_plane_sphere,
+};
 pub use nurbs::{BSplineCurve3d, BSplineSurface};
 pub use projection::{
     intersect_line_cylinder, intersect_line_plane, intersect_line_sphere, project_point_on_curve,
@@ -392,5 +397,97 @@ mod tests {
             1e-12,
             "surf refine",
         );
+    }
+
+    #[test]
+    fn nurbs_circular_arc_split_elevate_iso_and_curvature() {
+        use crate::{
+            curve_curvature, curve_frenet_frame, intersect_plane_plane, intersect_plane_sphere,
+        };
+
+        let arc = BSplineCurve3d::circular_arc(Ax3::STANDARD, 3.0, 0.0, PI).expect("arc");
+        for i in 0..=20 {
+            let t = PI * i as f64 / 20.0;
+            let p = arc.point(t);
+            assert!(((p.x * p.x + p.y * p.y).sqrt() - 3.0).abs() < 1e-11);
+        }
+        let k = curve_curvature(&arc, PI / 3.0).expect("curv");
+        assert!((k - (1.0 / 3.0)).abs() < 1e-10);
+        assert!(curve_frenet_frame(&arc, PI / 3.0).is_some());
+
+        let (left, right) = arc.split(1.1).expect("split");
+        assert_point_close(left.point(0.5), arc.point(0.5), 1e-11, "split left");
+        assert_point_close(right.point(2.2), arc.point(2.2), 1e-11, "split right");
+
+        let elevated = arc.elevate_degree().expect("elevate");
+        assert_eq!(elevated.degree(), 3);
+        for i in 0..=20 {
+            let t = PI * i as f64 / 20.0;
+            assert_point_close(elevated.point(t), arc.point(t), 1e-11, "elevated");
+        }
+
+        let knots = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        let grid = vec![
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(0.0, 1.0, 0.5),
+                Point3::new(0.0, 2.0, 0.0),
+            ],
+            vec![
+                Point3::new(1.0, 0.0, 0.2),
+                Point3::new(1.0, 1.0, 1.0),
+                Point3::new(1.0, 2.0, 0.2),
+            ],
+            vec![
+                Point3::new(2.0, 0.0, 0.0),
+                Point3::new(2.0, 1.0, 0.4),
+                Point3::new(2.0, 2.0, 0.0),
+            ],
+        ];
+        let surf = BSplineSurface::new(
+            2,
+            2,
+            knots.clone(),
+            knots,
+            grid,
+            vec![vec![1.0, 1.5, 1.0]; 3],
+        )
+        .expect("surf");
+        let iu = surf.iso_u(0.4).expect("iso_u");
+        let iv = surf.iso_v(0.7).expect("iso_v");
+        assert_point_close(iu.point(0.7), surf.point(0.4, 0.7), 1e-12, "iso_u");
+        assert_point_close(iv.point(0.4), surf.point(0.4, 0.7), 1e-12, "iso_v");
+
+        let uv = UvRange::new(
+            ParamRange::try_new(-5.0, 5.0).expect("u"),
+            ParamRange::try_new(-5.0, 5.0).expect("v"),
+        );
+        let px = Plane::new(
+            Ax3::from_origin_and_z(Point3::new(2.0, 0.0, 0.0), Dir3::X),
+            uv,
+        );
+        let py = Plane::new(
+            Ax3::from_origin_and_z(Point3::new(0.0, 3.0, 0.0), Dir3::Y),
+            uv,
+        );
+        let line = intersect_plane_plane(&px, &py, Tolerance::STANDARD).expect("pp line");
+        assert!((line.origin().x - 2.0).abs() < 1e-12 && (line.origin().y - 3.0).abs() < 1e-12);
+        assert!(line.dir().dot(Dir3::Z).abs() > 1.0 - 1e-12);
+
+        let pz = Plane::new(
+            Ax3::from_origin_and_z(Point3::new(0.0, 0.0, 3.0), Dir3::Z),
+            uv,
+        );
+        let sph = Sphere::new(
+            Ax3::STANDARD,
+            5.0,
+            UvRange::new(
+                ParamRange::try_new(0.0, TAU).expect("u"),
+                ParamRange::try_new(-FRAC_PI_2, FRAC_PI_2).expect("v"),
+            ),
+        )
+        .expect("sph");
+        let circ = intersect_plane_sphere(&pz, &sph, Tolerance::STANDARD).expect("ps circle");
+        assert!((circ.radius() - 4.0).abs() < 1e-12);
     }
 }
