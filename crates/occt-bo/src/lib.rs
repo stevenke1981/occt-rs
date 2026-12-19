@@ -17,8 +17,10 @@ use occt_topo::{
     BRepStore, Edge, EdgeId, Face, Orientation, Oriented, Shell, Solid, SolidId, VertexId, Wire,
 };
 
+pub mod clip;
 pub mod unify;
 
+pub use clip::{boolean_meshes_to_solid_unified, split_mesh_by_plane, split_mesh_to_solids};
 pub use occt_mesh::BooleanOp;
 pub use unify::unify_same_domain;
 
@@ -330,5 +332,41 @@ mod tests {
         assert_eq!(f_rep.face_count, 6);
         assert_eq!(f_rep.edge_count, 12);
         assert_eq!(f_rep.vertex_count, 8);
+    }
+
+    #[test]
+    fn split_mesh_by_plane_halves_box_exactly() {
+        let b = box_mesh(0.0, 0.0, 0.0, 4.0, 3.0, 2.0);
+        let (above, below) =
+            split_mesh_by_plane(&b, Point3::new(1.0, 0.0, 0.0), Dir3::X, Tolerance::STANDARD)
+                .expect("split x");
+        let va = above.expect("above").signed_volume();
+        let vb = below.expect("below").signed_volume();
+        assert!((va - 18.0).abs() < 1e-6, "va={va}");
+        assert!((vb - 6.0).abs() < 1e-6, "vb={vb}");
+
+        let diag_n = Dir3::try_new(1.0, 0.0, 1.0).expect("diag");
+        let (da, db) =
+            split_mesh_by_plane(&b, Point3::new(2.0, 1.5, 1.0), diag_n, Tolerance::STANDARD)
+                .expect("split diag");
+        let dva = da.expect("da").signed_volume();
+        let dvb = db.expect("db").signed_volume();
+        assert!((dva - 12.0).abs() < 1e-5, "dva={dva}");
+        assert!((dvb - 12.0).abs() < 1e-5, "dvb={dvb}");
+
+        let mut store = BRepStore::new();
+        let (sa, sb) = split_mesh_to_solids(
+            &mut store,
+            &b,
+            Point3::new(1.0, 0.0, 0.0),
+            Dir3::X,
+            Tolerance::STANDARD,
+        )
+        .expect("split solids");
+        let rep_a = validate_solid(&store, sa.expect("sa")).expect("rep a");
+        let rep_b = validate_solid(&store, sb.expect("sb")).expect("rep b");
+        assert!(rep_a.is_closed_manifold && rep_b.is_closed_manifold);
+        assert_eq!(rep_a.face_count, 6);
+        assert_eq!(rep_b.face_count, 6);
     }
 }

@@ -70,6 +70,34 @@ pub fn solid_distance(
     min_distance_between_meshes(&mesh_a, &mesh_b)
 }
 
+/// Executes a boolean operation (`Fuse`, `Cut`, `Common`) on two B-Rep solids, reconstructs
+/// the result, and merges coplanar faces via `unify_same_domain`.
+pub fn boolean_solids_unified(
+    store: &mut BRepStore,
+    solid_a: SolidId,
+    solid_b: SolidId,
+    op: BooleanOp,
+    params: TessellationParams,
+    tol: Tolerance,
+) -> KernelResult<SolidId> {
+    let mesh_a = tessellate_solid(store, solid_a, params)?;
+    let mesh_b = tessellate_solid(store, solid_b, params)?;
+    occt_bo::boolean_meshes_to_solid_unified(store, &mesh_a, &mesh_b, op, tol)
+}
+
+/// Splits a B-Rep solid along the plane `(origin, normal)`, returning unified `(above, below)` solids.
+pub fn split_solid_by_plane(
+    store: &mut BRepStore,
+    solid_id: SolidId,
+    origin: Point3,
+    normal: Dir3,
+    params: TessellationParams,
+    tol: Tolerance,
+) -> KernelResult<(Option<SolidId>, Option<SolidId>)> {
+    let mesh = tessellate_solid(store, solid_id, params)?;
+    occt_bo::split_mesh_to_solids(store, &mesh, origin, normal, tol)
+}
+
 /// Executes a boolean operation (`Fuse`, `Cut`, `Common`) on two B-Rep solids and returns
 /// the resulting reconstructed B-Rep `SolidId`.
 pub fn boolean_solids(
