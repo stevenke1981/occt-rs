@@ -201,6 +201,7 @@ fn contained_and_tangent_cylinders() -> KernelResult<()> {
         ),
         Err(KernelError::UnsupportedOperation { .. })
     ));
+    // Enclosed eccentric cavity remains unsupported; partial-depth top blind hole is exact in Wave 13.
     let blind = MakeCylinder::new(
         Ax3 {
             origin: Point3::new(1.0, 0.0, 2.0),
@@ -210,8 +211,30 @@ fn contained_and_tangent_cylinders() -> KernelResult<()> {
         3.0,
     )
     .build(&mut s)?;
+    let cut = boolean_solids_exact(&mut s, a, blind, BooleanOp::Cut, Tolerance::STANDARD)?;
+    assert_eq!(cut.len(), 1);
+    assert!(validate_solid(&s, cut[0])?.is_closed_manifold);
+    let blind_qa = analyze_mesh_quality(
+        &tessellate_solid(&s, cut[0], Default::default())?,
+        Tolerance::STANDARD,
+    );
+    assert!(blind_qa.is_watertight, "{blind_qa:?}");
+    let expected_blind = PI * (9.0 * 5.0 - 1.0 * 3.0);
+    assert!(
+        (blind_qa.signed_volume - expected_blind).abs() < 1.0,
+        "{blind_qa:?} expected {expected_blind}"
+    );
+    let enclosed = MakeCylinder::new(
+        Ax3 {
+            origin: Point3::new(1.0, 0.0, 1.0),
+            ..Ax3::STANDARD
+        },
+        1.0,
+        2.0,
+    )
+    .build(&mut s)?;
     assert!(matches!(
-        boolean_solids_exact(&mut s, a, blind, BooleanOp::Cut, Tolerance::STANDARD),
+        boolean_solids_exact(&mut s, a, enclosed, BooleanOp::Cut, Tolerance::STANDARD),
         Err(KernelError::UnsupportedOperation { .. })
     ));
     Ok(())

@@ -236,6 +236,20 @@ def check_booleans(tmp):
     for name, x in [("side", 10), ("minor", 11), ("major", 9)]:
         axis = gp_Ax2(gp_Pnt(x, 5, -1), gp_Dir(0, 0, 1))
         parts[name] = BRepPrimAPI_MakeCylinder(axis, 2, 12).Shape()
+    # Wave 12/13 additions: partial side notch, eccentric parallel & blind/boss, oblique miter cut.
+    parts["side_mid"] = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(10, 5, 3), gp_Dir(0, 0, 1)), 2, 4).Shape()
+    parts["ecc_outer"] = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), 5, 10).Shape()
+    parts["ecc_eq"] = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(6, 6, 0), gp_Dir(0, 0, 1)), 3, 10).Shape()
+    parts["ecc_blind"] = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(2, 0, 6), gp_Dir(0, 0, 1)), 1.5, 6).Shape()
+    parts["ecc_boss"] = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(2, 0, 6), gp_Dir(0, 0, 1)), 1.5, 8).Shape()
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
+    from OCP.gp import gp_Ax1, gp_Trsf, gp_Vec
+    miter_trsf = gp_Trsf()
+    miter_trsf.SetRotation(gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(0, 1, 0)), -math.pi / 4)
+    miter_trsf.SetTranslationPart(gp_Vec(5, 0, 5))
+    parts["miter"] = BRepBuilderAPI_Transform(
+        BRepPrimAPI_MakeBox(gp_Pnt(0, -20, -20), 40, 60, 40).Shape(), miter_trsf, True
+    ).Shape()
     files = {key: tmp / f"{key}.step" for key in parts}
     for name, shape in parts.items():
         writer = STEPControl_Writer()
@@ -255,9 +269,14 @@ def check_booleans(tmp):
         ("shaft", "flush", "fuse"),
         ("shaft", "collar", "fuse"),
         ("box", "corner", "cut"),
-        ("box", "side", "cut"),
+        ("box", "side", "cut common fuse"),
+        ("box", "side_mid", "cut fuse"),
         ("box", "minor", "cut"),
         ("box", "major", "cut"),
+        ("shaft", "ecc_eq", "cut common fuse"),
+        ("ecc_outer", "ecc_blind", "cut"),
+        ("ecc_outer", "ecc_boss", "fuse"),
+        ("box", "miter", "cut common"),
     ]
     for left, right, ops in cases:
         for op in ops.split():

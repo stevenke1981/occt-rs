@@ -154,5 +154,23 @@ Windows x86-64 MSVC, Intel Core i7-11800H, rustc 1.95.0. OCP and lib3mf were use
 
 ### 後續事項
 
-- [ ] **Wave 12 OCP 即時交叉比對**：於具備 Python 3.12 + `cadquery-ocp` 7.9.3.1 的環境驗證 `wave12_step` 屬性往返（`STEPCAFControl_Reader` 面色、圖層、材質、逐實例面色）、`wave12_notch` 局部側槽／多弧／頂點穿過、以及 `wave12_round` 平行非同軸圓柱。
-- [ ] **相切／非等高圓柱與斜向精確切削**：擴充方盒與圓柱相切邊界、局部深度偏心圓柱與斜向平面精確切削（保留解析曲面與共邊方向驗證）。
+- [x] **局部深度偏心圓柱與斜向單平面精確切削** — 已於 [Wave 13](#wave-13) 實作並通過 [wave13_exact.rs](crates/occt-rs/tests/wave13_exact.rs)。
+- [ ] **Wave 12/13 OCP 即時交叉比對**：[scripts/verify_ocp_interop.py](scripts/verify_ocp_interop.py) 已補齊 Wave 12/13 布林案例；待於具備 Python 3.12 + `cadquery-ocp` 7.9.3.1 的環境執行驗證。
+
+## Wave 13
+
+基準為 [de2fbd1](https://github.com/stevenke1981/occt-rs/commit/de2fbd1)。於 Windows x86-64 MSVC、Intel Core i7-11800H、rustc 1.95.0 驗證；本機 Python 3.10 未安裝 `OCP`（且 `Python312` 目錄無執行檔），故即時 OCP 7.9.3.1 交叉比對仍待外部環境重跑。
+
+### 階段驗收
+
+| 目標 | 觀察與證據 | 狀態 |
+| --- | --- | --- |
+| 工作區 | `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`、`cargo doc --workspace --no-deps` 全數通過（114 項通過、0 項失敗、5 項手動計時預設略過）；最大 `.rs` 檔 `step_reader.rs` 791 行（`< 800`）、0 `unsafe`、9 個套件 / 0 外部依賴。 | PASS |
+| 局部深度偏心圓柱 | [eccentric.rs](crates/occt-bo/src/exact/round/eccentric.rs) 抽出共用 `cyl_wall` / `cap_face`，新增 `blind_hole`（頂／底盲孔）與 `protruding_boss`（頂／齊平底／底凸台與反向參數順序）。[wave13_exact.rs](crates/occt-rs/tests/wave13_exact.rs) 與 [wave12_round.rs](crates/occt-rs/tests/wave12_round.rs) 驗證流形閉合、2 個 `CYLINDRICAL_SURFACE`、傾斜平行框架、STEP 往返與體積正確；封閉偏心內腔維持明確回傳 `UnsupportedOperation`。 | PASS |
+| 凸多面體與斜向精確切削 | 新增 [oblique.rs](crates/occt-bo/src/exact/oblique.rs)（Sutherland-Hodgman 半空間裁切與共享邊重建），支援任意 3D 方位凸多面體 `Common`、單平面斜切 `Cut`（斜接／倒角）與不相交／內含 `Fuse`。[wave13_exact.rs](crates/occt-rs/tests/wave13_exact.rs) 驗證 45° 斜切方盒（5 面、體積 500 mm³、質心 `(10/3, 5, 10/3)` mm）、方盒與楔形 `Common`、不相交／重疊傾斜 `Fuse` 處理及 STEP 往返（無 `FACETED_BREP`）。 | PASS |
+| 相切邊界與 OCP 腳本 | `external_wall_tangency_is_regularized_empty` 驗證外相切正則化空交集／無損差集；內相切維持拒絕不回歸。[verify_ocp_interop.py](scripts/verify_ocp_interop.py) 擴充 Wave 12/13 側槽、偏心圓柱與 45° 斜切案例（並修正 `gp_Vec` 與 `ecc_eq` 中心座標），`py_compile` 與 `--optional` 略過模式皆 exit `0`。 | PASS |
+
+### 後續事項
+
+- [ ] **Wave 12/13 OCP 即時交叉比對**：於具備 `cadquery-ocp` 7.9.3.1 的環境執行 `python scripts/verify_ocp_interop.py`，涵蓋 Wave 12 屬性往返、側槽／多弧、偏心圓柱與 Wave 13 斜切／盲孔／凸台。
+- [ ] **進階精確布林**：擴充多平面斜切（凹型結果）、非等高橫交偏心圓柱、雙端凸出偏心軸，以及非平行相交圓柱（Steinmetz 曲線）之精確處理或高解析度 B-Rep 擬合。

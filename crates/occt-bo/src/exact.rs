@@ -1,6 +1,7 @@
 //! Regularized solid operations without tessellation.
 mod blind;
 mod notch;
+mod oblique;
 mod orthogonal;
 mod round;
 
@@ -19,12 +20,13 @@ fn unsupported(reason: &str) -> KernelError {
 /// volumetric component, possibly none. An unchanged component may reuse an
 /// input handle. Touching faces, edges and points alone have no common volume.
 ///
-/// Supports axis-aligned orthogonal polyhedra, plus selected vertical cylinder
-/// operations (coaxial cuts, blind holes, stepped coaxial unions, and
-/// drilling a rectangular box, including through-cuts crossing its perimeter
-/// at two transverse points away from vertices). Predicates use floating-point
-/// coordinates and the supplied spatial tolerance. Never falls back to
-/// tessellation. Unsupported intersections return an error.
+/// Supports axis-aligned orthogonal polyhedra, convex planar polyhedron
+/// `Common` and single-plane oblique `Cut`, plus selected vertical cylinder
+/// operations (coaxial cuts, blind holes, stepped coaxial unions, equal-height
+/// parallel eccentric cylinders, partial-depth eccentric blind holes/bosses,
+/// and drilling a rectangular box including perimeter/multi-arc cuts).
+/// Predicates use floating-point coordinates and the supplied spatial tolerance.
+/// Never falls back to tessellation. Unsupported intersections return an error.
 pub fn boolean_solids_exact(
     store: &mut BRepStore,
     a: SolidId,
@@ -51,7 +53,11 @@ pub fn boolean_solids_exact(
     let result = if let Some(result) = round::apply(store, a, b, op, tol)? {
         result
     } else {
-        orthogonal::apply(store, a, b, op, tol)?
+        match orthogonal::apply(store, a, b, op, tol) {
+            Ok(ids) => ids,
+            Err(KernelError::UnsupportedOperation { .. }) => oblique::apply(store, a, b, op, tol)?,
+            Err(e) => return Err(e),
+        }
     };
     for &id in &result {
         check_solid(store, id, tol)?;

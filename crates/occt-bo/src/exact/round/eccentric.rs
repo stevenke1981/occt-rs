@@ -36,13 +36,39 @@ pub(super) fn apply(
             BooleanOp::Cut if lo <= a.lo + eps && hi >= a.hi - eps => {
                 ring(s, a, b, eps).map(|id| vec![id])
             }
+            BooleanOp::Cut if lo > a.lo + eps && hi >= a.hi - eps => {
+                blind_hole(s, a, b, lo, true, eps).map(|id| vec![id])
+            }
+            BooleanOp::Cut if lo <= a.lo + eps && hi < a.hi - eps => {
+                blind_hole(s, a, b, hi, false, eps).map(|id| vec![id])
+            }
             BooleanOp::Fuse if a_inner && b.lo <= a.lo + eps && b.hi >= a.hi - eps => {
                 Ok(vec![b.id])
             }
             BooleanOp::Fuse if !a_inner && a.lo <= b.lo + eps && a.hi >= b.hi - eps => {
                 Ok(vec![a.id])
             }
-            _ => Err(unsupported("partial-depth eccentric contained cylinders")),
+            BooleanOp::Fuse
+                if !a_inner && b.lo >= a.lo - eps && b.lo < a.hi - eps && b.hi > a.hi + eps =>
+            {
+                protruding_boss(s, a, b, true, eps).map(|id| vec![id])
+            }
+            BooleanOp::Fuse
+                if !a_inner && b.lo < a.lo - eps && b.hi > a.lo + eps && b.hi <= a.hi + eps =>
+            {
+                protruding_boss(s, a, b, false, eps).map(|id| vec![id])
+            }
+            BooleanOp::Fuse
+                if a_inner && a.lo >= b.lo - eps && a.lo < b.hi - eps && a.hi > b.hi + eps =>
+            {
+                protruding_boss(s, b, a, true, eps).map(|id| vec![id])
+            }
+            BooleanOp::Fuse
+                if a_inner && a.lo < b.lo - eps && a.hi > b.lo + eps && a.hi <= b.hi + eps =>
+            {
+                protruding_boss(s, b, a, false, eps).map(|id| vec![id])
+            }
+            _ => Err(unsupported("enclosed eccentric cylindrical cavity")),
         };
     }
     if (a.lo - b.lo).abs() > eps || (a.hi - b.hi).abs() > eps {
@@ -159,83 +185,265 @@ pub(super) fn apply(
     Ok(vec![s.add_solid(Solid::new(shell, vec![]))])
 }
 
-fn ring(s: &mut BRepStore, outer: Cylinder, inner: Cylinder, eps: f64) -> KernelResult<SolidId> {
+fn cyl_wall(
+    s: &mut BRepStore,
+    c: Cylinder,
+    z0: f64,
+    z1: f64,
+    orientation: Orientation,
+    eps: f64,
+) -> KernelResult<(Oriented<Face>, occt_topo::EdgeId, occt_topo::EdgeId)> {
     let circle = ParamRange::try_new(0.0, TAU)?;
-    let height = outer.hi - outer.lo;
-    let mut rings = Vec::new();
-    let mut faces = Vec::new();
-    for (c, orientation) in [
-        (outer, Orientation::Forward),
-        (inner, Orientation::Reversed),
-    ] {
-        let lo = c.frame(outer.lo);
-        let hi = c.frame(outer.hi);
-        let v0 = s.add_vertex(lo.to_world_point(c.r, 0.0, 0.0), eps);
-        let v1 = s.add_vertex(hi.to_world_point(c.r, 0.0, 0.0), eps);
-        let e0 = s.add_edge(Edge {
-            start: v0,
-            end: v0,
-            curve: Some(Arc::new(Circle3d::full(lo, c.r)?)),
-            range: circle,
-            tolerance: eps,
-            is_degenerated: false,
-        });
-        let e1 = s.add_edge(Edge {
-            start: v1,
-            end: v1,
-            curve: Some(Arc::new(Circle3d::full(hi, c.r)?)),
-            range: circle,
-            tolerance: eps,
-            is_degenerated: false,
-        });
-        let seam = linear_edge(s, v0, v1, eps)?;
-        let wire = s.add_wire(Wire::new(
-            vec![
-                Oriented::forward(e0),
-                Oriented::forward(seam),
-                Oriented::reversed(e1),
-                Oriented::reversed(seam),
-            ],
-            true,
-        ));
-        let uv = UvRange::new(circle, ParamRange::try_new(0.0, height)?);
-        let face = s.add_face(Face {
-            surface: Arc::new(CylSurface::new(lo, c.r, uv)?),
-            outer_wire: wire,
-            inner_wires: vec![],
-            orientation,
-            tolerance: eps,
-        });
-        faces.push(Oriented::forward(face));
-        rings.push((e0, e1));
-    }
-    let range = ParamRange::try_new(-outer.r, outer.r)?;
-    for (z, normal, oe, ie) in [
-        (
+    let lo = c.frame(z0);
+    let hi = c.frame(z1);
+    let v0 = s.add_vertex(lo.to_world_point(c.r, 0.0, 0.0), eps);
+    let v1 = s.add_vertex(hi.to_world_point(c.r, 0.0, 0.0), eps);
+    let e0 = s.add_edge(Edge {
+        start: v0,
+        end: v0,
+        curve: Some(Arc::new(Circle3d::full(lo, c.r)?)),
+        range: circle,
+        tolerance: eps,
+        is_degenerated: false,
+    });
+    let e1 = s.add_edge(Edge {
+        start: v1,
+        end: v1,
+        curve: Some(Arc::new(Circle3d::full(hi, c.r)?)),
+        range: circle,
+        tolerance: eps,
+        is_degenerated: false,
+    });
+    let seam = linear_edge(s, v0, v1, eps)?;
+    let wire = s.add_wire(Wire::new(
+        vec![
+            Oriented::forward(e0),
+            Oriented::forward(seam),
+            Oriented::reversed(e1),
+            Oriented::reversed(seam),
+        ],
+        true,
+    ));
+    let uv = UvRange::new(circle, ParamRange::try_new(0.0, z1 - z0)?);
+    let face = s.add_face(Face {
+        surface: Arc::new(CylSurface::new(lo, c.r, uv)?),
+        outer_wire: wire,
+        inner_wires: vec![],
+        orientation,
+        tolerance: eps,
+    });
+    Ok((Oriented::forward(face), e0, e1))
+}
+
+fn cap_face(
+    s: &mut BRepStore,
+    center: Cylinder,
+    z: f64,
+    normal: Dir3,
+    outer_edge: Oriented<Edge>,
+    inner_edge: Option<Oriented<Edge>>,
+    eps: f64,
+) -> KernelResult<Oriented<Face>> {
+    let range = ParamRange::try_new(-center.r, center.r)?;
+    let ow = s.add_wire(Wire::new(vec![outer_edge], true));
+    let iw = inner_edge
+        .map(|ie| vec![s.add_wire(Wire::new(vec![ie], true))])
+        .unwrap_or_default();
+    let frame = Ax3::from_origin_and_z(Point3::new(center.x, center.y, z), normal);
+    let face = s.add_face(Face {
+        surface: Arc::new(Plane::new(frame, UvRange::new(range, range))),
+        outer_wire: ow,
+        inner_wires: iw,
+        orientation: Orientation::Forward,
+        tolerance: eps,
+    });
+    Ok(Oriented::forward(face))
+}
+
+fn ring(s: &mut BRepStore, outer: Cylinder, inner: Cylinder, eps: f64) -> KernelResult<SolidId> {
+    let (f_out, o_lo, o_hi) = cyl_wall(s, outer, outer.lo, outer.hi, Orientation::Forward, eps)?;
+    let (f_in, i_lo, i_hi) = cyl_wall(s, inner, outer.lo, outer.hi, Orientation::Reversed, eps)?;
+    let faces = vec![
+        f_out,
+        f_in,
+        cap_face(
+            s,
+            outer,
             outer.lo,
             Dir3::NEG_Z,
-            Oriented::reversed(rings[0].0),
-            Oriented::forward(rings[1].0),
-        ),
-        (
+            Oriented::reversed(o_lo),
+            Some(Oriented::forward(i_lo)),
+            eps,
+        )?,
+        cap_face(
+            s,
+            outer,
             outer.hi,
             Dir3::Z,
-            Oriented::forward(rings[0].1),
-            Oriented::reversed(rings[1].1),
-        ),
-    ] {
-        let ow = s.add_wire(Wire::new(vec![oe], true));
-        let iw = s.add_wire(Wire::new(vec![ie], true));
-        let frame = Ax3::from_origin_and_z(Point3::new(outer.x, outer.y, z), normal);
-        let face = s.add_face(Face {
-            surface: Arc::new(Plane::new(frame, UvRange::new(range, range))),
-            outer_wire: ow,
-            inner_wires: vec![iw],
-            orientation: Orientation::Forward,
-            tolerance: eps,
-        });
-        faces.push(Oriented::forward(face));
-    }
+            Oriented::forward(o_hi),
+            Some(Oriented::reversed(i_hi)),
+            eps,
+        )?,
+    ];
     let shell = s.add_shell(Shell::new(faces, true));
+    Ok(s.add_solid(Solid::new(shell, vec![])))
+}
+
+fn blind_hole(
+    s: &mut BRepStore,
+    outer: Cylinder,
+    inner: Cylinder,
+    z_floor: f64,
+    from_top: bool,
+    eps: f64,
+) -> KernelResult<SolidId> {
+    let (f_out, o_lo, o_hi) = cyl_wall(s, outer, outer.lo, outer.hi, Orientation::Forward, eps)?;
+    let (i_z0, i_z1) = if from_top {
+        (z_floor, outer.hi)
+    } else {
+        (outer.lo, z_floor)
+    };
+    let (f_in, i_lo, i_hi) = cyl_wall(s, inner, i_z0, i_z1, Orientation::Reversed, eps)?;
+    let (bot, top, floor) = if from_top {
+        (
+            cap_face(
+                s,
+                outer,
+                outer.lo,
+                Dir3::NEG_Z,
+                Oriented::reversed(o_lo),
+                None,
+                eps,
+            )?,
+            cap_face(
+                s,
+                outer,
+                outer.hi,
+                Dir3::Z,
+                Oriented::forward(o_hi),
+                Some(Oriented::reversed(i_hi)),
+                eps,
+            )?,
+            cap_face(
+                s,
+                inner,
+                z_floor,
+                Dir3::Z,
+                Oriented::forward(i_lo),
+                None,
+                eps,
+            )?,
+        )
+    } else {
+        (
+            cap_face(
+                s,
+                outer,
+                outer.lo,
+                Dir3::NEG_Z,
+                Oriented::reversed(o_lo),
+                Some(Oriented::forward(i_lo)),
+                eps,
+            )?,
+            cap_face(
+                s,
+                outer,
+                outer.hi,
+                Dir3::Z,
+                Oriented::forward(o_hi),
+                None,
+                eps,
+            )?,
+            cap_face(
+                s,
+                inner,
+                z_floor,
+                Dir3::NEG_Z,
+                Oriented::reversed(i_hi),
+                None,
+                eps,
+            )?,
+        )
+    };
+    let shell = s.add_shell(Shell::new(vec![f_out, f_in, bot, top, floor], true));
+    Ok(s.add_solid(Solid::new(shell, vec![])))
+}
+
+fn protruding_boss(
+    s: &mut BRepStore,
+    base: Cylinder,
+    boss: Cylinder,
+    from_top: bool,
+    eps: f64,
+) -> KernelResult<SolidId> {
+    let (f_base, o_lo, o_hi) = cyl_wall(s, base, base.lo, base.hi, Orientation::Forward, eps)?;
+    let (b_z0, b_z1) = if from_top {
+        (base.hi, boss.hi)
+    } else {
+        (boss.lo, base.lo)
+    };
+    let (f_boss, b_lo, b_hi) = cyl_wall(s, boss, b_z0, b_z1, Orientation::Forward, eps)?;
+    let (bot, shoulder, top) = if from_top {
+        (
+            cap_face(
+                s,
+                base,
+                base.lo,
+                Dir3::NEG_Z,
+                Oriented::reversed(o_lo),
+                None,
+                eps,
+            )?,
+            cap_face(
+                s,
+                base,
+                base.hi,
+                Dir3::Z,
+                Oriented::forward(o_hi),
+                Some(Oriented::reversed(b_lo)),
+                eps,
+            )?,
+            cap_face(
+                s,
+                boss,
+                boss.hi,
+                Dir3::Z,
+                Oriented::forward(b_hi),
+                None,
+                eps,
+            )?,
+        )
+    } else {
+        (
+            cap_face(
+                s,
+                boss,
+                boss.lo,
+                Dir3::NEG_Z,
+                Oriented::reversed(b_lo),
+                None,
+                eps,
+            )?,
+            cap_face(
+                s,
+                base,
+                base.lo,
+                Dir3::NEG_Z,
+                Oriented::reversed(o_lo),
+                Some(Oriented::forward(b_hi)),
+                eps,
+            )?,
+            cap_face(
+                s,
+                base,
+                base.hi,
+                Dir3::Z,
+                Oriented::forward(o_hi),
+                None,
+                eps,
+            )?,
+        )
+    };
+    let shell = s.add_shell(Shell::new(vec![f_base, f_boss, bot, shoulder, top], true));
     Ok(s.add_solid(Solid::new(shell, vec![])))
 }
