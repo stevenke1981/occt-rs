@@ -423,6 +423,16 @@ impl Curve3d for TransformedCurve3d {
             .descriptor()
             .and_then(|d| d.transformed(&self.trsf, Tolerance::STANDARD))
     }
+
+    fn nurbs_curve_data(&self) -> Option<crate::NurbsCurveData> {
+        let mut data = self.inner.nurbs_curve_data()?;
+        data.control_points = data
+            .control_points
+            .into_iter()
+            .map(|p| self.trsf.apply_point(p))
+            .collect();
+        Some(data)
+    }
 }
 
 /// Affine-transformed view over any `Surface`.
@@ -493,5 +503,15 @@ impl Surface for TransformedSurface {
         self.inner
             .descriptor()
             .and_then(|d| d.transformed(&self.trsf, Tolerance::STANDARD))
+    }
+
+    fn nurbs_surface_data(&self) -> Option<crate::NurbsSurfaceData> {
+        let mut data = self.inner.nurbs_surface_data()?;
+        data.control_grid = data
+            .control_grid
+            .into_iter()
+            .map(|row| row.into_iter().map(|p| self.trsf.apply_point(p)).collect())
+            .collect();
+        Some(data)
     }
 }

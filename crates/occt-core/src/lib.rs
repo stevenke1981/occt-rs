@@ -4,10 +4,15 @@
 //! `Curve3d`/`Curve2d`/`Surface` trait contracts, and `TriangleMesh` output model.
 
 pub mod descriptors;
+pub mod nurbs_data;
 
 pub use descriptors::{
     CurveDescriptor, DescriptorCurve, DescriptorSurface, SurfaceDescriptor, TransformedCurve3d,
     TransformedSurface,
+};
+pub use nurbs_data::{
+    NurbsCurveData, NurbsSurfaceData, RawNurbsCurve3d, RawNurbsSurface, decode_knot_multiplicities,
+    encode_knot_multiplicities, eval_basis_ders, find_knot_span, validate_nurbs_knots,
 };
 
 use occt_math::{BBox3, Dir3, Point2, Point3, Tolerance, Vec2, Vec3};
@@ -333,6 +338,10 @@ pub trait Curve3d: fmt::Debug + Send + Sync {
     fn descriptor(&self) -> Option<CurveDescriptor> {
         None
     }
+    /// Optional rational NURBS curve data for STEP AP214 export and affine transforms.
+    fn nurbs_curve_data(&self) -> Option<NurbsCurveData> {
+        None
+    }
 }
 
 /// Core 2D parametric curve trait (`Geom2d_Curve`, e.g. p-curves on surfaces).
@@ -365,6 +374,10 @@ pub trait Surface: fmt::Debug + Send + Sync {
     }
     /// Optional analytic surface descriptor for STEP export and exact seam matching.
     fn descriptor(&self) -> Option<SurfaceDescriptor> {
+        None
+    }
+    /// Optional rational NURBS surface data for STEP AP214 export and affine transforms.
+    fn nurbs_surface_data(&self) -> Option<NurbsSurfaceData> {
         None
     }
 }

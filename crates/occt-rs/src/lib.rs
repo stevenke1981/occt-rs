@@ -533,4 +533,89 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn e2e_nurbs_curve_and_surface_step_round_trip() {
+        use occt_core::{Curve3d, Surface};
+        use occt_geom::{BSplineCurve3d, BSplineSurface};
+        use occt_io::{
+            read_step_nurbs_curves, read_step_nurbs_surfaces, write_step_nurbs_curve,
+            write_step_nurbs_surface,
+        };
+        use std::f64::consts::FRAC_1_SQRT_2;
+
+        // Rational NURBS full circle
+        let w = FRAC_1_SQRT_2;
+        let curve = BSplineCurve3d::new(
+            2,
+            vec![
+                0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0,
+            ],
+            vec![
+                Point3::new(1.0, 0.0, 0.0),
+                Point3::new(1.0, 1.0, 0.0),
+                Point3::new(0.0, 1.0, 0.0),
+                Point3::new(-1.0, 1.0, 0.0),
+                Point3::new(-1.0, 0.0, 0.0),
+                Point3::new(-1.0, -1.0, 0.0),
+                Point3::new(0.0, -1.0, 0.0),
+                Point3::new(1.0, -1.0, 0.0),
+                Point3::new(1.0, 0.0, 0.0),
+            ],
+            vec![1.0, w, 1.0, w, 1.0, w, 1.0, w, 1.0],
+        )
+        .expect("nurbs circle");
+        let c_data = curve.nurbs_curve_data().expect("curve data");
+        let c_step = write_step_nurbs_curve(&c_data, "nurbs_circle").expect("write c step");
+        assert!(c_step.contains("RATIONAL_B_SPLINE_CURVE"));
+        let loaded_c = read_step_nurbs_curves(&c_step).expect("read c step");
+        assert_eq!(loaded_c.len(), 1);
+        for i in 0..=20 {
+            let t = i as f64 / 20.0;
+            assert!(loaded_c[0].point(t).distance(curve.point(t)) < 1e-8);
+        }
+
+        // Rational NURBS surface patch
+        let knots = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        let surf = BSplineSurface::new(
+            2,
+            2,
+            knots.clone(),
+            knots,
+            vec![
+                vec![
+                    Point3::new(0.0, 0.0, 0.0),
+                    Point3::new(0.0, 1.0, 0.5),
+                    Point3::new(0.0, 2.0, 0.0),
+                ],
+                vec![
+                    Point3::new(1.0, 0.0, 0.3),
+                    Point3::new(1.0, 1.0, 1.2),
+                    Point3::new(1.0, 2.0, 0.2),
+                ],
+                vec![
+                    Point3::new(2.0, 0.0, 0.0),
+                    Point3::new(2.0, 1.0, 0.4),
+                    Point3::new(2.0, 2.0, -0.2),
+                ],
+            ],
+            vec![
+                vec![1.0, 1.2, 1.0],
+                vec![1.0, 2.0, 1.0],
+                vec![1.0, 1.1, 1.0],
+            ],
+        )
+        .expect("nurbs surf");
+        let s_data = surf.nurbs_surface_data().expect("surf data");
+        let s_step = write_step_nurbs_surface(&s_data, "nurbs_patch").expect("write s step");
+        assert!(s_step.contains("RATIONAL_B_SPLINE_SURFACE"));
+        let loaded_s = read_step_nurbs_surfaces(&s_step).expect("read s step");
+        assert_eq!(loaded_s.len(), 1);
+        for j in 0..=5 {
+            for i in 0..=5 {
+                let (u, v) = (i as f64 / 5.0, j as f64 / 5.0);
+                assert!(loaded_s[0].point(u, v).distance(surf.point(u, v)) < 1e-8);
+            }
+        }
+    }
 }

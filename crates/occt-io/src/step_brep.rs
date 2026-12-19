@@ -9,6 +9,7 @@ use occt_math::{Ax3, Dir3, Point3, Vec3};
 use occt_topo::{BRepStore, EdgeId, Orientation, ShellId, SolidId, VertexId, WireId};
 
 use crate::step::{escape_step_string, extract_cartesian_points, parse_step};
+use crate::step_nurbs::{format_nurbs_curve_entity, format_nurbs_surface_entity};
 
 struct StepEmitter {
     next_id: u64,
@@ -104,11 +105,21 @@ impl StepEmitter {
                 ))
             }
             _ => {
-                return Err(KernelError::UnsupportedOperation {
-                    detail: format!(
-                        "edge {eid:?} uses a curve without an analytic STEP AP214 descriptor"
-                    ),
-                });
+                if let Some(nurbs) = curve.nurbs_curve_data() {
+                    let cp_ids: Vec<u64> = nurbs
+                        .control_points
+                        .iter()
+                        .map(|&p| self.cartesian_point(p))
+                        .collect();
+                    let body = format_nurbs_curve_entity(&nurbs, &cp_ids);
+                    self.emit(&body)
+                } else {
+                    return Err(KernelError::UnsupportedOperation {
+                        detail: format!(
+                            "edge {eid:?} uses a curve without an analytic or NURBS STEP AP214 representation"
+                        ),
+                    });
+                }
             }
         };
         let ec = self.emit(&format!(
@@ -189,15 +200,6 @@ impl StepEmitter {
         let mut face_refs = Vec::with_capacity(shell.faces.len());
         for of in &shell.faces {
             let face = store.face(of.id)?;
-            let desc =
-                face.surface
-                    .descriptor()
-                    .ok_or_else(|| KernelError::UnsupportedOperation {
-                        detail: format!(
-                            "face {:?} uses a surface without an analytic STEP AP214 descriptor",
-                            of.id
-                        ),
-                    })?;
             let outer_loop = self.edge_loop(store, face.outer_wire)?;
             let mut bounds = vec![format!(
                 "#{}",
@@ -210,7 +212,24 @@ impl StepEmitter {
                     self.emit(&format!("FACE_BOUND('',#{inner_loop},.T.)"))
                 ));
             }
-            let surf_id = self.surface(desc)?;
+            let surf_id = if let Some(desc) = face.surface.descriptor() {
+                self.surface(desc)?
+            } else if let Some(nurbs) = face.surface.nurbs_surface_data() {
+                let grid_ids: Vec<Vec<u64>> = nurbs
+                    .control_grid
+                    .iter()
+                    .map(|row| row.iter().map(|&p| self.cartesian_point(p)).collect())
+                    .collect();
+                let body = format_nurbs_surface_entity(&nurbs, &grid_ids);
+                self.emit(&body)
+            } else {
+                return Err(KernelError::UnsupportedOperation {
+                    detail: format!(
+                        "face {:?} uses a surface without an analytic or NURBS STEP AP214 representation",
+                        of.id
+                    ),
+                });
+            };
             let same_sense = match of.orientation.compose(face.orientation) {
                 Orientation::Forward => ".T.",
                 Orientation::Reversed => ".F.",

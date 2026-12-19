@@ -1,7 +1,10 @@
 //! Rational and non-rational NURBS B-Spline curves and surfaces
 //! (Cox-de Boor basis + derivatives, Boehm knot insertion, tensor-product surfaces).
 
-use occt_core::{Curve3d, KernelError, KernelResult, ParamRange, Surface, UvRange};
+use occt_core::{
+    Curve3d, KernelError, KernelResult, NurbsCurveData, NurbsSurfaceData, ParamRange, Surface,
+    UvRange, eval_basis_ders, find_knot_span, validate_nurbs_knots,
+};
 use occt_math::{Point3, Vec3};
 
 pub(crate) fn validate_knot_vector(
@@ -10,70 +13,13 @@ pub(crate) fn validate_knot_vector(
     degree: usize,
     ctx: &'static str,
 ) -> KernelResult<()> {
-    if degree == 0 {
-        return Err(KernelError::InvalidParameter {
-            context: ctx,
-            detail: "degree must be >= 1".to_owned(),
-        });
-    }
-    if n_ctrl <= degree {
-        return Err(KernelError::InvalidParameter {
-            context: ctx,
-            detail: format!("control point count ({n_ctrl}) must exceed degree ({degree})"),
-        });
-    }
-    let expected = n_ctrl + degree + 1;
-    if knots.len() != expected {
-        return Err(KernelError::InvalidParameter {
-            context: ctx,
-            detail: format!("expected {expected} knots, got {}", knots.len()),
-        });
-    }
-    for w in knots.windows(2) {
-        if !w[0].is_finite() || !w[1].is_finite() || w[1] < w[0] {
-            return Err(KernelError::InvalidParameter {
-                context: ctx,
-                detail: "knots must be finite and non-decreasing".to_owned(),
-            });
-        }
-    }
-    if knots[n_ctrl] <= knots[degree] {
-        return Err(KernelError::InvalidParameter {
-            context: ctx,
-            detail: "knot vector has zero-length active domain".to_owned(),
-        });
-    }
-    Ok(())
+    validate_nurbs_knots(knots, n_ctrl, degree, ctx)
 }
 
-/// Binary search for knot span index `i` such that `knots[i] <= u < knots[i + 1]`
-/// (clamping right endpoint `u == knots[n]` to `n - 1`).
 pub(crate) fn find_span(n_ctrl: usize, degree: usize, u: f64, knots: &[f64]) -> usize {
-    if n_ctrl <= degree || !u.is_finite() {
-        return degree;
-    }
-    let n = n_ctrl - 1;
-    if u >= knots[n + 1] {
-        return n;
-    }
-    if u <= knots[degree] {
-        return degree;
-    }
-    let mut low = degree;
-    let mut high = n + 1;
-    let mut mid = (low + high) / 2;
-    while u < knots[mid] || u >= knots[mid + 1] {
-        if u < knots[mid] {
-            high = mid;
-        } else {
-            low = mid;
-        }
-        mid = (low + high) / 2;
-    }
-    mid
+    find_knot_span(n_ctrl, degree, u, knots)
 }
 
-/// Computes non-vanishing B-spline basis functions and derivatives up to `order` (Piegl & Tiller Alg. A2.3).
 pub(crate) fn ders_basis_funs(
     span: usize,
     u: f64,
@@ -81,86 +27,7 @@ pub(crate) fn ders_basis_funs(
     order: usize,
     knots: &[f64],
 ) -> Vec<Vec<f64>> {
-    let n = order.min(p);
-    let mut ndu = vec![vec![0.0; p + 1]; p + 1];
-    let mut left = vec![0.0; p + 1];
-    let mut right = vec![0.0; p + 1];
-    ndu[0][0] = 1.0;
-
-    for j in 1..=p {
-        left[j] = u - knots[span + 1 - j];
-        right[j] = knots[span + j] - u;
-        let mut saved = 0.0;
-        for r in 0..j {
-            ndu[j][r] = right[r + 1] + left[j - r];
-            let temp = if ndu[j][r].abs() > 1e-15 {
-                ndu[r][j - 1] / ndu[j][r]
-            } else {
-                0.0
-            };
-            ndu[r][j] = saved + right[r + 1] * temp;
-            saved = left[j - r] * temp;
-        }
-        ndu[j][j] = saved;
-    }
-
-    let mut ders = vec![vec![0.0; p + 1]; order + 1];
-    for j in 0..=p {
-        ders[0][j] = ndu[j][p];
-    }
-
-    let mut a = vec![vec![0.0; p + 1]; 2];
-    for r in 0..=p {
-        let mut s1 = 0usize;
-        let mut s2 = 1usize;
-        a[0][0] = 1.0;
-        for k in 1..=n {
-            let mut d = 0.0;
-            let rk = r as isize - k as isize;
-            let pk = p as isize - k as isize;
-            if r >= k {
-                let denom = ndu[(pk + 1) as usize][rk as usize];
-                a[s2][0] = if denom.abs() > 1e-15 {
-                    a[s1][0] / denom
-                } else {
-                    0.0
-                };
-                d = a[s2][0] * ndu[rk as usize][pk as usize];
-            }
-            let j1 = if rk >= -1 { 1usize } else { (-rk) as usize };
-            let j2 = if (r as isize - 1) <= pk { k - 1 } else { p - r };
-            for j in j1..=j2 {
-                let denom = ndu[(pk + 1) as usize][(rk + j as isize) as usize];
-                a[s2][j] = if denom.abs() > 1e-15 {
-                    (a[s1][j] - a[s1][j - 1]) / denom
-                } else {
-                    0.0
-                };
-                d += a[s2][j] * ndu[(rk + j as isize) as usize][pk as usize];
-            }
-            if (r as isize) <= pk {
-                let denom = ndu[(pk + 1) as usize][r];
-                a[s2][k] = if denom.abs() > 1e-15 {
-                    -a[s1][k - 1] / denom
-                } else {
-                    0.0
-                };
-                d += a[s2][k] * ndu[r][pk as usize];
-            }
-            ders[k][r] = d;
-            std::mem::swap(&mut s1, &mut s2);
-        }
-    }
-
-    let mut factor = p as f64;
-    for (k, row) in ders.iter_mut().enumerate().take(n + 1).skip(1) {
-        for cell in row.iter_mut().take(p + 1) {
-            *cell *= factor;
-        }
-        factor *= (p - k) as f64;
-    }
-
-    ders
+    eval_basis_ders(span, u, p, order, knots)
 }
 
 /// Rational 3D NURBS B-Spline curve (`Geom_BSplineCurve`).
@@ -321,6 +188,15 @@ impl Curve3d for BSplineCurve3d {
         let c0 = a[0] / w[0];
         let c1 = (a[1] - c0 * w[1]) / w[0];
         (a[2] - c1 * (2.0 * w[1]) - c0 * w[2]) / w[0]
+    }
+
+    fn nurbs_curve_data(&self) -> Option<NurbsCurveData> {
+        Some(NurbsCurveData {
+            degree: self.degree,
+            knots: self.knots.clone(),
+            control_points: self.control_points.clone(),
+            weights: self.weights.clone(),
+        })
     }
 }
 
@@ -626,5 +502,16 @@ impl Surface for BSplineSurface {
         let du = (a10 - s * w10) / w00;
         let dv = (a01 - s * w01) / w00;
         (du, dv)
+    }
+
+    fn nurbs_surface_data(&self) -> Option<NurbsSurfaceData> {
+        Some(NurbsSurfaceData {
+            degree_u: self.degree_u,
+            degree_v: self.degree_v,
+            knots_u: self.knots_u.clone(),
+            knots_v: self.knots_v.clone(),
+            control_grid: self.control_grid.clone(),
+            weights: self.weights.clone(),
+        })
     }
 }

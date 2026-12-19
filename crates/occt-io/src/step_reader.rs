@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use occt_core::{
     Curve3d, CurveDescriptor, DescriptorCurve, DescriptorSurface, KernelError, KernelResult,
-    ParamRange, Surface, SurfaceDescriptor, UvRange,
+    ParamRange, RawNurbsCurve3d, RawNurbsSurface, Surface, SurfaceDescriptor, UvRange,
 };
 use occt_math::{Ax3, Dir3, Point3, Tolerance};
 use occt_topo::{
@@ -158,8 +158,16 @@ impl<'a> StepLoader<'a> {
         let p_start = store.vertex(v_start)?.point;
         let p_end = store.vertex(v_end)?.point;
 
-        let (desc, range) = self.load_edge_curve_geom(geom_ref, p_start, p_end, same_sense)?;
-        let curve: Arc<dyn Curve3d> = Arc::new(DescriptorCurve::new(desc, range));
+        let (curve, range): (Arc<dyn Curve3d>, ParamRange) = if let Some(nurbs) =
+            crate::step_nurbs::try_parse_nurbs_curve(self.entity(geom_ref)?, &self.entities)?
+        {
+            let c = RawNurbsCurve3d::try_new(nurbs)?;
+            let r = c.domain();
+            (Arc::new(c), r)
+        } else {
+            let (desc, r) = self.load_edge_curve_geom(geom_ref, p_start, p_end, same_sense)?;
+            (Arc::new(DescriptorCurve::new(desc, r)), r)
+        };
         let eid = store.add_edge(Edge {
             start: v_start,
             end: v_end,
@@ -319,9 +327,15 @@ impl<'a> StepLoader<'a> {
                 detail: format!("ADVANCED_FACE #{id} has no face bounds"),
             })?;
 
-        let desc = self.load_surface_desc(surf_ref)?;
-        let domain = infer_surface_uv(store, desc, outer_wire, &inner_wires)?;
-        let surf: Arc<dyn Surface> = Arc::new(DescriptorSurface::new(desc, domain));
+        let surf: Arc<dyn Surface> = if let Some(nurbs) =
+            crate::step_nurbs::try_parse_nurbs_surface(self.entity(surf_ref)?, &self.entities)?
+        {
+            Arc::new(RawNurbsSurface::try_new(nurbs)?)
+        } else {
+            let desc = self.load_surface_desc(surf_ref)?;
+            let domain = infer_surface_uv(store, desc, outer_wire, &inner_wires)?;
+            Arc::new(DescriptorSurface::new(desc, domain))
+        };
         let fid = store.add_face(Face {
             surface: surf,
             outer_wire,
