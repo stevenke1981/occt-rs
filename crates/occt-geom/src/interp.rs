@@ -222,45 +222,8 @@ pub fn extrema_curve_curve(
 }
 
 pub(crate) fn solve_linear_system(a: &[Vec<f64>], b: &[f64]) -> KernelResult<Vec<f64>> {
-    let n = b.len();
-    let mut m: Vec<Vec<f64>> = a.to_vec();
-    let mut rhs: Vec<f64> = b.to_vec();
-
-    for k in 0..n {
-        let mut piv = k;
-        let mut max_val = m[k][k].abs();
-        for (i, row) in m.iter().enumerate().skip(k + 1) {
-            if row[k].abs() > max_val {
-                max_val = row[k].abs();
-                piv = i;
-            }
-        }
-        if max_val <= 1e-14 {
-            return Err(KernelError::ConvergenceFailure {
-                context: "interpolate_bspline_curve(singular system)",
-                iterations: k,
-            });
-        }
-        m.swap(k, piv);
-        rhs.swap(k, piv);
-        let pivot = m[k][k];
-        let pivot_row = m[k][k..].to_vec();
-        for i in (k + 1)..n {
-            let factor = m[i][k] / pivot;
-            for (dst, &src) in m[i][k..].iter_mut().zip(&pivot_row) {
-                *dst -= factor * src;
-            }
-            rhs[i] -= factor * rhs[k];
-        }
-    }
-
-    let mut x = vec![0.0_f64; n];
-    for i in (0..n).rev() {
-        let mut sum = rhs[i];
-        for j in (i + 1)..n {
-            sum -= m[i][j] * x[j];
-        }
-        x[i] = sum / m[i][i];
-    }
-    Ok(x)
+    occt_math::solve_linear_nxn(a, b).ok_or(KernelError::ConvergenceFailure {
+        context: "interpolate_bspline_curve(singular system)",
+        iterations: 0,
+    })
 }

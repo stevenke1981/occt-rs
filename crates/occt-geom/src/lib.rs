@@ -3,6 +3,7 @@
 //! Pure-Rust 3D analytic and NURBS geometry engine replacing Open CASCADE `TKG3d` / `Geom_*`.
 
 pub mod bounds;
+pub mod conics;
 pub mod curves;
 pub mod curves2d;
 pub mod geom_ext;
@@ -15,6 +16,7 @@ pub mod surfaces;
 pub mod swept;
 
 pub use bounds::{Ellipse2d, curve_bbox, curve2d_bbox, surface_area_quadrature, surface_bbox};
+pub use conics::{Hyperbola3d, Parabola3d, fit_bspline_curve_least_squares};
 pub use curves::{Circle3d, Ellipse3d, Line3d, TrimmedCurve3d};
 pub use curves2d::{BSplineCurve2d, Circle2d, Line2d};
 pub use geom_ext::{
