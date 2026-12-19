@@ -16,7 +16,7 @@ pub use occt_prim as prim;
 pub use occt_topo as topo;
 
 pub mod gprop;
-pub use gprop::solid_analytic_properties;
+pub use gprop::{PrincipalProperties, principal_properties, solid_analytic_properties};
 
 use std::collections::HashMap;
 use std::f64::consts::TAU;

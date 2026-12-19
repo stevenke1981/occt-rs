@@ -7,8 +7,9 @@ use std::process::ExitCode;
 
 use occt_rs::core::{KernelError, KernelResult, TessellationParams, TriangleMesh};
 use occt_rs::io::{
-    SvgOptions, ViewDir, read_obj, read_step_faceted_mesh, read_step_solid, read_stl_ascii,
-    read_stl_binary, render_contours_svg, render_mesh_svg, write_obj, write_step_from_mesh,
+    SvgOptions, ViewDir, read_obj, read_ply, read_step_faceted_mesh, read_step_solid,
+    read_stl_ascii, read_stl_binary, render_contours_svg, render_mesh_svg, write_dxf_contours,
+    write_iges_solid_wireframe, write_obj, write_ply_binary, write_step_from_mesh,
     write_step_solid, write_stl_ascii, write_stl_binary,
 };
 use occt_rs::math::{Ax3, Dir3, Point3, Tolerance};
@@ -17,11 +18,11 @@ use occt_rs::mesh::{
     section_mesh_by_plane,
 };
 use occt_rs::prim::{
-    MakeBox, MakeChamferBox, MakeCone, MakeCylinder, MakeFilletBox, MakeHollowBox,
-    MakePlateWithHoles, MakeSphere, MakeTorus,
+    MakeBox, MakeChamferBox, MakeCone, MakeCylinder, MakeFilletBox, MakeHelixSweep, MakeHollowBox,
+    MakeHollowCylinder, MakePlateWithHoles, MakeSphere, MakeTorus,
 };
-use occt_rs::tessellate_solid;
 use occt_rs::topo::{BRepStore, SolidId, validate_solid};
+use occt_rs::{principal_properties, tessellate_solid};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -68,6 +69,14 @@ fn run(args: &[String]) -> KernelResult<()> {
         "bolt-plate" => build_and_export(rest, 5, |s, v| {
             MakePlateWithHoles::bolt_plate(v[0], v[1], v[2], v[3], v[4]).build(s)
         }),
+        "hollow-cyl" => build_and_export(rest, 3, |s, v| {
+            MakeHollowCylinder::new(Ax3::STANDARD, v[0], v[1], v[2]).build(s)
+        }),
+        "spring" => build_and_export(rest, 4, |s, v| {
+            MakeHelixSweep::new(v[0], v[1], v[2], v[3]).build(s)
+        }),
+        "dxf-slice" => cmd_dxf_slice(rest),
+        "principal" => cmd_principal(rest),
         "slice" => cmd_slice(rest),
         "render" => cmd_render(rest),
         "inspect" => cmd_inspect(rest),
@@ -124,6 +133,10 @@ fn export_solid(store: &BRepStore, solid: SolidId, path: &Path, name: &str) -> K
             let text = write_step_solid(store, solid, name)?;
             write_text(path, &text)
         }
+        "igs" | "iges" => {
+            let text = write_iges_solid_wireframe(store, solid)?;
+            write_text(path, &text)
+        }
         _ => {
             let mesh = tessellate_solid(store, solid, TessellationParams::default())?;
             export_mesh(&mesh, path, name)
@@ -143,6 +156,10 @@ fn export_mesh(mesh: &TriangleMesh, path: &Path, name: &str) -> KernelResult<()>
             std::fs::write(path, bytes).map_err(io_err)
         }
         "obj" => write_text(path, &write_obj(mesh, name)?),
+        "ply" => {
+            let bytes = write_ply_binary(mesh)?;
+            std::fs::write(path, bytes).map_err(io_err)
+        }
         "step" | "stp" => write_text(path, &write_step_from_mesh(mesh, name)?),
         other => Err(KernelError::UnsupportedOperation {
             detail: format!("unsupported output extension '.{other}'"),
@@ -168,6 +185,7 @@ fn load_mesh(path: &Path) -> KernelResult<(Option<(BRepStore, SolidId)>, Triangl
             Ok((None, mesh))
         }
         "obj" => Ok((None, read_obj(&read_text(path)?)?)),
+        "ply" => Ok((None, read_ply(&std::fs::read(path).map_err(io_err)?)?)),
         "stl" => {
             let bytes = std::fs::read(path).map_err(io_err)?;
             let mesh = match read_stl_binary(&bytes) {
@@ -314,6 +332,51 @@ fn cmd_render(args: &[String]) -> KernelResult<()> {
     write_text(Path::new(&args[1]), &svg)
 }
 
+fn cmd_dxf_slice(args: &[String]) -> KernelResult<()> {
+    let [in_str, z_str, out_str] = args else {
+        return Err(KernelError::InvalidParameter {
+            context: "cli dxf-slice",
+            detail: "usage: occt-rs dxf-slice <input> <z> <out.dxf>".to_owned(),
+        });
+    };
+    let z = z_str
+        .parse::<f64>()
+        .map_err(|_| KernelError::InvalidParameter {
+            context: "cli dxf-slice",
+            detail: format!("invalid z '{z_str}'"),
+        })?;
+    let (_, mesh) = load_mesh(Path::new(in_str))?;
+    let loops = section_mesh_by_plane(
+        &mesh,
+        Point3::new(0.0, 0.0, z),
+        Dir3::Z,
+        Tolerance::STANDARD,
+    );
+    let dxf = write_dxf_contours(&loops, true)?;
+    write_text(Path::new(out_str), &dxf)
+}
+
+fn cmd_principal(args: &[String]) -> KernelResult<()> {
+    let [path_str] = args else {
+        return Err(KernelError::InvalidParameter {
+            context: "cli principal",
+            detail: "usage: occt-rs principal <input>".to_owned(),
+        });
+    };
+    let (_, mesh) = load_mesh(Path::new(path_str))?;
+    let props = compute_mass_properties(&mesh)?;
+    let p = principal_properties(&props);
+    println!(
+        "Principal moments: ({:.6}, {:.6}, {:.6})",
+        p.moments[0], p.moments[1], p.moments[2]
+    );
+    println!(
+        "Radii of gyration: ({:.6}, {:.6}, {:.6})",
+        p.radii_of_gyration[0], p.radii_of_gyration[1], p.radii_of_gyration[2]
+    );
+    Ok(())
+}
+
 fn read_text(path: &Path) -> KernelResult<String> {
     std::fs::read_to_string(path).map_err(io_err)
 }
@@ -342,9 +405,13 @@ fn print_usage() {
            occt-rs chamfer-box <dx> <dy> <dz> <c> <out>\n\
            occt-rs hollow-box <dx> <dy> <dz> <wall> <out>\n\
            occt-rs bolt-plate <dx> <dy> <dz> <inset> <hole_r> <out>\n\
+           occt-rs hollow-cyl <r_out> <r_in> <h> <out>\n\
+           occt-rs spring <R> <wire_r> <pitch> <turns> <out>\n\
            occt-rs slice <input> <z> [out.svg]\n\
+           occt-rs dxf-slice <input> <z> <out.dxf>\n\
+           occt-rs principal <input>\n\
            occt-rs render <input> <out.svg> [iso|front|top|right]\n\
-           occt-rs inspect <input.(step|stp|stl|obj)>\n\
+           occt-rs inspect <input.(step|stp|stl|obj|ply)>\n\
            occt-rs convert <input> <output>"
     );
 }

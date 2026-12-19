@@ -58,6 +58,7 @@ pub struct SvgOptions {
     pub padding: f64,
     pub crease_angle_deg: f64,
     pub shade_faces: bool,
+    pub show_hidden_lines: bool,
 }
 
 impl Default for SvgOptions {
@@ -68,6 +69,7 @@ impl Default for SvgOptions {
             padding: 32.0,
             crease_angle_deg: 25.0,
             shade_faces: true,
+            show_hidden_lines: true,
         }
     }
 }
@@ -122,11 +124,13 @@ pub fn render_mesh_svg(
     }
     write_feature_edges(
         &mut out,
+        mesh,
         &projected,
         &face_normals,
         &edge_map,
         fwd,
         cos_crease,
+        opts.show_hidden_lines,
         &mapper,
     );
     out.push_str("</svg>\n");
@@ -297,17 +301,26 @@ fn write_shaded_triangles(
     out.push_str("  </g>\n");
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_feature_edges(
     out: &mut String,
+    mesh: &TriangleMesh,
     projected: &[(f64, f64, f64)],
     face_normals: &[Vec3],
     edge_map: &HashMap<(u32, u32), Vec<usize>>,
     fwd: Vec3,
     cos_crease: f64,
+    show_hidden_lines: bool,
     mapper: &ViewportMapper,
 ) {
-    out.push_str(r##"  <g stroke="#0f172a" stroke-width="1.2" stroke-linecap="round">"##);
-    out.push('\n');
+    let front_tris: Vec<usize> = face_normals
+        .iter()
+        .enumerate()
+        .filter_map(|(ti, n)| (n.dot(fwd) > 0.0).then_some(ti))
+        .collect();
+    let mut visible_lines = Vec::new();
+    let mut hidden_lines = Vec::new();
+
     for (&(u, v), tris) in edge_map {
         let is_feature = match tris.as_slice() {
             [_only] => true,
@@ -323,14 +336,80 @@ fn write_feature_edges(
         if !is_feature {
             continue;
         }
-        let (ax, ay) = mapper.map(projected[u as usize].0, projected[u as usize].1);
-        let (bx, by) = mapper.map(projected[v as usize].0, projected[v as usize].1);
+        let pa = projected[u as usize];
+        let pb = projected[v as usize];
+        let mid = (
+            0.5 * (pa.0 + pb.0),
+            0.5 * (pa.1 + pb.1),
+            0.5 * (pa.2 + pb.2),
+        );
+        let occluded = is_midpoint_occluded(mid, tris, mesh, projected, &front_tris);
+        let (ax, ay) = mapper.map(pa.0, pa.1);
+        let (bx, by) = mapper.map(pb.0, pb.1);
+        if occluded {
+            hidden_lines.push((ax, ay, bx, by));
+        } else {
+            visible_lines.push((ax, ay, bx, by));
+        }
+    }
+
+    if show_hidden_lines && !hidden_lines.is_empty() {
+        out.push_str(
+            r##"  <g stroke="#64748b" stroke-width="0.9" stroke-dasharray="4 3" stroke-linecap="round">"##,
+        );
+        out.push('\n');
+        for (ax, ay, bx, by) in hidden_lines {
+            let _ = writeln!(
+                out,
+                r#"    <line x1="{ax:.2}" y1="{ay:.2}" x2="{bx:.2}" y2="{by:.2}"/>"#
+            );
+        }
+        out.push_str("  </g>\n");
+    }
+
+    out.push_str(r##"  <g stroke="#0f172a" stroke-width="1.2" stroke-linecap="round">"##);
+    out.push('\n');
+    for (ax, ay, bx, by) in visible_lines {
         let _ = writeln!(
             out,
             r#"    <line x1="{ax:.2}" y1="{ay:.2}" x2="{bx:.2}" y2="{by:.2}"/>"#
         );
     }
     out.push_str("  </g>\n");
+}
+
+fn is_midpoint_occluded(
+    mid: (f64, f64, f64),
+    incident: &[usize],
+    mesh: &TriangleMesh,
+    projected: &[(f64, f64, f64)],
+    front_tris: &[usize],
+) -> bool {
+    for &ti in front_tris {
+        if incident.contains(&ti) {
+            continue;
+        }
+        let [a, b, c] = mesh.indices[ti];
+        let (pa, pb, pc) = (
+            projected[a as usize],
+            projected[b as usize],
+            projected[c as usize],
+        );
+        let denom = (pb.1 - pc.1) * (pa.0 - pc.0) + (pc.0 - pb.0) * (pa.1 - pc.1);
+        if denom.abs() <= 1e-12 {
+            continue;
+        }
+        let w1 = ((pb.1 - pc.1) * (mid.0 - pc.0) + (pc.0 - pb.0) * (mid.1 - pc.1)) / denom;
+        let w2 = ((pc.1 - pa.1) * (mid.0 - pc.0) + (pa.0 - pc.0) * (mid.1 - pc.1)) / denom;
+        let w3 = 1.0 - w1 - w2;
+        if w1 >= -1e-6 && w2 >= -1e-6 && w3 >= -1e-6 {
+            let tri_z = w1 * pa.2 + w2 * pb.2 + w3 * pc.2;
+            if tri_z > mid.2 + 1e-5 {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 #[cfg(test)]

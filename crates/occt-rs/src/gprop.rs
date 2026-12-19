@@ -4,9 +4,41 @@
 use std::f64::consts::PI;
 
 use occt_core::{KernelResult, SurfaceDescriptor};
-use occt_math::{Ax3, Point3, Tolerance};
+use occt_math::{Ax3, Dir3, Mat3, Point3, Tolerance};
 use occt_mesh::MassProperties;
 use occt_topo::{BRepStore, SolidId};
+
+/// Principal moments, right-handed principal axes, and radii of gyration (`GProp_PrincipalProps`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PrincipalProperties {
+    /// Principal moments of inertia sorted ascending.
+    pub moments: [f64; 3],
+    /// Orthonormal right-handed principal inertia axes matching `moments`.
+    pub axes: [Dir3; 3],
+    /// Radii of gyration `sqrt(I_k / volume)`.
+    pub radii_of_gyration: [f64; 3],
+}
+
+/// Computes principal moments, axes, and radii of gyration from [`MassProperties`].
+#[must_use]
+pub fn principal_properties(props: &MassProperties) -> PrincipalProperties {
+    let (moments, axes) = Mat3::new(props.inertia).eigen_symmetric();
+    let inv_m = if props.volume > 1e-18 {
+        1.0 / props.volume
+    } else {
+        0.0
+    };
+    let radii_of_gyration = [
+        (moments[0].max(0.0) * inv_m).sqrt(),
+        (moments[1].max(0.0) * inv_m).sqrt(),
+        (moments[2].max(0.0) * inv_m).sqrt(),
+    ];
+    PrincipalProperties {
+        moments,
+        axes,
+        radii_of_gyration,
+    }
+}
 
 /// Computes exact closed-form mass properties when `solid_id` is a canonical analytic
 /// primitive without inner void shells (`Box`, `Cylinder`, `Cone`/frustum, `Sphere`, `Torus`).
