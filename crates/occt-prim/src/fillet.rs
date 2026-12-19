@@ -6,10 +6,10 @@ use std::sync::Arc;
 
 use occt_core::{KernelError, KernelResult, ParamRange, Surface, UvRange};
 use occt_geom::{Circle3d, Cylinder, Plane, Sphere};
-use occt_math::{Ax3, Dir3, Point3, Tolerance, Trsf};
+use occt_math::{Ax3, Dir3, Point3, Tolerance};
 use occt_topo::{
     BRepStore, Edge, EdgeId, Face, Orientation, Oriented, Shell, Solid, SolidId, VertexId, Wire,
-    transform_solid,
+    reverse_shell_orientation,
 };
 
 use crate::{MakeBox, make_linear_edge};
@@ -124,16 +124,10 @@ impl MakeHollowBox {
             self.dz - 2.0 * t,
         )
         .build(store)?;
-        // Mirror in place across its own center plane to invert every inner face orientation inward.
-        let inner_center = Point3::new(
-            self.origin.x + 0.5 * self.dx,
-            self.origin.y + 0.5 * self.dy,
-            self.origin.z + 0.5 * self.dz,
-        );
-        let mirrored_inner =
-            transform_solid(store, raw_inner, &Trsf::mirror_plane(inner_center, Dir3::Z))?;
+        // Flip face orientations in place so inner cavity keeps exact Plane/Line3d descriptors.
         let outer_shell = store.solid(outer)?.outer_shell;
-        let inner_shell = store.solid(mirrored_inner)?.outer_shell;
+        let raw_inner_shell = store.solid(raw_inner)?.outer_shell;
+        let inner_shell = reverse_shell_orientation(store, raw_inner_shell)?;
         Ok(store.add_solid(Solid::new(outer_shell, vec![inner_shell])))
     }
 }

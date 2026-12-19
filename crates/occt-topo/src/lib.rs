@@ -9,7 +9,7 @@ pub mod types;
 pub mod validate;
 
 pub use store::BRepStore;
-pub use transform::transform_solid;
+pub use transform::{reverse_shell_orientation, transform_solid};
 pub use types::{
     Compound, CompoundId, Edge, EdgeId, Face, FaceId, GeometryTag, Orientation, Oriented, Shell,
     ShellId, Solid, SolidId, Vertex, VertexId, Wire, WireId,

@@ -69,6 +69,23 @@ pub fn transform_solid(
     Ok(store.add_solid(Solid::new(new_outer, new_inners)))
 }
 
+/// Returns a new shell with every face's orientation flipped, preserving exact underlying
+/// surface and curve descriptors (e.g., for constructing cavity `inner_shells`).
+pub fn reverse_shell_orientation(
+    store: &mut BRepStore,
+    shell_id: ShellId,
+) -> KernelResult<ShellId> {
+    let shell = store.shell(shell_id)?.clone();
+    let mut new_faces = Vec::with_capacity(shell.faces.len());
+    for of in shell.faces {
+        let mut face = store.face(of.id)?.clone();
+        face.orientation = face.orientation.flip();
+        let fid = store.add_face(face);
+        new_faces.push(Oriented::new(fid, of.orientation));
+    }
+    Ok(store.add_shell(Shell::new(new_faces, shell.is_closed)))
+}
+
 fn transform_shell(
     store: &mut BRepStore,
     shell_id: ShellId,

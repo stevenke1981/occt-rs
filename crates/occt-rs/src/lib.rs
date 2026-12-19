@@ -635,4 +635,137 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn e2e_fillet_chamfer_hollow_wedge_pipe_and_chained_booleans() {
+        use occt_io::read_step_solid;
+        use occt_prim::{MakeChamferBox, MakeFilletBox, MakeHollowBox, MakePipe, MakeWedge};
+
+        let params = TessellationParams::default();
+        let mut store = BRepStore::new();
+
+        // 1. Hollow box (BREP_WITH_VOIDS) STEP round-trip + exact volume (4^3 - 3^3 = 37.0)
+        let hollow = MakeHollowBox::new(Point3::ORIGIN, 4.0, 4.0, 4.0, 0.5)
+            .build(&mut store)
+            .expect("hollow");
+        let h_step = write_step_solid(&store, hollow, "hollow_box").expect("h step");
+        assert!(h_step.contains("BREP_WITH_VOIDS"));
+        assert!(h_step.contains("ORIENTED_CLOSED_SHELL"));
+        let mut h_dst = BRepStore::new();
+        let h_loaded = read_step_solid(&h_step, &mut h_dst).expect("read hollow");
+        let h_rep = validate_solid(&h_dst, h_loaded).expect("h rep");
+        assert!(h_rep.is_closed_manifold);
+        assert_eq!(h_rep.euler_characteristic, 4);
+        let h_props = solid_mass_properties(&h_dst, h_loaded, params).expect("h props");
+        assert!((h_props.volume - 37.0).abs() < 1e-6);
+
+        // 2. Chamfer box exact volume & watertightness & STEP round-trip
+        let (dx, dy, dz, c) = (4.0, 5.0, 6.0, 0.5);
+        let chamfer = MakeChamferBox::new(Point3::ORIGIN, dx, dy, dz, c)
+            .build(&mut store)
+            .expect("chamfer");
+        let c_mesh = tessellate_solid(&store, chamfer, params).expect("c mesh");
+        let c_qa = analyze_mesh_quality(&c_mesh, Tolerance::STANDARD.with_confusion(1e-5));
+        assert!(
+            c_qa.is_watertight,
+            "chamfer boundary={}",
+            c_qa.boundary_edges
+        );
+        let expected_chamfer =
+            dx * dy * dz - 2.0 * c * c * (dx + dy + dz - 6.0 * c) - 8.0 * (5.0 / 6.0) * c * c * c;
+        assert!(
+            (c_qa.signed_volume - expected_chamfer).abs() < 1e-6,
+            "chamfer vol={} expected={}",
+            c_qa.signed_volume,
+            expected_chamfer
+        );
+        let c_step = write_step_solid(&store, chamfer, "chamfer").expect("c step");
+        let mut c_dst = BRepStore::new();
+        let c_loaded = read_step_solid(&c_step, &mut c_dst).expect("read chamfer");
+        assert!(
+            validate_solid(&c_dst, c_loaded)
+                .expect("c rep")
+                .is_closed_manifold
+        );
+
+        // 3. Fillet box STEP entity counts (6 planes, 12 cylinders, 8 spheres)
+        let fillet = MakeFilletBox::new(Point3::ORIGIN, 4.0, 5.0, 6.0, 0.5)
+            .build(&mut store)
+            .expect("fillet");
+        let f_step = write_step_solid(&store, fillet, "fillet").expect("f step");
+        assert_eq!(f_step.matches("= PLANE(").count(), 6);
+        assert_eq!(f_step.matches("= CYLINDRICAL_SURFACE(").count(), 12);
+        assert_eq!(f_step.matches("= SPHERICAL_SURFACE(").count(), 8);
+
+        // 4. Wedge exact volume & Pipe watertightness
+        let wedge = MakeWedge::new(Point3::ORIGIN, 4.0, 3.0, 2.0, 1.0)
+            .build(&mut store)
+            .expect("wedge");
+        let w_props = solid_mass_properties(&store, wedge, params).expect("w props");
+        let expected_wedge = 3.0 * 2.0 * (4.0 + 1.0) * 0.5;
+        assert!((w_props.volume - expected_wedge).abs() < 1e-6);
+
+        let prof = [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]];
+        let spine = [
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(0.0, 0.0, 3.0),
+            Point3::new(2.0, 0.0, 5.0),
+        ];
+        let pipe = MakePipe::new(&prof, &spine)
+            .build(&mut store)
+            .expect("pipe");
+        let p_mesh = tessellate_solid(&store, pipe, params).expect("p mesh");
+        let p_qa = analyze_mesh_quality(&p_mesh, Tolerance::STANDARD.with_confusion(1e-5));
+        assert!(p_qa.is_watertight);
+        assert!(p_qa.signed_volume > 4.0);
+
+        // 5. Chained B-Rep booleans: (A U B) - C
+        let a = MakeBox::new(Point3::new(0.0, 0.0, 0.0), 2.0, 2.0, 2.0)
+            .build(&mut store)
+            .expect("a");
+        let b = MakeBox::new(Point3::new(1.0, 0.0, 0.0), 2.0, 2.0, 2.0)
+            .build(&mut store)
+            .expect("b");
+        let c_cut = MakeBox::new(Point3::new(0.0, 0.0, 1.0), 3.0, 2.0, 1.0)
+            .build(&mut store)
+            .expect("c");
+        let fused = boolean_solids(
+            &mut store,
+            a,
+            b,
+            BooleanOp::Fuse,
+            params,
+            Tolerance::STANDARD,
+        )
+        .expect("fuse");
+        let final_s = boolean_solids(
+            &mut store,
+            fused,
+            c_cut,
+            BooleanOp::Cut,
+            params,
+            Tolerance::STANDARD,
+        )
+        .expect("cut");
+        let f_props = solid_mass_properties(&store, final_s, params).expect("final props");
+        assert!((f_props.volume - 6.0).abs() < 1e-4);
+
+        // 6. Negative/error guards
+        assert!(
+            MakeBox::new(Point3::ORIGIN, 0.0, 1.0, 1.0)
+                .build(&mut store)
+                .is_err()
+        );
+        assert!(
+            MakeFilletBox::new(Point3::ORIGIN, 2.0, 2.0, 2.0, 1.0)
+                .build(&mut store)
+                .is_err()
+        );
+        assert!(
+            MakeHollowBox::new(Point3::ORIGIN, 2.0, 2.0, 2.0, 1.0)
+                .build(&mut store)
+                .is_err()
+        );
+        assert!(read_step_solid("INVALID", &mut store).is_err());
+    }
 }

@@ -18,7 +18,14 @@
   - [x] `occt-mesh`: Eberly polygon-with-holes ear-clipping, explicit `(nu, nv)` surface tessellation, exact-tetrahedron `MassProperties`, 3-ray `classify_point_in_mesh`
   - [x] `occt-io`: Analytic ISO 10303-21 STEP AP214 writer (`write_step_solid` supporting `MANIFOLD_SOLID_BREP`/`BREP_WITH_VOIDS`), `read_step_faceted_mesh`, STEP quote escaping, STL/OBJ non-finite guards
   - [x] `occt-rs`: Watertight seam-matched solid tessellation with inner-wire holes, `solid_mass_properties`, `classify_point_in_solid`, E2E tests (box, large cylinder, cone frustum/apex, torus, sphere, hollow prism, revolved shaft)
-- [ ] Next (Wave 5 candidates):
-  - [ ] Boolean / CSG engine (`TKBO` / `BRepAlgoAPI_Fuse`, `Cut`, `Common`)
-  - [ ] STEP AP214 B-Rep reader (`MANIFOLD_SOLID_BREP` -> `BRepStore`) & NURBS STEP entities (`B_SPLINE_CURVE_WITH_KNOTS`, `B_SPLINE_SURFACE_WITH_KNOTS`)
-  - [ ] Fillet / chamfer operations (`BRepFilletAPI`) and `BRepOffsetAPI` (sweep/loft)
+- [x] Wave 5 (10-Round Self-Optimization & Evolution):
+  - [x] Round 1: Analytic STEP AP214 B-Rep reader (`read_step_solid`) & `occt-core` descriptor evaluators (`DescriptorCurve`/`DescriptorSurface`)
+  - [x] Round 2: Shared Cox-de Boor NURBS evaluator in `occt-core` + rational/non-rational NURBS STEP AP214 export/import (`step_nurbs.rs`)
+  - [x] Round 3: NURBS circular arcs, `split`, Bézier `elevate_degree`, isocurves `iso_u`/`iso_v`, curvature/Frenet frame, plane-plane & plane-sphere intersections
+  - [x] Round 4: `MakeWedge`, `MakeLoft` (`ThruSections`), and RMF parallel-transport `MakePipe`
+  - [x] Round 5: Iterative stack-safe BSP CSG boolean engine (`occt-mesh::csg`: `Fuse`, `Cut`, `Common`)
+  - [x] Round 6: New `crates/occt-bo` (`TKBO`) crate reconstructing B-Rep solids (with `inner_shells` cavity classification) + T-junction healing (`occt-mesh::repair`)
+  - [x] Round 7: Flattened median-split `MeshBvh` accelerating point classification & distance queries, `fix_consistent_winding`, `recompute_vertex_normals`, 27-neighbor `analyze_mesh_quality`
+  - [x] Round 8: Shared `(24V, 48E, 26F)` topology builders for `MakeFilletBox`, `MakeChamferBox`, and `MakeHollowBox` (`BREP_WITH_VOIDS`)
+  - [x] Round 9: Zero-dep `occt-rs` CLI binary (`box`/`cylinder`/`cone`/`sphere`/`torus`/`fillet-box`/`chamfer-box`/`hollow-box`/`inspect`/`convert`), `fmt::Arguments` STEP writer optimization, and `README.md`
+  - [x] Round 10: Adversarial E2E stress tests, `.github/workflows/ci.yml`, `cargo doc --workspace --no-deps`, and full validation gate
