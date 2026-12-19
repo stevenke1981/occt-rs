@@ -5,7 +5,10 @@
 
 pub mod descriptors;
 
-pub use descriptors::{CurveDescriptor, SurfaceDescriptor, TransformedCurve3d, TransformedSurface};
+pub use descriptors::{
+    CurveDescriptor, DescriptorCurve, DescriptorSurface, SurfaceDescriptor, TransformedCurve3d,
+    TransformedSurface,
+};
 
 use occt_math::{BBox3, Dir3, Point2, Point3, Tolerance, Vec2, Vec3};
 use std::fmt;

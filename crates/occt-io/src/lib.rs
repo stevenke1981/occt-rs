@@ -6,6 +6,7 @@
 pub mod obj;
 pub mod step;
 pub mod step_brep;
+pub mod step_reader;
 pub mod stl;
 
 pub use obj::{read_obj, write_obj};
@@ -13,4 +14,5 @@ pub use step::{
     StepDocument, StepEntity, extract_cartesian_points, parse_step, write_step_from_mesh,
 };
 pub use step_brep::{read_step_faceted_mesh, write_step_solid};
+pub use step_reader::read_step_solid;
 pub use stl::{read_stl_ascii, read_stl_binary, write_stl_ascii, write_stl_binary};

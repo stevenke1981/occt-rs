@@ -57,6 +57,99 @@ impl CurveDescriptor {
             }
         }
     }
+
+    #[must_use]
+    pub fn point(self, t: f64) -> Point3 {
+        match self {
+            Self::Line { origin, dir } => origin + dir * t,
+            Self::Circle { frame, radius } => {
+                let (s, c) = t.sin_cos();
+                frame.to_world_point(radius * c, radius * s, 0.0)
+            }
+            Self::Ellipse {
+                frame,
+                major_radius,
+                minor_radius,
+            } => {
+                let (s, c) = t.sin_cos();
+                frame.to_world_point(major_radius * c, minor_radius * s, 0.0)
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn d1(self, t: f64) -> Vec3 {
+        match self {
+            Self::Line { dir, .. } => dir.as_vec(),
+            Self::Circle { frame, radius } => {
+                let (s, c) = t.sin_cos();
+                frame.x_dir * (-radius * s) + frame.y_dir * (radius * c)
+            }
+            Self::Ellipse {
+                frame,
+                major_radius,
+                minor_radius,
+            } => {
+                let (s, c) = t.sin_cos();
+                frame.x_dir * (-major_radius * s) + frame.y_dir * (minor_radius * c)
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn d2(self, t: f64) -> Vec3 {
+        match self {
+            Self::Line { .. } => Vec3::ZERO,
+            Self::Circle { frame, radius } => {
+                let (s, c) = t.sin_cos();
+                frame.x_dir * (-radius * c) + frame.y_dir * (-radius * s)
+            }
+            Self::Ellipse {
+                frame,
+                major_radius,
+                minor_radius,
+            } => {
+                let (s, c) = t.sin_cos();
+                frame.x_dir * (-major_radius * c) + frame.y_dir * (-minor_radius * s)
+            }
+        }
+    }
+}
+
+/// Evaluatable `Curve3d` backed directly by a [`CurveDescriptor`] and [`ParamRange`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DescriptorCurve {
+    pub descriptor: CurveDescriptor,
+    pub range: ParamRange,
+}
+
+impl DescriptorCurve {
+    #[must_use]
+    pub const fn new(descriptor: CurveDescriptor, range: ParamRange) -> Self {
+        Self { descriptor, range }
+    }
+}
+
+impl Curve3d for DescriptorCurve {
+    fn domain(&self) -> ParamRange {
+        self.range
+    }
+
+    fn point(&self, t: f64) -> Point3 {
+        self.descriptor.point(t)
+    }
+
+    fn d1(&self, t: f64) -> Vec3 {
+        self.descriptor.d1(t)
+    }
+
+    fn d2(&self, t: f64) -> Vec3 {
+        self.descriptor.d2(t)
+    }
+
+    fn descriptor(&self) -> Option<CurveDescriptor> {
+        Some(self.descriptor)
+    }
 }
 
 /// Analytic representation metadata for 3D surfaces (`STEP` export & tessellation matching).
@@ -122,6 +215,170 @@ impl SurfaceDescriptor {
                 minor_radius: minor_radius * scale,
             }),
         }
+    }
+
+    #[must_use]
+    pub fn point(self, u: f64, v: f64) -> Point3 {
+        match self {
+            Self::Plane { frame } => frame.to_world_point(u, v, 0.0),
+            Self::Cylinder { frame, radius } => {
+                let (su, cu) = u.sin_cos();
+                frame.to_world_point(radius * cu, radius * su, v)
+            }
+            Self::Cone {
+                frame,
+                ref_radius,
+                semi_angle,
+            } => {
+                let (su, cu) = u.sin_cos();
+                let (sa, ca) = semi_angle.sin_cos();
+                let r = ref_radius + v * sa;
+                frame.to_world_point(r * cu, r * su, v * ca)
+            }
+            Self::Sphere { frame, radius } => {
+                let (su, cu) = u.sin_cos();
+                let (sv, cv) = v.sin_cos();
+                frame.to_world_point(radius * cv * cu, radius * cv * su, radius * sv)
+            }
+            Self::Torus {
+                frame,
+                major_radius,
+                minor_radius,
+            } => {
+                let (su, cu) = u.sin_cos();
+                let (sv, cv) = v.sin_cos();
+                let r = major_radius + minor_radius * cv;
+                frame.to_world_point(r * cu, r * su, minor_radius * sv)
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn d1(self, u: f64, v: f64) -> (Vec3, Vec3) {
+        match self {
+            Self::Plane { frame } => (frame.x_dir.as_vec(), frame.y_dir.as_vec()),
+            Self::Cylinder { frame, radius } => {
+                let (su, cu) = u.sin_cos();
+                let du = frame.x_dir * (-radius * su) + frame.y_dir * (radius * cu);
+                (du, frame.z_dir.as_vec())
+            }
+            Self::Cone {
+                frame,
+                ref_radius,
+                semi_angle,
+            } => {
+                let (su, cu) = u.sin_cos();
+                let (sa, ca) = semi_angle.sin_cos();
+                let r = ref_radius + v * sa;
+                let du = frame.x_dir * (-r * su) + frame.y_dir * (r * cu);
+                let dv = frame.x_dir * (sa * cu) + frame.y_dir * (sa * su) + frame.z_dir * ca;
+                (du, dv)
+            }
+            Self::Sphere { frame, radius } => {
+                let (su, cu) = u.sin_cos();
+                let (sv, cv) = v.sin_cos();
+                let du = frame.x_dir * (-radius * cv * su) + frame.y_dir * (radius * cv * cu);
+                let dv = frame.x_dir * (-radius * sv * cu)
+                    + frame.y_dir * (-radius * sv * su)
+                    + frame.z_dir * (radius * cv);
+                (du, dv)
+            }
+            Self::Torus {
+                frame,
+                major_radius,
+                minor_radius,
+            } => {
+                let (su, cu) = u.sin_cos();
+                let (sv, cv) = v.sin_cos();
+                let r = major_radius + minor_radius * cv;
+                let du = frame.x_dir * (-r * su) + frame.y_dir * (r * cu);
+                let dv = frame.x_dir * (-minor_radius * sv * cu)
+                    + frame.y_dir * (-minor_radius * sv * su)
+                    + frame.z_dir * (minor_radius * cv);
+                (du, dv)
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn normal(self, u: f64, v: f64) -> Option<Dir3> {
+        match self {
+            Self::Plane { frame } => Some(frame.z_dir),
+            Self::Cylinder { frame, .. } => {
+                let (su, cu) = u.sin_cos();
+                Dir3::try_from_vec(frame.x_dir * cu + frame.y_dir * su)
+            }
+            Self::Cone {
+                frame, semi_angle, ..
+            } => {
+                let (su, cu) = u.sin_cos();
+                let (sa, ca) = semi_angle.sin_cos();
+                Dir3::try_from_vec(
+                    frame.x_dir * (ca * cu) + frame.y_dir * (ca * su) + frame.z_dir * (-sa),
+                )
+            }
+            Self::Sphere { frame, .. } | Self::Torus { frame, .. } => {
+                let (su, cu) = u.sin_cos();
+                let (sv, cv) = v.sin_cos();
+                Dir3::try_from_vec(
+                    frame.x_dir * (cv * cu) + frame.y_dir * (cv * su) + frame.z_dir * sv,
+                )
+            }
+        }
+    }
+
+    #[must_use]
+    pub const fn is_u_periodic(self) -> bool {
+        !matches!(self, Self::Plane { .. })
+    }
+
+    #[must_use]
+    pub const fn is_v_periodic(self) -> bool {
+        matches!(self, Self::Torus { .. })
+    }
+}
+
+/// Evaluatable `Surface` backed directly by a [`SurfaceDescriptor`] and [`UvRange`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DescriptorSurface {
+    pub descriptor: SurfaceDescriptor,
+    pub domain: UvRange,
+}
+
+impl DescriptorSurface {
+    #[must_use]
+    pub const fn new(descriptor: SurfaceDescriptor, domain: UvRange) -> Self {
+        Self { descriptor, domain }
+    }
+}
+
+impl Surface for DescriptorSurface {
+    fn domain(&self) -> UvRange {
+        self.domain
+    }
+
+    fn point(&self, u: f64, v: f64) -> Point3 {
+        self.descriptor.point(u, v)
+    }
+
+    fn d1(&self, u: f64, v: f64) -> (Vec3, Vec3) {
+        self.descriptor.d1(u, v)
+    }
+
+    fn normal(&self, u: f64, v: f64) -> Option<Dir3> {
+        self.descriptor.normal(u, v)
+    }
+
+    fn is_u_periodic(&self) -> bool {
+        self.descriptor.is_u_periodic()
+    }
+
+    fn is_v_periodic(&self) -> bool {
+        self.descriptor.is_v_periodic()
+    }
+
+    fn descriptor(&self) -> Option<SurfaceDescriptor> {
+        Some(self.descriptor)
     }
 }
 

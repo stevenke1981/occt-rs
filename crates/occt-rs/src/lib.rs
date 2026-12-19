@@ -456,4 +456,81 @@ mod tests {
         let expected_revol = v_cyl + v_fru - v_bore;
         assert!((rqa.signed_volume - expected_revol).abs() / expected_revol < 0.03);
     }
+
+    #[test]
+    fn e2e_step_ap214_analytic_round_trip_all_primitives() {
+        use occt_io::read_step_solid;
+
+        let params = TessellationParams::default();
+        let mut src = BRepStore::new();
+        let box_s = MakeBox::new(Point3::new(1.0, -2.0, 0.5), 3.0, 4.0, 5.0)
+            .build(&mut src)
+            .expect("box");
+        let cyl_s = MakeCylinder::new(Ax3::STANDARD, 3.0, 7.0)
+            .build(&mut src)
+            .expect("cyl");
+        let fru_s = MakeCone::new(Ax3::STANDARD, 5.0, 2.0, 4.0)
+            .build(&mut src)
+            .expect("frustum");
+        let sph_s = MakeSphere::new(Point3::new(0.0, 0.0, 2.0), 2.5)
+            .build(&mut src)
+            .expect("sphere");
+        let tor_s = MakeTorus::new(Ax3::STANDARD, 4.0, 1.0)
+            .build(&mut src)
+            .expect("torus");
+        let outer = [
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(4.0, 0.0, 0.0),
+            Point3::new(4.0, 4.0, 0.0),
+            Point3::new(0.0, 4.0, 0.0),
+        ];
+        let hole = vec![
+            Point3::new(1.0, 1.0, 0.0),
+            Point3::new(3.0, 1.0, 0.0),
+            Point3::new(3.0, 3.0, 0.0),
+            Point3::new(1.0, 3.0, 0.0),
+        ];
+        let hollow_s =
+            MakePrism::extrude_polygon_with_holes(&outer, &[hole], Vec3::new(0.0, 0.0, 2.0))
+                .build(&mut src)
+                .expect("hollow");
+        let rev_s = MakeRevol::new(
+            Ax3::STANDARD,
+            &[[1.0, 0.0], [3.0, 0.0], [3.0, 2.0], [2.0, 4.0], [1.0, 4.0]],
+        )
+        .build(&mut src)
+        .expect("revol");
+
+        for (label, sid) in [
+            ("box", box_s),
+            ("cyl", cyl_s),
+            ("frustum", fru_s),
+            ("sphere", sph_s),
+            ("torus", tor_s),
+            ("hollow", hollow_s),
+            ("revol", rev_s),
+        ] {
+            let expected_vol = solid_mass_properties(&src, sid, params)
+                .expect("src props")
+                .volume;
+            let step = write_step_solid(&src, sid, label).expect("write step");
+            let mut dst = BRepStore::new();
+            let loaded = read_step_solid(&step, &mut dst).expect("read step");
+            let rep = validate_solid(&dst, loaded).expect("validate loaded");
+            assert!(rep.is_closed_manifold, "{label} not closed manifold");
+            let mesh = tessellate_solid(&dst, loaded, params).expect("tess loaded");
+            let qa = analyze_mesh_quality(&mesh, Tolerance::STANDARD.with_confusion(1e-4));
+            assert!(
+                qa.is_watertight,
+                "{label} not watertight: boundary={}",
+                qa.boundary_edges
+            );
+            assert!(
+                (qa.signed_volume - expected_vol).abs() / expected_vol < 1e-4,
+                "{label} volume mismatch: got {} expected {}",
+                qa.signed_volume,
+                expected_vol
+            );
+        }
+    }
 }
