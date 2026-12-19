@@ -10,8 +10,8 @@
 | `Standard_*`, shared interfaces | `crates/occt-core` | `KernelError` (`#[non_exhaustive]`), generational `Id<T>` + `Arena<T>`, `Curve3d`/`Curve2d`/`Surface` traits, `TriangleMesh`, `TessellationParams` |
 | `TKG2d`, `TKG3d` (`Geom_*`, `Geom2d_*`) | `crates/occt-geom` | Analytic curves (`Line3d`, `Circle3d`, `Ellipse3d`, `TrimmedCurve3d`), analytic surfaces (`Plane`, `Cylinder`, `Cone`, `Sphere`, `Torus`), NURBS `BSplineCurve3d` & `BSplineSurface` (Cox-de Boor, derivatives, Boehm knot insertion, Newton projection) |
 | `TKBRep`, `TKTopAlgo`, `TKPrim`, `TKBO` | `crates/occt-topo`, `crates/occt-prim` | Arena-backed B-Rep topology (`Vertex`, `Edge`, `Wire`, `Face`, `Shell`, `Solid`, `Compound`), `Orientation`, Euler-Poincaré & manifold validators, exact B-Rep primitive builders (`MakeBox`, `MakeCylinder`, `MakeSphere`, `MakePrism`), analytic boolean/classification foundations |
-| `TKMesh`, `TKSTEP`, `TKSTL` | `crates/occt-mesh`, `crates/occt-io` | Adaptive B-Rep surface tessellator, outward normal consistency & watertight check, native STEP AP214/AP203 (ISO 10303-21) reader/writer, ASCII & binary STL + Wavefront OBJ reader/writer |
-| Unified Facade | `crates/occt-rs` | Re-exports and high-level ergonomic CAD API (`Box -> Tessellate -> Export STL/STEP/OBJ`) |
+| `TKMesh`, `TKSTEP`, `TKIGES`, `TKSTL`, `TKHLR`, `TKBO` | `crates/occt-mesh`, `crates/occt-io`, `crates/occt-bo` | Adaptive B-Rep tessellator, BVH distance/classification, plane sectioning, BSP CSG booleans + `unify_same_domain`, STEP AP214, IGES 5.3, SVG HLR renderer, STL/OBJ I/O |
+| Unified Facade & CLI | `crates/occt-rs` | Re-exports, watertight seam-matched tessellation, closed-form & mesh `GProp`, `slice_solid_by_plane`, `solid_distance`, zero-dep CLI |
 
 ## 2. Multi-Agent Worktree Execution Plan
 

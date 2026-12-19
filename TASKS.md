@@ -29,3 +29,14 @@
   - [x] Round 8: Shared `(24V, 48E, 26F)` topology builders for `MakeFilletBox`, `MakeChamferBox`, and `MakeHollowBox` (`BREP_WITH_VOIDS`)
   - [x] Round 9: Zero-dep `occt-rs` CLI binary (`box`/`cylinder`/`cone`/`sphere`/`torus`/`fillet-box`/`chamfer-box`/`hollow-box`/`inspect`/`convert`), `fmt::Arguments` STEP writer optimization, and `README.md`
   - [x] Round 10: Adversarial E2E stress tests, `.github/workflows/ci.yml`, `cargo doc --workspace --no-deps`, and full validation gate
+- [x] Wave 6 (10-Round OCCT-Aligned Evolution):
+  - [x] Round 1: Curve interpolation (`interpolate_bspline_curve`), uniform abscissa sampling, curve-curve extrema (`occt-geom::interp`)
+  - [x] Round 2: Analytic `intersect_cylinder_plane` & `intersect_sphere_sphere` (`occt-geom::geom_ext`)
+  - [x] Round 3: `TopExp` topology explorer, `make_polygon_wire`, `make_planar_face`, `solid_optimal_bbox` (`occt-topo::explore`)
+  - [x] Round 4: `ShapeUpgrade` `unify_same_domain` coplanar face merging & hole wire assignment (`occt-bo::unify`)
+  - [x] Round 5: `MakePlateWithHoles` (`bolt_plate`) & `MakeRoundedRectPrism` (`occt-prim::plate`)
+  - [x] Round 6: `MakeChamferPrism` & `MakeFilletPrism` (convex & concave corners) + open-arc seam matching (`occt-prim::fillet2d`, `occt-rs`)
+  - [x] Round 7: Plane-mesh sectioning (`section_mesh_by_plane`) & BVH minimum distance (`min_distance_between_meshes`) (`occt-mesh::section`, `occt-rs`)
+  - [x] Round 8: IGES 5.3 80-column writer & reader for Types `100`/`110`/`126`/`128` (`occt-io::iges`)
+  - [x] Round 9: Orthographic/isometric SVG HLR renderer (`occt-io::svg`), split `occt-rs` integration tests, extend CLI (`bolt-plate`, `slice`, `render`)
+  - [x] Round 10: Closed-form analytic `solid_analytic_properties` (`occt-rs::gprop`), Wave 6 E2E suite, file-size/`unsafe`/zero-dep audit, docs update & full verification gate
