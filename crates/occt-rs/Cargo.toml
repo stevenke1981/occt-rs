@@ -1,0 +1,18 @@
+[package]
+name = "occt-rs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+occt-math = { path = "../occt-math" }
+occt-core = { path = "../occt-core" }
+occt-geom = { path = "../occt-geom" }
+occt-topo = { path = "../occt-topo" }
+occt-prim = { path = "../occt-prim" }
+occt-mesh = { path = "../occt-mesh" }
+occt-io = { path = "../occt-io" }
+
+[lints]
+workspace = true

@@ -3,6 +3,12 @@ resolver = "3"
 members = [
     "crates/occt-math",
     "crates/occt-core",
+    "crates/occt-geom",
+    "crates/occt-topo",
+    "crates/occt-prim",
+    "crates/occt-mesh",
+    "crates/occt-io",
+    "crates/occt-rs",
 ]
 
 [workspace.package]
