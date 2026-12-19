@@ -2,6 +2,7 @@
 
 //! Pure-Rust 3D analytic and NURBS geometry engine replacing Open CASCADE `TKG3d` / `Geom_*`.
 
+pub mod bounds;
 pub mod curves;
 pub mod curves2d;
 pub mod geom_ext;
@@ -13,6 +14,7 @@ pub mod projection;
 pub mod surfaces;
 pub mod swept;
 
+pub use bounds::{Ellipse2d, curve_bbox, curve2d_bbox, surface_area_quadrature, surface_bbox};
 pub use curves::{Circle3d, Ellipse3d, Line3d, TrimmedCurve3d};
 pub use curves2d::{BSplineCurve2d, Circle2d, Line2d};
 pub use geom_ext::{
@@ -628,5 +630,33 @@ mod tests {
                 assert!(d < 1e-6, "grid({i},{j}) err={d}");
             }
         }
+    }
+
+    #[test]
+    fn ellipse2d_bndlib_and_surface_area_quadrature() {
+        use crate::{Ellipse2d, curve_bbox, curve2d_bbox, surface_area_quadrature, surface_bbox};
+        use occt_core::Curve2d;
+
+        let e2 = Ellipse2d::full(occt_math::Point2::new(1.0, -2.0), 4.0, 2.0, 0.0).expect("e2");
+        let b2 = curve2d_bbox(&e2, 64).expect("b2");
+        assert!((b2.min.x + 3.0).abs() < 1e-2 && (b2.max.x - 5.0).abs() < 1e-2);
+        assert!((b2.min.y + 4.0).abs() < 1e-2 && b2.max.y.abs() < 1e-2);
+        let d_num = (e2.point(0.6 + 1e-6) - e2.point(0.6 - 1e-6)) * 0.5e6;
+        assert!((e2.d1(0.6) - d_num).norm() < 1e-5);
+
+        let circ = Circle3d::full(Ax3::STANDARD, 3.0).expect("c");
+        let bc = curve_bbox(&circ, 64).expect("bc");
+        assert!((bc.min.x + 3.0).abs() < 1e-2 && (bc.max.x - 3.0).abs() < 1e-2);
+
+        let s_uv = UvRange::new(
+            ParamRange::try_new(0.0, TAU).expect("u"),
+            ParamRange::try_new(-FRAC_PI_2, FRAC_PI_2).expect("v"),
+        );
+        let sph = Sphere::new(Ax3::STANDARD, 2.5, s_uv).expect("sph");
+        let bs = surface_bbox(&sph, 16, 16).expect("bs");
+        assert!((bs.max.z - 2.5).abs() < 1e-12);
+        let area = surface_area_quadrature(&sph, 8, 8).expect("area");
+        let expected = 4.0 * PI * 2.5 * 2.5;
+        assert!((area - expected).abs() / expected < 1e-7, "area={area}");
     }
 }
