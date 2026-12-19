@@ -3,6 +3,7 @@
 //! Pure-Rust CAD file format readers & writers: ASCII/Binary STL (`StlAPI`),
 //! Wavefront OBJ, and native STEP ISO 10303-21 (`STEPControl`).
 
+pub mod iges;
 pub mod obj;
 pub mod step;
 pub mod step_brep;
@@ -10,6 +11,10 @@ pub mod step_nurbs;
 pub mod step_reader;
 pub mod stl;
 
+pub use iges::{
+    IgesCurve, read_iges_curves, read_iges_surfaces, write_iges_curves, write_iges_document,
+    write_iges_surfaces,
+};
 pub use obj::{read_obj, write_obj};
 pub use step::{
     StepDocument, StepEntity, extract_cartesian_points, parse_step, write_step_from_mesh,
