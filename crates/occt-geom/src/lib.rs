@@ -15,7 +15,8 @@ pub mod swept;
 pub use curves::{Circle3d, Ellipse3d, Line3d, TrimmedCurve3d};
 pub use curves2d::{BSplineCurve2d, Circle2d, Line2d};
 pub use geom_ext::{
-    curve_curvature, curve_frenet_frame, intersect_plane_plane, intersect_plane_sphere,
+    CylinderPlaneIntersection, curve_curvature, curve_frenet_frame, intersect_cylinder_plane,
+    intersect_plane_plane, intersect_plane_sphere, intersect_sphere_sphere,
 };
 pub use interp::{extrema_curve_curve, interpolate_bspline_curve, uniform_abscissa};
 pub use nurbs::{BSplineCurve3d, BSplineSurface};
@@ -525,5 +526,62 @@ mod tests {
         assert!((dist - 3.0).abs() < 1e-8);
         assert_point_close(p1, Point3::new(0.0, 0.0, 0.0), 1e-7, "ext p1");
         assert_point_close(p2, Point3::new(0.0, 0.0, 3.0), 1e-7, "ext p2");
+    }
+
+    #[test]
+    fn cylinder_plane_and_sphere_sphere_intersections() {
+        use crate::{CylinderPlaneIntersection, intersect_cylinder_plane, intersect_sphere_sphere};
+        let cyl_uv = UvRange::new(
+            ParamRange::try_new(0.0, TAU).expect("u"),
+            ParamRange::try_new(-10.0, 10.0).expect("v"),
+        );
+        let cyl = Cylinder::new(Ax3::STANDARD, 2.0, cyl_uv).expect("cyl");
+        let p_uv = UvRange::new(
+            ParamRange::try_new(-10.0, 10.0).expect("u"),
+            ParamRange::try_new(-10.0, 10.0).expect("v"),
+        );
+        // 60° tilted plane cuts cylinder in an ellipse with major = 2 / cos(60°) = 4, minor = 2.
+        let tilt_n = Dir3::try_new(0.0, (PI / 3.0).sin(), (PI / 3.0).cos()).expect("n");
+        let plane = Plane::new(
+            Ax3::from_origin_and_z(Point3::new(0.0, 0.0, 1.0), tilt_n),
+            p_uv,
+        );
+        match intersect_cylinder_plane(&cyl, &plane, Tolerance::STANDARD) {
+            CylinderPlaneIntersection::Ellipse(e) => {
+                assert!((e.major_radius() - 4.0).abs() < 1e-10);
+                assert!((e.minor_radius() - 2.0).abs() < 1e-10);
+                for i in 0..16 {
+                    let pt = e.point(TAU * i as f64 / 16.0);
+                    assert!(((pt.x * pt.x + pt.y * pt.y).sqrt() - 2.0).abs() < 1e-10);
+                    assert!((pt - Point3::new(0.0, 0.0, 1.0)).dot(tilt_n.as_vec()).abs() < 1e-10);
+                }
+            }
+            other => panic!("expected ellipse, got {other:?}"),
+        }
+
+        // Parallel slicing plane at x = 1 intersects r = 2 cylinder in 2 lines.
+        let side = Plane::new(
+            Ax3::from_origin_and_z(Point3::new(1.0, 0.0, 0.0), Dir3::X),
+            p_uv,
+        );
+        match intersect_cylinder_plane(&cyl, &side, Tolerance::STANDARD) {
+            CylinderPlaneIntersection::Lines(lines) => assert_eq!(lines.len(), 2),
+            other => panic!("expected 2 lines, got {other:?}"),
+        }
+
+        let s_uv = UvRange::new(
+            ParamRange::try_new(0.0, TAU).expect("u"),
+            ParamRange::try_new(-FRAC_PI_2, FRAC_PI_2).expect("v"),
+        );
+        let s1 = Sphere::new(Ax3::STANDARD, 5.0, s_uv).expect("s1");
+        let s2 = Sphere::new(
+            Ax3::from_origin_and_z(Point3::new(6.0, 0.0, 0.0), Dir3::Z),
+            5.0,
+            s_uv,
+        )
+        .expect("s2");
+        let circ = intersect_sphere_sphere(&s1, &s2, Tolerance::STANDARD).expect("ss circle");
+        assert!((circ.frame().origin.x - 3.0).abs() < 1e-12);
+        assert!((circ.radius() - 4.0).abs() < 1e-12);
     }
 }
