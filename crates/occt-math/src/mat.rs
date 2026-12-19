@@ -169,6 +169,71 @@ impl Quaternion {
             [t[2][0], t[2][1], t[2][2]],
         ])
     }
+
+    /// Converts a proper orthonormal 3x3 rotation matrix to a unit quaternion (`gp_Quaternion::SetMatrix`).
+    #[must_use]
+    pub fn from_mat3(mat: &Mat3) -> Self {
+        let m = &mat.m;
+        let trace = m[0][0] + m[1][1] + m[2][2];
+        let q = if trace > 0.0 {
+            let s = 2.0 * (trace + 1.0).sqrt();
+            Self::new(
+                0.25 * s,
+                (m[2][1] - m[1][2]) / s,
+                (m[0][2] - m[2][0]) / s,
+                (m[1][0] - m[0][1]) / s,
+            )
+        } else if m[0][0] > m[1][1] && m[0][0] > m[2][2] {
+            let s = 2.0 * (1.0 + m[0][0] - m[1][1] - m[2][2]).sqrt();
+            Self::new(
+                (m[2][1] - m[1][2]) / s,
+                0.25 * s,
+                (m[0][1] + m[1][0]) / s,
+                (m[0][2] + m[2][0]) / s,
+            )
+        } else if m[1][1] > m[2][2] {
+            let s = 2.0 * (1.0 + m[1][1] - m[0][0] - m[2][2]).sqrt();
+            Self::new(
+                (m[0][2] - m[2][0]) / s,
+                (m[0][1] + m[1][0]) / s,
+                0.25 * s,
+                (m[1][2] + m[2][1]) / s,
+            )
+        } else {
+            let s = 2.0 * (1.0 + m[2][2] - m[0][0] - m[1][1]).sqrt();
+            Self::new(
+                (m[1][0] - m[0][1]) / s,
+                (m[0][2] + m[2][0]) / s,
+                (m[1][2] + m[2][1]) / s,
+                0.25 * s,
+            )
+        };
+        q.try_normalize().unwrap_or(Self::IDENTITY)
+    }
+
+    /// Builds a quaternion from intrinsic XYZ (roll `rx`, pitch `ry`, yaw `rz`) Euler angles.
+    #[must_use]
+    pub fn from_euler_xyz(rx: f64, ry: f64, rz: f64) -> Self {
+        let qx = Self::from_axis_angle(Dir3::X, rx);
+        let qy = Self::from_axis_angle(Dir3::Y, ry);
+        let qz = Self::from_axis_angle(Dir3::Z, rz);
+        qz.compose(qy).compose(qx)
+    }
+
+    /// Extracts `(rx, ry, rz)` intrinsic XYZ Euler angles in radians.
+    #[must_use]
+    pub fn to_euler_xyz(self) -> (f64, f64, f64) {
+        let q = self.try_normalize().unwrap_or(Self::IDENTITY);
+        let sinr_cosp = 2.0 * (q.w * q.x + q.y * q.z);
+        let cosr_cosp = 1.0 - 2.0 * (q.x * q.x + q.y * q.y);
+        let rx = sinr_cosp.atan2(cosr_cosp);
+        let sinp = (2.0 * (q.w * q.y - q.z * q.x)).clamp(-1.0, 1.0);
+        let ry = sinp.asin();
+        let siny_cosp = 2.0 * (q.w * q.z + q.x * q.y);
+        let cosy_cosp = 1.0 - 2.0 * (q.y * q.y + q.z * q.z);
+        let rz = siny_cosp.atan2(cosy_cosp);
+        (rx, ry, rz)
+    }
 }
 
 /// Row-major 3x3 real matrix (`gp_Mat`).
@@ -360,6 +425,18 @@ mod tests {
         let s = std::f64::consts::FRAC_1_SQRT_2;
         assert!((pm - Vec3::new(s, s, 0.0)).norm() < 1e-12);
         assert!((qz.compose(qz.try_inverse().expect("inv")).w - 1.0).abs() < 1e-12);
+
+        let e = Quaternion::from_euler_xyz(0.3, -0.4, 0.9);
+        let rt = Quaternion::from_mat3(&e.to_mat3());
+        assert!(e.dot(rt).abs() > 1.0 - 1e-12);
+        let (rx, ry, rz) = e.to_euler_xyz();
+        assert!((rx - 0.3).abs() < 1e-11 && (ry + 0.4).abs() < 1e-11 && (rz - 0.9).abs() < 1e-11);
+
+        let full = Trsf::from_trs(Vec3::new(3.0, -4.0, 5.0), e, 2.5);
+        let (tr, rot, sc) = full.decompose_trs(crate::Tolerance::STANDARD).expect("trs");
+        assert!((tr - Vec3::new(3.0, -4.0, 5.0)).norm() < 1e-12);
+        assert!(rot.dot(e).abs() > 1.0 - 1e-12);
+        assert!((sc - 2.5).abs() < 1e-12);
     }
 
     #[test]

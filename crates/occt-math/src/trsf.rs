@@ -323,6 +323,39 @@ impl Trsf {
         }
     }
 
+    /// Builds a proper similarity transform `T * R * S` from translation, rotation quaternion,
+    /// and uniform scale.
+    #[must_use]
+    pub fn from_trs(translation: Vec3, rotation: crate::Quaternion, scale: f64) -> Self {
+        let mut t = rotation.to_trsf();
+        for row in &mut t.m {
+            row[0] *= scale;
+            row[1] *= scale;
+            row[2] *= scale;
+        }
+        t.m[0][3] = translation.x;
+        t.m[1][3] = translation.y;
+        t.m[2][3] = translation.z;
+        t
+    }
+
+    /// Decomposes a proper (`det > 0`) similarity transform into `(translation, rotation, scale)`.
+    #[must_use]
+    pub fn decompose_trs(&self, tol: Tolerance) -> Option<(Vec3, crate::Quaternion, f64)> {
+        let scale = self.similarity_scale(tol)?;
+        if self.determinant() <= 0.0 || scale <= 1e-15 {
+            return None;
+        }
+        let inv = 1.0 / scale;
+        let mat = crate::Mat3::new([
+            [self.m[0][0] * inv, self.m[0][1] * inv, self.m[0][2] * inv],
+            [self.m[1][0] * inv, self.m[1][1] * inv, self.m[1][2] * inv],
+            [self.m[2][0] * inv, self.m[2][1] * inv, self.m[2][2] * inv],
+        ]);
+        let translation = Vec3::new(self.m[0][3], self.m[1][3], self.m[2][3]);
+        Some((translation, crate::Quaternion::from_mat3(&mat), scale))
+    }
+
     /// Composes `self * rhs` (applies `rhs` first, then `self`).
     #[must_use]
     pub fn compose(&self, rhs: &Self) -> Self {
