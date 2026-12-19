@@ -3,10 +3,12 @@
 use super::blind::{BlindHoleSpec, build_blind_hole_box};
 use super::{BooleanOp, disjoint, unsupported};
 use occt_core::{CurveDescriptor, KernelResult, SurfaceDescriptor};
-use occt_math::{Ax3, BBox3, Dir3, Point3, Tolerance};
+use occt_math::{Ax3, BBox3, Dir3, Point3, Tolerance, Trsf};
 use occt_prim::{AxialHole, MakeCylinder, MakeHollowCylinder, MakePlateWithHoles, MakeRevol};
-use occt_topo::{BRepStore, Orientation, SolidId};
+use occt_topo::{BRepStore, Orientation, SolidId, transform_solid};
 use std::f64::consts::TAU;
+
+mod eccentric;
 
 #[derive(Clone, Copy)]
 struct Cylinder {
@@ -91,7 +93,7 @@ fn cylinder(s: &BRepStore, id: SolidId, eps: f64) -> KernelResult<Option<Cylinde
     }))
 }
 
-fn box_bounds(s: &BRepStore, id: SolidId, eps: f64) -> KernelResult<BBox3> {
+pub(super) fn box_bounds(s: &BRepStore, id: SolidId, eps: f64) -> KernelResult<BBox3> {
     let faces = s.solid_faces(id)?;
     if faces.len() != 6 || s.solid_vertices(id)?.len() != 8 || !s.solid(id)?.inner_shells.is_empty()
     {
@@ -139,6 +141,9 @@ pub(super) fn apply(
     tol: Tolerance,
 ) -> KernelResult<Option<Vec<SolidId>>> {
     let eps = tol.confusion;
+    if let Some(result) = tilted_parallel(s, a, b, op, tol)? {
+        return Ok(Some(result));
+    }
     let (c, stock) = match (cylinder(s, a, eps)?, cylinder(s, b, eps)?) {
         (None, None) => return Ok(None),
         (Some(left), Some(right)) => return coaxial(s, left, right, op, eps).map(Some),
@@ -160,9 +165,8 @@ pub(super) fn apply(
         || c.y - c.r <= bb.min.y + eps
         || c.y + c.r >= bb.max.y - eps
     {
-        if op == BooleanOp::Cut && stock == a && c.lo <= bb.min.z + eps && c.hi >= bb.max.z - eps {
-            let cut = super::notch::through_cut(s, bb, c.frame(bb.min.z), c.r, eps)?;
-            return Ok(Some(vec![cut]));
+        if op != BooleanOp::Cut || stock == a {
+            return super::notch::apply(s, bb, c.frame(c.lo), c.r, c.hi - c.lo, op, eps).map(Some);
         }
         return Err(unsupported("cylinder reaches a lateral box face"));
     }
@@ -208,6 +212,65 @@ pub(super) fn apply(
     Ok(Some(ids))
 }
 
+fn tilted_parallel(
+    s: &mut BRepStore,
+    a: SolidId,
+    b: SolidId,
+    op: BooleanOp,
+    tol: Tolerance,
+) -> KernelResult<Option<Vec<SolidId>>> {
+    let axis = |id| -> KernelResult<Option<Ax3>> {
+        let faces = s.solid_faces(id)?;
+        if faces.len() != 3 || !s.solid(id)?.inner_shells.is_empty() {
+            return Ok(None);
+        }
+        let mut result = None;
+        for face in faces {
+            if let Some(SurfaceDescriptor::Cylinder { frame, .. }) =
+                s.face(face.id)?.surface.descriptor()
+            {
+                if result.replace(frame).is_some() {
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(result)
+    };
+    let (Some(af), Some(bf)) = (axis(a)?, axis(b)?) else {
+        return Ok(None);
+    };
+    if af.z_dir.cross(Dir3::Z).norm() < 1e-12 {
+        return Ok(None);
+    }
+    if af.z_dir.cross(bf.z_dir).norm() >= 1e-12 {
+        return Err(unsupported("nonparallel cylinder axes"));
+    }
+    let world_to_local = Trsf::from_world_to_ax3(af);
+    let local_to_world = Trsf::from_ax3_to_world(af);
+    let la = transform_solid(s, a, &world_to_local)?;
+    let lb = transform_solid(s, b, &world_to_local)?;
+    let (Some(ca), Some(cb)) = (
+        cylinder(s, la, tol.confusion)?,
+        cylinder(s, lb, tol.confusion)?,
+    ) else {
+        return Err(unsupported("expected complete parallel cylinders"));
+    };
+    let result = coaxial(s, ca, cb, op, tol.confusion)?;
+    result
+        .into_iter()
+        .map(|id| {
+            if id == la {
+                Ok(a)
+            } else if id == lb {
+                Ok(b)
+            } else {
+                transform_solid(s, id, &local_to_world)
+            }
+        })
+        .collect::<KernelResult<Vec<_>>>()
+        .map(Some)
+}
+
 fn remainder(
     s: &mut BRepStore,
     c: Cylinder,
@@ -239,7 +302,7 @@ fn coaxial(
         return Ok(disjoint(a.id, b.id, op));
     }
     if dist > eps {
-        return Err(unsupported("expected coaxial cylinders"));
+        return eccentric::apply(s, a, b, op, eps);
     }
     if op == BooleanOp::Fuse && (a.r - b.r).abs() <= eps {
         return Ok(vec![a.segment(s, a.lo.min(b.lo), a.hi.max(b.hi))?]);

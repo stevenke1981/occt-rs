@@ -33,7 +33,9 @@ pub use ply::{read_ply, write_ply_ascii, write_ply_binary};
 pub use step::{
     StepDocument, StepEntity, extract_cartesian_points, parse_step, write_step_from_mesh,
 };
-pub use step_asm::{write_step_assembly, write_step_assembly_in_unit};
+pub use step_asm::{
+    write_step_assembly, write_step_assembly_in_unit, write_step_assembly_with_attributes_in_unit,
+};
 pub use step_brep::{
     read_step_faceted_mesh, write_step_solid, write_step_solids, write_step_solids_in_unit,
 };
@@ -42,8 +44,8 @@ pub use step_nurbs::{
     write_step_nurbs_surface,
 };
 pub use step_reader::{
-    LayerItems, StepAssemblyAttributes, read_step_assembly, read_step_assembly_with_attributes,
-    read_step_solid, read_step_solids,
+    LayerItems, StepAssemblyAttributes, StepMaterial, read_step_assembly,
+    read_step_assembly_with_attributes, read_step_solid, read_step_solids,
 };
 pub use stl::{read_stl_ascii, read_stl_binary, write_stl_ascii, write_stl_binary};
 pub use svg::{SvgOptions, ViewDir, render_contours_svg, render_mesh_svg};

@@ -10,7 +10,7 @@ use occt_math::Trsf;
 use occt_topo::{Assembly, AssemblyNode, ColorRgb, FaceId};
 use std::collections::{HashMap, HashSet};
 
-pub use super::attrs::{LayerItems, StepAssemblyAttributes};
+pub use super::attrs::{LayerItems, StepAssemblyAttributes, StepMaterial};
 
 /// Reads the product tree. Geometry and local translations are in millimetres.
 /// Supports explicit B-Rep representations and rigid item-defined placements.
@@ -67,13 +67,21 @@ impl StepDocument {
 
     /// Reads an assembly without re-parsing the STEP text.
     pub fn load_assembly(&self, store: &mut BRepStore) -> KernelResult<Assembly> {
-        Ok(self.load_assembly_with_attributes(store)?.0)
+        Ok(self.load_assembly_impl(store, false)?.0)
     }
 
     /// Reads an assembly and associated AP214 layers, materials, and face colors.
     pub fn load_assembly_with_attributes(
         &self,
         store: &mut BRepStore,
+    ) -> KernelResult<(Assembly, StepAssemblyAttributes)> {
+        self.load_assembly_impl(store, true)
+    }
+
+    fn load_assembly_impl(
+        &self,
+        store: &mut BRepStore,
+        strict_attributes: bool,
     ) -> KernelResult<(Assembly, StepAssemblyAttributes)> {
         let mut loader = StepLoader::new(self)?;
         let styles = StyleIndex::from_loader(&loader, &self.entities)?;
@@ -236,7 +244,8 @@ impl StepDocument {
             &loaded_faces,
             &product_solids,
             &instance_contexts,
-        );
+            strict_attributes,
+        )?;
         let asm = if roots.len() == 1 && roots[0].solid.is_none() {
             let root = roots.remove(0);
             Assembly {

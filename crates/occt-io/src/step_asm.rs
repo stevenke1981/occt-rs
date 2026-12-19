@@ -1,7 +1,7 @@
 //! AP214 product definitions and rigid occurrence placements for XCAF interchange.
-use crate::StepLengthUnit;
 use crate::step::escape_step_string;
 use crate::step_brep::{Product, StepContext, StepEmitter, finish};
+use crate::{StepAssemblyAttributes, StepLengthUnit};
 use occt_core::{KernelError, KernelResult};
 use occt_math::{Ax3, Tolerance};
 use occt_topo::{Assembly, AssemblyNode, BRepStore, ColorRgb, SolidId};
@@ -22,6 +22,21 @@ pub fn write_step_assembly_in_unit(
     asm: &Assembly,
     unit: StepLengthUnit,
 ) -> KernelResult<String> {
+    write_step_assembly_with_attributes_in_unit(
+        store,
+        asm,
+        &StepAssemblyAttributes::default(),
+        unit,
+    )
+}
+
+/// Writes an assembly and its face, occurrence, layer, and material attributes.
+pub fn write_step_assembly_with_attributes_in_unit(
+    store: &BRepStore,
+    asm: &Assembly,
+    attrs: &StepAssemblyAttributes,
+    unit: StepLengthUnit,
+) -> KernelResult<String> {
     let mut out = StepEmitter::new(unit);
     let ctx = out.context();
     let origin = out.axis2_placement(Ax3::STANDARD);
@@ -37,6 +52,8 @@ pub fn write_step_assembly_in_unit(
         color_states,
         parts: HashMap::new(),
         styled_items: Vec::new(),
+        attrs,
+        instance_index: 0,
     };
     let name = escape_step_string(if asm.name.trim().is_empty() {
         "occt_rs_assembly"
@@ -44,6 +61,7 @@ pub fn write_step_assembly_in_unit(
         &asm.name
     });
     writer.group(&name, &asm.roots, None, 0)?;
+    writer.emit_attributes()?;
     if !writer.styled_items.is_empty() {
         let refs: Vec<String> = writer
             .styled_items
@@ -107,6 +125,8 @@ struct Writer<'a> {
     color_states: HashMap<SolidId, SolidColorState>,
     parts: HashMap<SolidId, PartEntry>,
     styled_items: Vec<u64>,
+    attrs: &'a StepAssemblyAttributes,
+    instance_index: usize,
 }
 
 fn invalid(detail: &str) -> KernelError {
@@ -144,22 +164,28 @@ impl Writer<'_> {
             items.push_str(&format!(",#{position}"));
             let title = escape_step_string(&node.name);
             let color = node.color.or(inherited);
-            let (product, override_style) = match node.solid {
+            let (product, override_style, index) = match node.solid {
                 Some(solid) if node.children.is_empty() => {
                     let entry = self.part(&title, solid)?;
+                    let index = self.instance_index;
+                    self.instance_index += 1;
                     let ov = entry
                         .base_styled
                         .zip(color)
                         .map(|(base, c)| (entry.shape, base, c));
-                    (entry.product, ov)
+                    (entry.product, ov, Some(index))
                 }
                 Some(_) => return Err(invalid("a part cannot also contain child occurrences")),
-                None => (self.group(&title, &node.children, color, depth + 1)?, None),
+                None => (
+                    self.group(&title, &node.children, color, depth + 1)?,
+                    None,
+                    None,
+                ),
             };
-            children.push((title, product, position, override_style));
+            children.push((title, product, position, override_style, index));
         }
         let parent = self.out.product(self.ctx, name, &items, false);
-        for (title, child, pos, override_style) in children {
+        for (title, child, pos, override_style, index) in children {
             let usage = self.out.emit(&format!(
                 "NEXT_ASSEMBLY_USAGE_OCCURRENCE('occ_{pos}','{title}','',#{},#{},$)",
                 parent.definition, child.definition
@@ -175,6 +201,9 @@ impl Writer<'_> {
             let cds = self.out.emit(&format!(
                 "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#{relation},#{link})"
             ));
+            if let Some(index) = index {
+                self.emit_occurrence_faces(index, cds, link, pos)?;
+            }
             if let Some((shape, base, c)) = override_style {
                 let usage = self.emit_surface_style(c)?;
                 let assign = self
@@ -204,6 +233,172 @@ impl Writer<'_> {
             }
         }
         Ok(parent)
+    }
+
+    fn emit_occurrence_faces(
+        &mut self,
+        index: usize,
+        cds: u64,
+        link: u64,
+        pos: u64,
+    ) -> KernelResult<()> {
+        let colors: Vec<_> = self
+            .attrs
+            .instance_face_colors
+            .iter()
+            .filter_map(|(&(i, face), &c)| (i == index).then_some((face, c)))
+            .collect();
+        if colors.is_empty() {
+            return Ok(());
+        }
+        let context = self.out.emit(&format!(
+            "SHAPE_REPRESENTATION('',(#{pos}),#{})",
+            self.ctx.context
+        ));
+        self.out.emit(&format!(
+            "SHAPE_DEFINITION_REPRESENTATION(#{link},#{context})"
+        ));
+        for (face, c) in colors {
+            let id = *self
+                .out
+                .faces
+                .get(&face)
+                .ok_or_else(|| invalid("instance face is not in the assembly"))?;
+            let usage = self.emit_surface_style(c)?;
+            let assign = self
+                .out
+                .emit(&format!("PRESENTATION_STYLE_ASSIGNMENT((#{usage}))"));
+            let base = self.out.emit(&format!("STYLED_ITEM('',(),#{id})"));
+            let ov = self.out.emit(&format!(
+                "CONTEXT_DEPENDENT_OVER_RIDING_STYLED_ITEM('',(#{assign}),#{id},#{base},(#{cds}))"
+            ));
+            let scoped = self.out.emit(&format!(
+                "PRESENTATION_STYLE_BY_CONTEXT((#{usage}),#{context})"
+            ));
+            let styled = self
+                .out
+                .emit(&format!("STYLED_ITEM('color',(#{scoped}),#{id})"));
+            self.styled_items.extend([base, ov, styled]);
+        }
+        Ok(())
+    }
+
+    fn emit_attributes(&mut self) -> KernelResult<()> {
+        for (&face, &color) in &self.attrs.face_colors {
+            let id = *self
+                .out
+                .faces
+                .get(&face)
+                .ok_or_else(|| invalid("colored face is not in the assembly"))?;
+            let usage = self.emit_surface_style(color)?;
+            let assign = self
+                .out
+                .emit(&format!("PRESENTATION_STYLE_ASSIGNMENT((#{usage}))"));
+            let styled = self.out.emit(&format!("STYLED_ITEM('',(#{assign}),#{id})"));
+            self.styled_items.push(styled);
+        }
+        for (name, items) in &self.attrs.layers {
+            let mut refs = Vec::new();
+            for solid in &items.solids {
+                refs.push(format!(
+                    "#{}",
+                    self.parts
+                        .get(solid)
+                        .ok_or_else(|| invalid("layer solid is not in assembly"))?
+                        .shape
+                ));
+            }
+            for face in &items.faces {
+                refs.push(format!(
+                    "#{}",
+                    self.out
+                        .faces
+                        .get(face)
+                        .ok_or_else(|| invalid("layer face is not in assembly"))?
+                ));
+            }
+            if !refs.is_empty() {
+                self.out.emit(&format!(
+                    "PRESENTATION_LAYER_ASSIGNMENT('{}','',({}))",
+                    escape_step_string(name),
+                    refs.join(",")
+                ));
+            }
+        }
+        let mut all_materials = self.attrs.solid_materials.clone();
+        for (&solid, details) in &self.attrs.material_details {
+            let names = all_materials.entry(solid).or_default();
+            for material in details {
+                if !names.contains(&material.name) {
+                    names.push(material.name.clone());
+                }
+            }
+        }
+        for (solid, materials) in &all_materials {
+            let def = self
+                .parts
+                .get(solid)
+                .ok_or_else(|| invalid("material solid is not in assembly"))?
+                .product
+                .definition;
+            let details = self.attrs.material_details.get(solid);
+            for name in materials {
+                if let Some(material) =
+                    details.and_then(|list| list.iter().find(|m| &m.name == name))
+                {
+                    let name = escape_step_string(&material.name);
+                    let description = escape_step_string(&material.description);
+                    let item = self.out.emit(&format!(
+                        "DESCRIPTIVE_REPRESENTATION_ITEM('{name}','{description}')"
+                    ));
+                    let rep = self.out.emit(&format!(
+                        "REPRESENTATION('material name',(#{item}),#{})",
+                        self.ctx.context
+                    ));
+                    let property = self.out.emit(&format!(
+                        "PROPERTY_DEFINITION('material property','material name',#{def})"
+                    ));
+                    self.out.emit(&format!(
+                        "PROPERTY_DEFINITION_REPRESENTATION(#{property},#{rep})"
+                    ));
+                    if let Some(density) = material.density_g_cm3 {
+                        if !density.is_finite() || density < 0. {
+                            return Err(invalid("invalid material density"));
+                        }
+                        let mass = self
+                            .out
+                            .emit("(MASS_UNIT() NAMED_UNIT(*) SI_UNIT($,.GRAM.))");
+                        let volume = self
+                            .out
+                            .emit("(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.CENTI.,.METRE.))");
+                        let m = self.out.emit(&format!("DERIVED_UNIT_ELEMENT(#{mass},1.)"));
+                        let v = self
+                            .out
+                            .emit(&format!("DERIVED_UNIT_ELEMENT(#{volume},-3.)"));
+                        let unit = self.out.emit(&format!("DERIVED_UNIT((#{m},#{v}))"));
+                        let item = self.out.emit(&format!(
+                            "MEASURE_REPRESENTATION_ITEM('density',{density:.16E},#{unit})"
+                        ));
+                        let rep = self.out.emit(&format!(
+                            "REPRESENTATION('density',(#{item}),#{})",
+                            self.ctx.context
+                        ));
+                        let property = self.out.emit(&format!(
+                            "PROPERTY_DEFINITION('material property','density',#{def})"
+                        ));
+                        self.out.emit(&format!(
+                            "PROPERTY_DEFINITION_REPRESENTATION(#{property},#{rep})"
+                        ));
+                    }
+                } else {
+                    self.out.emit(&format!(
+                        "MATERIAL_DESIGNATION('{}',(#{def}))",
+                        escape_step_string(name)
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     fn emit_surface_style(&mut self, c: ColorRgb) -> KernelResult<u64> {

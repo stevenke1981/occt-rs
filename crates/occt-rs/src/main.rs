@@ -10,8 +10,8 @@ use occt_rs::io::{
     StepLengthUnit, SvgOptions, ViewDir, parse_step, read_obj, read_ply, read_step_assembly,
     read_step_faceted_mesh, read_stl_ascii, read_stl_binary, render_contours_svg, render_mesh_svg,
     write_3mf, write_dxf_contours, write_gltf, write_iges_solid_wireframe, write_obj,
-    write_ply_binary, write_step_assembly_in_unit, write_step_from_mesh, write_step_solid,
-    write_step_solids_in_unit, write_stl_ascii, write_stl_binary,
+    write_ply_binary, write_step_assembly_with_attributes_in_unit, write_step_from_mesh,
+    write_step_solid, write_step_solids_in_unit, write_stl_ascii, write_stl_binary,
 };
 use occt_rs::math::{Ax3, Dir3, Point3, Tolerance};
 use occt_rs::mesh::{
@@ -415,11 +415,29 @@ fn cmd_convert(args: &[String]) -> KernelResult<()> {
     if is_step(input) && is_step(out_path) {
         let doc = parse_step(&read_text(input)?)?;
         let mut store = BRepStore::new();
-        if doc.is_assembly() {
-            let asm = doc.load_assembly(&mut store)?;
+        let has_attributes = doc.entities.iter().any(|e| {
+            matches!(
+                e.entity_type.as_str(),
+                "STYLED_ITEM"
+                    | "PRESENTATION_LAYER_ASSIGNMENT"
+                    | "MATERIAL_DESIGNATION"
+                    | "PROPERTY_DEFINITION_REPRESENTATION"
+            )
+        });
+        let has_products = doc
+            .entities
+            .iter()
+            .any(|e| e.entity_type == "SHAPE_DEFINITION_REPRESENTATION");
+        if doc.is_assembly() || (has_attributes && has_products) {
+            let (asm, attrs) = doc.load_assembly_with_attributes(&mut store)?;
             return write_text(
                 out_path,
-                &write_step_assembly_in_unit(&store, &asm, unit.unwrap_or_default())?,
+                &write_step_assembly_with_attributes_in_unit(
+                    &store,
+                    &asm,
+                    &attrs,
+                    unit.unwrap_or_default(),
+                )?,
             );
         }
         if doc.entities.iter().any(|e| {

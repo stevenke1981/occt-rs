@@ -11,7 +11,7 @@ use occt_rs::{
     mesh::analyze_mesh_quality,
     prim::{MakeBox, MakeCylinder},
     slice_solid_by_plane, split_solid_by_plane, tessellate_solid,
-    topo::BRepStore,
+    topo::{BRepStore, validate_solid},
     transform_solid,
 };
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
@@ -158,7 +158,7 @@ fn non_coaxial_cylinders_march_intersection_and_faceted_boolean() -> KernelResul
         assert!((r_x - 2.).abs() < 1e-4, "off X cylinder: {p:?}");
     }
 
-    // Parallel non-coaxial cylinders: exact boolean rejects cleanly.
+    // Equal-height parallel non-coaxial cylinders are now handled exactly by round::eccentric.
     let mut s = BRepStore::new();
     let a = MakeCylinder::new(Ax3::STANDARD, 3., 10.).build(&mut s)?;
     let b = MakeCylinder::new(
@@ -170,12 +170,22 @@ fn non_coaxial_cylinders_march_intersection_and_faceted_boolean() -> KernelResul
         10.,
     )
     .build(&mut s)?;
-    assert!(matches!(
-        boolean_solids_exact(&mut s, a, b, BooleanOp::Fuse, TOL),
-        Err(KernelError::UnsupportedOperation { .. })
-    ));
+    let fused = boolean_solids_exact(&mut s, a, b, BooleanOp::Fuse, TOL)?;
+    assert_eq!(fused.len(), 1);
+    assert!(validate_solid(&s, fused[0])?.is_closed_manifold);
+    let r = 3.0_f64;
+    let d = 2.0_f64;
+    let lens = 2.0 * r * r * (d / (2.0 * r)).acos() - 0.5 * d * (4.0 * r * r - d * d).sqrt();
+    let expected_fuse = 10.0 * (2.0 * PI * r * r - lens);
+    let fused_qa = analyze_mesh_quality(
+        &tessellate_solid(&s, fused[0], Default::default())?,
+        TOL.with_confusion(1e-4),
+    );
+    assert!(fused_qa.is_watertight);
+    assert!((fused_qa.signed_volume - expected_fuse).abs() / expected_fuse < 0.02);
 
-    // Orthogonal crossing cylinders (Steinmetz solid common volume = 16/3 * r^3!).
+    // Orthogonal crossing cylinders (exact boolean rejects non-parallel axes;
+    // mesh-backed Steinmetz solid common volume = 16/3 * r^3).
     let c1 = MakeCylinder::new(
         Ax3 {
             origin: Point3::new(0., 0., -5.),
@@ -186,6 +196,10 @@ fn non_coaxial_cylinders_march_intersection_and_faceted_boolean() -> KernelResul
     )
     .build(&mut s)?;
     let c2 = transform_solid(&mut s, c1, &Trsf::rotation(Ax1::OY, FRAC_PI_2))?;
+    assert!(matches!(
+        boolean_solids_exact(&mut s, c1, c2, BooleanOp::Common, TOL),
+        Err(KernelError::UnsupportedOperation { .. })
+    ));
     let common = boolean_solids_unified(
         &mut s,
         c1,

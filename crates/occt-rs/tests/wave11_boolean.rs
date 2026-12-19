@@ -75,9 +75,7 @@ fn perimeter_cuts_keep_trimmed_cylinders_and_closed_caps() -> KernelResult<()> {
 #[test]
 fn unsupported_notch_topologies_leave_the_inputs_valid() -> KernelResult<()> {
     for (x, y, z, r) in [
-        (10., 5., 3., 2.), // partial depth
         (8., 5., -1., 2.), // tangent inside
-        (5., 5., -1., 6.), // eight intersections
         (3., 4., -1., 5.), // exact corner hit
     ] {
         let mut s = BRepStore::new();

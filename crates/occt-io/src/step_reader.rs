@@ -19,7 +19,8 @@ mod tree;
 use crate::step::{StepDocument, StepEntity, parse_step};
 use crate::step_units::{Contexts, Units, invalid};
 pub use tree::{
-    LayerItems, StepAssemblyAttributes, read_step_assembly, read_step_assembly_with_attributes,
+    LayerItems, StepAssemblyAttributes, StepMaterial, read_step_assembly,
+    read_step_assembly_with_attributes,
 };
 
 /// Parses an analytic ISO 10303-21 STEP AP214 B-Rep solid (`MANIFOLD_SOLID_BREP` or `BREP_WITH_VOIDS`)

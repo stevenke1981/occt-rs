@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 
 use occt_core::{CurveDescriptor, KernelError, KernelResult, SurfaceDescriptor, TriangleMesh};
 use occt_math::{Ax3, Dir3, Point3, Vec3};
-use occt_topo::{BRepStore, EdgeId, Orientation, ShellId, SolidId, VertexId, WireId};
+use occt_topo::{BRepStore, EdgeId, FaceId, Orientation, ShellId, SolidId, VertexId, WireId};
 
 use crate::step::{escape_step_string, extract_cartesian_points, parse_step};
 use crate::step_nurbs::{format_nurbs_curve_entity, format_nurbs_surface_entity};
@@ -32,6 +32,7 @@ pub(crate) struct StepEmitter {
     pub(crate) data: String,
     vertices: HashMap<VertexId, u64>,
     edges: HashMap<EdgeId, u64>,
+    pub(crate) faces: HashMap<FaceId, u64>,
 }
 
 impl StepEmitter {
@@ -42,6 +43,7 @@ impl StepEmitter {
             data: String::new(),
             vertices: HashMap::new(),
             edges: HashMap::new(),
+            faces: HashMap::new(),
         }
     }
 
@@ -380,6 +382,7 @@ impl StepEmitter {
                 "ADVANCED_FACE('',({}),#{surf_id},{same_sense})",
                 bounds.join(",")
             ));
+            self.faces.insert(of.id, fid);
             face_refs.push(format!("#{fid}"));
         }
         let kind = if shell.is_closed {

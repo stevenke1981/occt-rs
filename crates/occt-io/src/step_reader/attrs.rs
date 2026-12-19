@@ -12,6 +12,14 @@ pub struct LayerItems {
     pub faces: Vec<FaceId>,
 }
 
+/// XCAF material details. Density uses grams per cubic centimetre.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StepMaterial {
+    pub name: String,
+    pub description: String,
+    pub density_g_cm3: Option<f64>,
+}
+
 /// Optional XCAF-style metadata read alongside an [`occt_topo::Assembly`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct StepAssemblyAttributes {
@@ -23,6 +31,8 @@ pub struct StepAssemblyAttributes {
     pub layers: BTreeMap<String, LayerItems>,
     /// Material names linked to each loaded solid via `MATERIAL_DESIGNATION`.
     pub solid_materials: HashMap<SolidId, Vec<String>>,
+    /// Material descriptions and densities keyed by solid.
+    pub material_details: HashMap<SolidId, Vec<StepMaterial>>,
 }
 
 pub(super) struct StyleIndex {
@@ -204,36 +214,53 @@ pub(super) fn collect_attributes(
     faces: &HashMap<u64, FaceId>,
     product_solids: &HashMap<u64, Vec<SolidId>>,
     instance_contexts: &[Option<(u64, u64)>],
-) -> StepAssemblyAttributes {
+    strict: bool,
+) -> KernelResult<StepAssemblyAttributes> {
     let mut face_colors = HashMap::new();
     for (&step_id, &face_id) in faces {
         if let Some(&rgb) = styles.items.get(&step_id) {
             face_colors.insert(face_id, rgb);
         }
     }
+    let mut by_context: HashMap<u64, Vec<(FaceId, ColorRgb)>> = HashMap::new();
+    for (&(context, step_face), &rgb) in &styles.overrides {
+        if let Some(&face) = faces.get(&step_face) {
+            by_context.entry(context).or_default().push((face, rgb));
+        }
+    }
     let mut instance_face_colors = HashMap::new();
     for (inst_idx, ctx) in instance_contexts.iter().enumerate() {
-        let Some((cds, rel)) = *ctx else {
-            continue;
-        };
-        for (&step_id, &face_id) in faces {
-            if let Some(rgb) = styles
-                .overrides
-                .get(&(cds, step_id))
-                .or_else(|| styles.overrides.get(&(rel, step_id)))
-            {
-                instance_face_colors.insert((inst_idx, face_id), *rgb);
+        if let Some((cds, rel)) = *ctx {
+            if let Some(entries) = by_context.get(&rel) {
+                for &(face, rgb) in entries {
+                    instance_face_colors.insert((inst_idx, face), rgb);
+                }
+            }
+            if let Some(entries) = by_context.get(&cds) {
+                for &(face, rgb) in entries {
+                    instance_face_colors.insert((inst_idx, face), rgb);
+                }
             }
         }
     }
     let layers = collect_layers(entities, solids, faces);
-    let solid_materials = collect_materials(entities, product_solids);
-    StepAssemblyAttributes {
+    let material_details = collect_material_details(entities, product_solids, strict)?;
+    let mut solid_materials = collect_materials(entities, product_solids);
+    for (&solid, details) in &material_details {
+        let names = solid_materials.entry(solid).or_default();
+        for material in details {
+            if !names.contains(&material.name) {
+                names.push(material.name.clone());
+            }
+        }
+    }
+    Ok(StepAssemblyAttributes {
         face_colors,
         instance_face_colors,
         layers,
         solid_materials,
-    }
+        material_details,
+    })
 }
 
 fn collect_layers(
@@ -308,14 +335,164 @@ fn collect_materials(
 }
 
 fn resolve_product_definition(by_id: &HashMap<u64, &StepEntity>, id: u64) -> Option<u64> {
+    resolve_product_definition_inner(by_id, id, &mut BTreeSet::new())
+}
+
+fn resolve_product_definition_inner(
+    by_id: &HashMap<u64, &StepEntity>,
+    id: u64,
+    seen: &mut BTreeSet<u64>,
+) -> Option<u64> {
+    if !seen.insert(id) {
+        return None;
+    }
     let ent = by_id.get(&id)?;
     match ent.entity_type.as_str() {
         "PRODUCT_DEFINITION" => Some(ent.id),
         "PRODUCT_DEFINITION_SHAPE" | "PROPERTY_DEFINITION" => {
             let args = split_top_level_args(&ent.params);
             let inner = parse_ref(field(&args, 2).ok()?).ok()?;
-            resolve_product_definition(by_id, inner)
+            resolve_product_definition_inner(by_id, inner, seen)
         }
         _ => None,
+    }
+}
+
+fn collect_material_details(
+    entities: &[StepEntity],
+    product_solids: &HashMap<u64, Vec<SolidId>>,
+    strict: bool,
+) -> KernelResult<HashMap<SolidId, Vec<StepMaterial>>> {
+    let by_id: HashMap<u64, &StepEntity> = entities.iter().map(|e| (e.id, e)).collect();
+    let mut by_product: HashMap<u64, StepMaterial> = HashMap::new();
+    for e in entities
+        .iter()
+        .filter(|e| e.entity_type == "PROPERTY_DEFINITION_REPRESENTATION")
+    {
+        let args = split_top_level_args(&e.params);
+        let Some((property, rep)) = field(&args, 0)
+            .ok()
+            .and_then(|x| parse_ref(x).ok())
+            .zip(field(&args, 1).ok().and_then(|x| parse_ref(x).ok()))
+        else {
+            continue;
+        };
+        let Some(def) = resolve_product_definition(&by_id, property) else {
+            continue;
+        };
+        let Some(rep) = by_id.get(&rep) else {
+            continue;
+        };
+        if rep.entity_type != "REPRESENTATION" {
+            continue;
+        }
+        let args = split_top_level_args(&rep.params);
+        let Some(items) = field(&args, 1).ok().and_then(|x| parse_ref_list(x).ok()) else {
+            continue;
+        };
+        let kind = field(&args, 0).map(unquote).unwrap_or_default();
+        for item in items {
+            let Some(item) = by_id.get(&item) else {
+                continue;
+            };
+            let args = split_top_level_args(&item.params);
+            if kind == "material name" && item.entity_type == "DESCRIPTIVE_REPRESENTATION_ITEM" {
+                let material = by_product.entry(def).or_default();
+                material.name = field(&args, 0).map(unquote).unwrap_or_default();
+                material.description = field(&args, 1).map(unquote).unwrap_or_default();
+            } else if kind == "density" && item.entity_type == "MEASURE_REPRESENTATION_ITEM" {
+                let density = parse_f64(field(&args, 1)?, "density")?;
+                let unit = parse_ref(field(&args, 2)?)?;
+                match density_factor(&by_id, unit) {
+                    Some(factor) => {
+                        by_product.entry(def).or_default().density_g_cm3 = Some(density * factor)
+                    }
+                    None if strict => {
+                        return Err(crate::step_units::invalid(
+                            "unsupported material density unit",
+                        ));
+                    }
+                    None => {}
+                }
+            }
+        }
+    }
+    let mut result = HashMap::new();
+    for (def, material) in by_product {
+        if material.name.is_empty() {
+            continue;
+        }
+        if let Some(solids) = product_solids.get(&def) {
+            for &solid in solids {
+                result
+                    .entry(solid)
+                    .or_insert_with(Vec::new)
+                    .push(material.clone());
+            }
+        }
+    }
+    Ok(result)
+}
+
+// STEPCAF 7.9 emits the historical (gram^3, centimetre^2) signature for
+// XCAF density; its value is nevertheless in g/cm^3.
+fn density_factor(by_id: &HashMap<u64, &StepEntity>, unit_id: u64) -> Option<f64> {
+    let unit = by_id.get(&unit_id)?;
+    if unit.entity_type != "DERIVED_UNIT" {
+        return None;
+    }
+    let args = split_top_level_args(&unit.params);
+    let elements = parse_ref_list(field(&args, 0).ok()?).ok()?;
+    if elements.len() != 2 {
+        return None;
+    }
+    let (mut mass, mut length) = (None, None);
+    for id in elements {
+        let item = by_id.get(&id)?;
+        if item.entity_type != "DERIVED_UNIT_ELEMENT" {
+            return None;
+        }
+        let args = split_top_level_args(&item.params);
+        let base = by_id.get(&parse_ref(field(&args, 0).ok()?).ok()?)?;
+        let exponent = parse_f64(field(&args, 1).ok()?, "unit exponent").ok()?;
+        let text: String = base
+            .params
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect::<String>()
+            .to_ascii_uppercase();
+        if text.contains("MASS_UNIT()") {
+            let grams = if text.contains("SI_UNIT($,.GRAM.)") {
+                1.
+            } else if text.contains("SI_UNIT(.KILO.,.GRAM.)") {
+                1000.
+            } else {
+                return None;
+            };
+            if mass.replace((grams, exponent)).is_some() {
+                return None;
+            }
+        } else if text.contains("LENGTH_UNIT()") {
+            let centimetres = if text.contains("SI_UNIT($,.METRE.)") {
+                100.
+            } else if text.contains("SI_UNIT(.CENTI.,.METRE.)") {
+                1.
+            } else {
+                return None;
+            };
+            if length.replace((centimetres, exponent)).is_some() {
+                return None;
+            }
+        } else {
+            return None;
+        }
+    }
+    let ((grams, me), (cm, le)) = (mass?, length?);
+    if me == 1. && le == -3. {
+        Some(grams / (cm * cm * cm))
+    } else if me == 3. && le == 2. && grams == 1. && cm == 1. {
+        Some(1.)
+    } else {
+        None
     }
 }

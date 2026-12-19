@@ -240,7 +240,15 @@ fn record_closed_wire_segments(
     let wire = store.wire(wire_id)?;
     for oe in &wire.edges {
         let edge = store.edge(oe.id)?;
-        if !edge.is_degenerated && edge.curve.is_some() {
+        // Straight generators do not constrain either rim's angular sampling.
+        // Adjacent cylindrical patches may legitimately have different sweeps.
+        if !edge.is_degenerated
+            && let Some(curve) = &edge.curve
+            && !matches!(
+                curve.descriptor(),
+                Some(occt_core::CurveDescriptor::Line { .. })
+            )
+        {
             edge_segments
                 .entry(oe.id)
                 .and_modify(|cur| *cur = (*cur).max(nu))

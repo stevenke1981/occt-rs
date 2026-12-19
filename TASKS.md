@@ -131,9 +131,28 @@ Windows x86-64 MSVC, Intel Core i7-11800H, rustc 1.95.0. OCP and lib3mf were use
 
 ### 未完成事項
 
-以下是本輪實測範圍之外的後續工作，依建議優先順序排列。
+以下項目已於 [Wave 12](#wave-12) 實作或留作後續階段（依建議優先順序排列）：
 
-- [ ] **XCAF 屬性往返**。CLI 尚未寫回面色、圖層、材質及逐實例面色。用共用零件建立不同面色與圖層，再由 STEPCAF 讀回，檢查屬性與定義共用關係。
-- [ ] **側壁相交的其他拓撲**。先補局部深度側槽與多段圓弧，再處理相切和穿過頂點的情況。針對每個案例比對 OCP 的實體數、封閉性、體積及質心。
-- [ ] **一般精確布林**。側切目前只涵蓋方盒減去垂直貫穿圓柱、外框恰有兩個非頂點橫交點的情形。補側切交集與聯集、非同軸圓柱及斜向切削，保留解析曲面並驗證共邊方向。
-- [ ] **大型組裝量測**。用同一份多層、多色組裝分別量測解析與建立拓撲的時間及峰值記憶體，排除 CLI 啟動開銷。
+- [x] **XCAF 屬性往返** — 已於 Wave 12 實作並通過 [wave12_step.rs](crates/occt-rs/tests/wave12_step.rs)。
+- [x] **側壁相交的其他拓撲** — 局部深度側槽、穿過頂點與多段圓弧已於 Wave 12 實作並通過 [wave12_notch.rs](crates/occt-rs/tests/wave12_notch.rs)（相切邊界維持明確拒絕）。
+- [x] **一般精確布林（側切交集／聯集與非同軸平行圓柱）** — 已於 Wave 12 實作並通過 [wave12_notch.rs](crates/occt-rs/tests/wave12_notch.rs) 與 [wave12_round.rs](crates/occt-rs/tests/wave12_round.rs)。
+- [x] **大型組裝量測** — 已於 Wave 12 新增 [wave12_timing.rs](crates/occt-rs/tests/wave12_timing.rs) 並完成行程內解析／拓撲／屬性時間與峰值記憶體量測。
+
+## Wave 12
+
+基準為 [be29294](https://github.com/stevenke1981/occt-rs/commit/be29294272b791e72365f2e1beec8397d70905a0)。於 Windows x86-64 MSVC、Intel Core i7-11800H、rustc 1.95.0 驗證；本機 Python 環境目前未安裝 `OCP`（`C:\Users\steven\AppData\Local\Programs\Python\Python310` 無 `OCP`，`Python312` 無執行檔），故 Wave 12 尚未重跑即時 OCP 7.9.3.1 交叉比對。
+
+### 階段驗收
+
+| 目標 | 觀察與證據 | 狀態 |
+| --- | --- | --- |
+| 工作區 | `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`、`cargo doc --workspace --no-deps` 全數通過（111 項通過、0 項失敗、5 項手動計時預設略過）；最大 `.rs` 檔 `step_reader.rs` 791 行（`< 800`）、0 `unsafe`、9 個套件 / 0 外部依賴。 | PASS |
+| XCAF 屬性往返 | `step_asm.rs` 新增 `write_step_assembly_with_attributes_in_unit`，`step_brep.rs` 追蹤 `ADVANCED_FACE` ID，`step_reader/attrs.rs` 補 `StepMaterial`（含密度），`main.rs` 轉檔保留屬性。[wave12_step.rs](crates/occt-rs/tests/wave12_step.rs) 驗證共用零件之面色、逐實例面色、圖層與材質往返不重複。 | PASS |
+| 側壁相交與多段圓弧 | `exact/notch.rs` 與 `exact/notch/multicommon.rs` 支援局部深度側槽（`Cut`/`Common`/`Fuse`）、橫向頂點穿過、以及四段多弧貫穿切削（產生 4 個封閉流形角塊）；`occt-rs/src/lib.rs` 避免直線母線覆蓋圓弧邊取樣數。[wave12_notch.rs](crates/occt-rs/tests/wave12_notch.rs) 3 項全過並完成 STEP 往返與水密檢查。 | PASS |
+| 平行非同軸圓柱 | `exact/round/eccentric.rs` 支援等高平行非同軸圓柱（等半徑、不等半徑、傾斜平行、內含孔）之精確 `Cut`/`Common`/`Fuse` 與 STEP 往返（內相切與局部深度內含圓柱明確回傳 `UnsupportedOperation`）。[wave12_round.rs](crates/occt-rs/tests/wave12_round.rs) 4 項全過，並同步更新 [wave10_general.rs](crates/occt-rs/tests/wave10_general.rs)（改驗證非平行正交圓柱遭精確路徑拒絕、平行等高非同軸 `Fuse` 精確成功）。 | PASS |
+| 大型組裝效能與記憶體 | [wave12_timing.rs](crates/occt-rs/tests/wave12_timing.rs)（release，排除 CLI 啟動，21 批 × 5 次中位數）以單一 420,882 B、6,644 實體、256 實例（3 層、4 色、1 面色、32 實例面色、2 圖層、2 材質）STEP 量測：`parse_step` `4.086 ms/op`、`load_assembly` `3.024 ms/op`、`load_assembly_with_attributes` `2.991 ms/op`；OS `GetProcessMemoryInfo` 峰值 working set `7.42 MB`、峰值 commit `4.91 MB`。 | PASS |
+
+### 後續事項
+
+- [ ] **Wave 12 OCP 即時交叉比對**：於具備 Python 3.12 + `cadquery-ocp` 7.9.3.1 的環境驗證 `wave12_step` 屬性往返（`STEPCAFControl_Reader` 面色、圖層、材質、逐實例面色）、`wave12_notch` 局部側槽／多弧／頂點穿過、以及 `wave12_round` 平行非同軸圓柱。
+- [ ] **相切／非等高圓柱與斜向精確切削**：擴充方盒與圓柱相切邊界、局部深度偏心圓柱與斜向平面精確切削（保留解析曲面與共邊方向驗證）。
