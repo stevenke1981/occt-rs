@@ -6,15 +6,15 @@ A pure-Rust, zero-dependency, `#![forbid(unsafe_code)]` B-Rep CAD kernel replaci
 
 | Crate | OCCT Equivalent | Capabilities |
 | --- | --- | --- |
-| `occt-math` | `TKernel`, `TKMath` | `Point2`/`3`, `Vec2`/`3`, `Dir3`, `Ax1`/`Ax3`, `Trsf` (rigid, rotation, mirror, non-uniform scale, inverse, normal inverse-transpose), `BBox2`/`BBox3`, `Tolerance` |
+| `occt-math` | `TKernel`, `TKMath` | `Point2`/`3`, `Vec2`/`3`, `Dir3`, `Ax1`/`Ax3`, `Trsf` (rigid, rotation, mirror, non-uniform scale, inverse, normal inverse-transpose), `Quaternion` (`slerp`, `to_trsf`), `Mat3` (symmetric Jacobi eigensolver), `BBox2`/`BBox3`, `Tolerance` |
 | `occt-core` | `Standard_*`, `Geom` traits | `KernelError`, generational `Id<T>`/`Arena<T>`, `Curve3d`/`Curve2d`/`Surface` traits, `CurveDescriptor`/`SurfaceDescriptor`, `DescriptorCurve`/`DescriptorSurface`, `TransformedCurve3d`/`TransformedSurface`, shared Cox-de Boor NURBS data & evaluator, `TriangleMesh` |
-| `occt-geom` | `TKG2d`, `TKG3d` | `Line3d`, `Circle3d`, `Ellipse3d`, `TrimmedCurve3d`, `Line2d`, `Circle2d`, `BSplineCurve2d`, `Plane`, `Cylinder`, `Cone`, `Sphere`, `Torus`, `SurfaceOfLinearExtrusion`, `SurfaceOfRevolution`, NURBS `BSplineCurve3d`/`BSplineSurface` (Boehm knot insertion, rational circular arcs, split, Bézier degree elevation, isocurves, arc length, point interpolation, uniform abscissa, curve-curve extrema), projections, curvature/Frenet frame, line/plane/cylinder/sphere intersections |
-| `occt-topo` | `TKBRep`, `BRepCheck`, `TopExp` | Generational arena `BRepStore`, `Vertex`/`Edge`/`Wire`/`Face`/`Shell`/`Solid`/`Compound`, inner-shell validation, `validate_solid_geometry`, adjacency queries (`edge_faces`, `vertex_edges`), `TopExp` explorer, `make_polygon_wire`/`make_planar_face`, `solid_optimal_bbox`, immutable `transform_solid` (flipping face orientation on `det < 0`) |
-| `occt-prim` | `TKPrim`, `BRepOffsetAPI`, `BRepFilletAPI` | `MakeBox`, `MakePrism` (with holes), `MakeCylinder`, `MakeCone` (frustum & apex), `MakeSphere`, `MakeTorus`, `MakeRevol`, `MakeWedge`, `MakeLoft`, `MakePipe` (parallel-transport RMF), `MakeFilletBox`, `MakeChamferBox`, `MakeHollowBox` (`BREP_WITH_VOIDS`), `MakePlateWithHoles` (`bolt_plate`), `MakeRoundedRectPrism`, `MakeChamferPrism`, `MakeFilletPrism` (convex & concave corners) |
-| `occt-mesh` | `TKMesh`, `BRepGProp`, `BRepClass3d`, `BRepExtrema` | Adaptive surface tessellation, explicit `(nu, nv)` seam matching, Eberly polygon-with-holes ear clipping, exact-tetrahedron `MassProperties`, BVH-accelerated 3-ray point classification & minimum mesh-to-mesh distance, plane sectioning (`section_mesh_by_plane`), iterative BSP CSG (`Fuse`/`Cut`/`Common`), 27-neighbor vertex welding, T-junction healing, consistent winding repair, smooth normal recomputation |
-| `occt-io` | `TKSTEP`, `TKIGES`, `TKSTL`, `TKHLR` | ISO 10303-21 STEP AP214 writer & reader (`MANIFOLD_SOLID_BREP`, `BREP_WITH_VOIDS`, analytic surfaces/curves, rational & non-rational NURBS curves/surfaces, faceted `POLY_LOOP`), IGES 5.3 80-column writer & reader (Types `100`/`110`/`126`/`128`), orthographic/isometric SVG HLR & shaded projection renderer (`render_mesh_svg`, `render_contours_svg`), ASCII/binary STL, Wavefront OBJ |
-| `occt-bo` | `TKBO`, `ShapeUpgrade` | Mesh-backed boolean operations (`Fuse`/`Cut`/`Common`) reconstructed back into B-Rep `SolidId` with T-junction healing, signed-volume shell classification (`outer_shell` vs. cavity `inner_shells`), and `unify_same_domain` coplanar face merging |
-| `occt-rs` | Facade & CLI | Unified re-exports, watertight seam-matched `tessellate_solid` (incl. open circular arcs), `boolean_solids`, `solid_mass_properties`, closed-form `solid_analytic_properties`, `classify_point_in_solid`, `slice_solid_by_plane`, `solid_distance`, and zero-dep `occt-rs` CLI |
+| `occt-geom` | `TKG2d`, `TKG3d` | Analytic/2D/swept curves & surfaces (`Ellipse2d`), `OffsetCurve3d`/`OffsetSurface`, NURBS `BSplineCurve3d`/`BSplineSurface` (Boehm knot insertion, arcs, split, degree elevation, isocurves, arc length, curve & grid surface interpolation, uniform abscissa, curve-curve extrema), `BndLib` bounds, GL4 area quadrature, projections, curvature/Frenet, intersections |
+| `occt-topo` | `TKBRep`, `BRepCheck`, `TopExp` | Generational arena `BRepStore`, `Vertex`/`Edge`/`Wire`/`Face`/`Shell`/`Solid`/`Compound`, inner-shell validation, `validate_solid_geometry`, adjacency queries, `TopExp`, `make_polygon_wire`/`make_planar_face`, `solid_optimal_bbox`, `sew_faces` (`BRepBuilderAPI_Sewing`), `clone_solid`, immutable `transform_solid` |
+| `occt-prim` | `TKPrim`, `BRepOffsetAPI`, `BRepFilletAPI` | `MakeBox`, `MakePrism`, `MakeCylinder`, `MakeCone`, `MakeSphere`, `MakeTorus`, `MakeRevol`, `MakeWedge`, `MakeLoft`, `MakePipe` (RMF), `MakeFilletBox`, `MakeChamferBox`, `MakeHollowBox`, `MakePlateWithHoles` (`bolt_plate`), `MakeRoundedRectPrism`, `MakeChamferPrism`, `MakeFilletPrism`, `MakeHollowCylinder`, `MakeHelixSweep` |
+| `occt-mesh` | `TKMesh`, `BRepGProp`, `BRepClass3d`, `BRepExtrema` | Adaptive surface tessellation, explicit `(nu, nv)` seam matching, Eberly hole ear clipping, `MassProperties`, BVH-accelerated 3-ray classification, `raycast_closest`, `min_distance_between_meshes`, `section_mesh_by_plane`, `subdivide_mesh_midpoint`, iterative BSP CSG, vertex welding, T-junction healing, winding repair |
+| `occt-io` | `TKSTEP`, `TKIGES`, `TKSTL`, `TKHLR` | STEP AP214 writer & reader (`MANIFOLD_SOLID_BREP`, `BREP_WITH_VOIDS`, analytic + NURBS), IGES 5.3 80-col reader/writer (Types `100`/`110`/`126`/`128` + solid wireframe), HLR SVG renderer (Lambert shading + dashed hidden lines), DXF R12 CAM contour writer, STL/OBJ/PLY (ASCII & binary) |
+| `occt-bo` | `TKBO`, `ShapeUpgrade` | Mesh-backed booleans (`Fuse`/`Cut`/`Common`) reconstructed into B-Rep with cavity `inner_shells`, `unify_same_domain` coplanar merging, `boolean_meshes_to_solid_unified`, and half-space plane splitting (`split_mesh_by_plane`, `split_mesh_to_solids`) |
+| `occt-rs` | Facade & CLI | Unified re-exports, watertight seam-matched `tessellate_solid`, `boolean_solids_unified`, `split_solid_by_plane`, `solid_mass_properties`, closed-form `solid_analytic_properties`, `principal_properties`, `pick_solid`, `classify_point_in_solid`, `slice_solid_by_plane`, `solid_distance`, and zero-dep `occt-rs` CLI |
 
 ## Quick Start
 
@@ -44,6 +44,10 @@ cargo run -- box 10 20 30 box.step
 cargo run -- fillet-box 10 10 10 1.5 fillet.stl
 cargo run -- hollow-box 10 10 10 1.0 hollow.step
 cargo run -- bolt-plate 10 8 2 1.5 0.8 plate.step
+cargo run -- hollow-cyl 4 2 5 tube.step
+cargo run -- spring 3 0.35 1.2 2 spring.ply
+cargo run -- dxf-slice tube.step 2.5 tube.dxf
+cargo run -- principal tube.step
 cargo run -- slice plate.step 1.0 slice.svg
 cargo run -- render plate.step view.svg iso
 cargo run -- inspect box.step

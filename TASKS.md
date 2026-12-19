@@ -40,3 +40,14 @@
   - [x] Round 8: IGES 5.3 80-column writer & reader for Types `100`/`110`/`126`/`128` (`occt-io::iges`)
   - [x] Round 9: Orthographic/isometric SVG HLR renderer (`occt-io::svg`), split `occt-rs` integration tests, extend CLI (`bolt-plate`, `slice`, `render`)
   - [x] Round 10: Closed-form analytic `solid_analytic_properties` (`occt-rs::gprop`), Wave 6 E2E suite, file-size/`unsafe`/zero-dep audit, docs update & full verification gate
+- [x] Wave 7 (10-Round Deep OCCT Evolution & Modularization):
+  - [x] Round 1: `Quaternion` (`slerp`, `to_trsf`) & `Mat3` symmetric Jacobi eigensolver (`occt-math::mat`)
+  - [x] Round 2: `OffsetCurve3d`, `OffsetSurface`, and tensor-product `interpolate_bspline_surface` (`occt-geom::offsets`)
+  - [x] Round 3: `Ellipse2d`, `curve_bbox`/`curve2d_bbox`/`surface_bbox` (`BndLib`), and GL4 `surface_area_quadrature` (`occt-geom::bounds`)
+  - [x] Round 4: `sew_faces` (`BRepBuilderAPI_Sewing`) & `clone_solid` (`occt-topo::sewing`)
+  - [x] Round 5: `MakeHollowCylinder` & `MakeHelixSweep` (`occt-prim::mech`)
+  - [x] Round 6: `MeshBvh::raycast_closest`, `subdivide_mesh_midpoint`, `pick_solid`, and modularized `occt-mesh` tests
+  - [x] Round 7: Half-space `split_mesh_by_plane`/`split_solid_by_plane` & `boolean_solids_unified` (`occt-bo::clip`, `occt-rs`)
+  - [x] Round 8: PLY ASCII/binary LE I/O, DXF R12 CAM contour writer, IGES 5.3 solid wireframe export (`occt-io`)
+  - [x] Round 9: `principal_properties` (`GProp_PrincipalProps`), dashed hidden-line HLR SVG occlusion, CLI upgrades (`hollow-cyl`, `spring`, `dxf-slice`, `principal`, `.ply`, `.igs`)
+  - [x] Round 10: Wave 7 E2E suite (`wave7_e2e.rs`), line-count/`unsafe`/zero-dep audit, docs update & full verification gate
