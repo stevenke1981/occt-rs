@@ -5,6 +5,7 @@
 
 pub mod box_prism;
 pub mod curved;
+pub mod fasteners;
 pub mod fillet;
 pub mod fillet2d;
 pub mod mech;
@@ -14,6 +15,7 @@ pub mod sweep;
 
 pub use box_prism::{MakeBox, MakePrism};
 pub use curved::{MakeCone, MakeCylinder, MakeSphere, MakeTorus};
+pub use fasteners::{MakeFlange, MakeHexNut, MakeHexPrism};
 pub use fillet::{MakeChamferBox, MakeFilletBox, MakeHollowBox};
 pub use fillet2d::{MakeChamferPrism, MakeFilletPrism};
 pub use mech::{MakeHelixSweep, MakeHollowCylinder};
@@ -315,5 +317,32 @@ mod tests {
         let rs = validate_solid(&store, spring).expect("spring rep");
         assert!(rs.is_closed_manifold);
         assert_eq!(rs.euler_characteristic, 2);
+    }
+
+    #[test]
+    fn hex_prism_hex_nut_and_flange_topology() {
+        let mut store = BRepStore::new();
+        let hex = MakeHexPrism::new(Point3::ORIGIN, 2.0, 1.5)
+            .build(&mut store)
+            .expect("hex");
+        let rh = validate_solid(&store, hex).expect("hex rep");
+        assert!(rh.is_closed_manifold);
+        assert_eq!(rh.euler_characteristic, 2);
+
+        let nut = MakeHexNut::new(Point3::ORIGIN, 2.0, 1.0, 0.5)
+            .build(&mut store)
+            .expect("nut");
+        let rn = validate_solid(&store, nut).expect("nut rep");
+        assert!(rn.is_closed_manifold);
+        assert_eq!(rn.face_count, 9); // 6 hex walls + 1 bore + 2 caps
+        validate_solid_geometry(&store, nut, Tolerance::STANDARD).expect("nut geom");
+
+        let flange = MakeFlange::new(6.0, 2.0, 1.0, 4.0, 6, 0.5)
+            .build(&mut store)
+            .expect("flange");
+        let rf = validate_solid(&store, flange).expect("flange rep");
+        assert!(rf.is_closed_manifold);
+        assert_eq!(rf.face_count, 10); // 1 outer + 1 bore + 6 bolt holes + 2 caps
+        validate_solid_geometry(&store, flange, Tolerance::STANDARD).expect("flange geom");
     }
 }
