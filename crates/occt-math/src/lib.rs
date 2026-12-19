@@ -4,9 +4,11 @@
 //! and precision tolerances mirroring OCCT's `gp_*`, `Bnd_Box`, and `Precision`.
 
 pub mod bbox;
+pub mod mat;
 pub mod trsf;
 
 pub use bbox::{BBox2, BBox3};
+pub use mat::{Mat3, Quaternion};
 pub use trsf::Trsf;
 
 use std::ops::{Add, Div, Mul, Neg, Sub};
