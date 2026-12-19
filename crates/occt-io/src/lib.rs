@@ -41,6 +41,9 @@ pub use step_nurbs::{
     read_step_nurbs_curves, read_step_nurbs_surfaces, write_step_nurbs_curve,
     write_step_nurbs_surface,
 };
-pub use step_reader::{read_step_assembly, read_step_solid, read_step_solids};
+pub use step_reader::{
+    LayerItems, StepAssemblyAttributes, read_step_assembly, read_step_assembly_with_attributes,
+    read_step_solid, read_step_solids,
+};
 pub use stl::{read_stl_ascii, read_stl_binary, write_stl_ascii, write_stl_binary};
 pub use svg::{SvgOptions, ViewDir, render_contours_svg, render_mesh_svg};

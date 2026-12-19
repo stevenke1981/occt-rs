@@ -1,4 +1,5 @@
 //! Regularized solid operations without tessellation.
+mod blind;
 mod orthogonal;
 mod round;
 
@@ -18,9 +19,10 @@ fn unsupported(reason: &str) -> KernelError {
 /// input handle. Touching faces, edges and points alone have no common volume.
 ///
 /// Supports axis-aligned orthogonal polyhedra, plus selected vertical cylinder
-/// operations (coaxial cuts and through-drilling a rectangular box). Predicates
-/// use floating-point coordinates and the supplied spatial tolerance. Never
-/// falls back to tessellation. Unsupported intersections return an error.
+/// operations (coaxial cuts, blind holes, stepped coaxial unions, and
+/// through- or blind-drilling a rectangular box). Predicates use floating-point
+/// coordinates and the supplied spatial tolerance. Never falls back to
+/// tessellation. Unsupported intersections return an error.
 pub fn boolean_solids_exact(
     store: &mut BRepStore,
     a: SolidId,

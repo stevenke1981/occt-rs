@@ -1,13 +1,16 @@
 //! Resolve product definitions and context-dependent placements into a tree of
 //! occurrences. Shared part definitions keep a single local-space SolidId.
+use super::attrs::{StyleIndex, collect_attributes, unquote};
 use super::{
-    BRepStore, KernelResult, SolidId, StepDocument, StepEntity, StepLoader, parse_f64, parse_ref,
+    BRepStore, KernelResult, SolidId, StepDocument, StepEntity, StepLoader, parse_ref,
     parse_ref_list, parse_step, split_top_level_args,
 };
 use crate::step_units::{component, field, invalid};
 use occt_math::Trsf;
-use occt_topo::{Assembly, AssemblyNode, ColorRgb};
+use occt_topo::{Assembly, AssemblyNode, ColorRgb, FaceId};
 use std::collections::{HashMap, HashSet};
+
+pub use super::attrs::{LayerItems, StepAssemblyAttributes};
 
 /// Reads the product tree. Geometry and local translations are in millimetres.
 /// Supports explicit B-Rep representations and rigid item-defined placements.
@@ -15,21 +18,23 @@ pub fn read_step_assembly(input: &str, store: &mut BRepStore) -> KernelResult<As
     parse_step(input)?.load_assembly(store)
 }
 
+/// Reads the product tree along with presentation layers, materials, and face colors.
+pub fn read_step_assembly_with_attributes(
+    input: &str,
+    store: &mut BRepStore,
+) -> KernelResult<(Assembly, StepAssemblyAttributes)> {
+    parse_step(input)?.load_assembly_with_attributes(store)
+}
+
 fn reference(e: &StepEntity, i: usize) -> KernelResult<u64> {
     parse_ref(field(&split_top_level_args(&e.params), i)?)
 }
 
-fn name(raw: &str) -> String {
-    raw.strip_prefix('\'')
-        .and_then(|s| s.strip_suffix('\''))
-        .unwrap_or("")
-        .replace("''", "'")
-}
-
 struct Product {
     name: String,
-    rep: u64,
-    solids: Vec<(SolidId, Option<ColorRgb>)>,
+    reps: Vec<u64>,
+    solid_entities: HashSet<u64>,
+    solids: Vec<(u64, SolidId, Option<ColorRgb>)>,
     children: Vec<Occurrence>,
 }
 
@@ -37,6 +42,7 @@ struct Occurrence {
     name: String,
     child: u64,
     placement: Trsf,
+    context_ids: (u64, u64),
 }
 
 impl StepDocument {
@@ -61,23 +67,24 @@ impl StepDocument {
 
     /// Reads an assembly without re-parsing the STEP text.
     pub fn load_assembly(&self, store: &mut BRepStore) -> KernelResult<Assembly> {
+        Ok(self.load_assembly_with_attributes(store)?.0)
+    }
+
+    /// Reads an assembly and associated AP214 layers, materials, and face colors.
+    pub fn load_assembly_with_attributes(
+        &self,
+        store: &mut BRepStore,
+    ) -> KernelResult<(Assembly, StepAssemblyAttributes)> {
         let mut loader = StepLoader::new(self)?;
-        let mut products = HashMap::new();
+        let styles = StyleIndex::from_loader(&loader, &self.entities)?;
+        let mut products: HashMap<u64, Product> = HashMap::new();
         let mut order = Vec::new();
-        let mut placements = HashMap::new();
-        let mut solids = HashMap::new();
-        let mut colors = HashMap::new();
-        for e in &self.entities {
-            if e.entity_type == "STYLED_ITEM" {
-                let args = split_top_level_args(&e.params);
-                for style in parse_ref_list(field(&args, 1)?)? {
-                    if let Some(rgb) = color(&loader, style, 0)? {
-                        colors.insert(parse_ref(field(&args, 2)?)?, rgb);
-                        break;
-                    }
-                }
-            }
-        }
+        let mut placements: HashMap<u64, (u64, u64)> = HashMap::new();
+        let mut solids: HashMap<u64, SolidId> = HashMap::new();
+        let mut loaded_faces: HashMap<u64, FaceId> = HashMap::new();
+        let mut owned_reps: HashMap<u64, u64> = HashMap::new();
+        let mut extra_links: Vec<(u64, u64)> = Vec::new();
+
         for e in &self.entities {
             match e.entity_type.as_str() {
                 "SHAPE_DEFINITION_REPRESENTATION" => {
@@ -92,41 +99,37 @@ impl StepDocument {
                     let formation = loader.entity(reference(def, 2)?)?;
                     let prod = loader.entity(reference(formation, 2)?)?;
                     let args = split_top_level_args(&prod.params);
-                    let mut title = name(field(&args, 1)?);
+                    let mut title = unquote(field(&args, 1)?);
                     if title.is_empty() {
-                        title = name(field(&args, 0)?);
+                        title = unquote(field(&args, 0)?);
                     }
-                    let rep = loader.entity(reference(e, 1)?)?;
-                    let mut parts = Vec::new();
-                    for item in parse_ref_list(field(&split_top_level_args(&rep.params), 1)?)? {
-                        let ent = loader.entity(item)?;
-                        if matches!(
-                            ent.entity_type.as_str(),
-                            "MANIFOLD_SOLID_BREP" | "BREP_WITH_VOIDS"
-                        ) {
-                            let id = match solids.get(&item) {
-                                Some(&id) => id,
-                                None => {
-                                    let id = loader.load_solid(ent, store)?;
-                                    solids.insert(item, id);
-                                    id
-                                }
-                            };
-                            parts.push((id, colors.get(&item).copied()));
+                    let rep_id = reference(e, 1)?;
+                    owned_reps.insert(rep_id, def.id);
+                    let entry = products.entry(def.id).or_insert_with(|| {
+                        order.push(def.id);
+                        Product {
+                            name: title,
+                            reps: Vec::new(),
+                            solid_entities: HashSet::new(),
+                            solids: Vec::new(),
+                            children: Vec::new(),
                         }
+                    });
+                    if !entry.reps.contains(&rep_id) {
+                        entry.reps.push(rep_id);
                     }
-                    let p = Product {
-                        name: title,
-                        rep: rep.id,
-                        solids: parts,
-                        children: Vec::new(),
-                    };
-                    if products.insert(def.id, p).is_some() {
-                        return Err(invalid(
-                            "multiple shape representations per product are unsupported",
-                        ));
-                    }
-                    order.push(def.id);
+                    append_rep_solids(
+                        &mut loader,
+                        rep_id,
+                        &styles,
+                        store,
+                        &mut solids,
+                        &mut loaded_faces,
+                        entry,
+                    )?;
+                }
+                "SHAPE_REPRESENTATION_RELATIONSHIP" => {
+                    extra_links.push((reference(e, 2)?, reference(e, 3)?));
                 }
                 "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION" => {
                     let shape = loader.entity(reference(e, 1)?)?;
@@ -136,11 +139,32 @@ impl StepDocument {
                     {
                         return Err(invalid(format!("invalid placement occurrence #{usage}")));
                     }
-                    if placements.insert(usage, reference(e, 0)?).is_some() {
+                    if placements.insert(usage, (e.id, reference(e, 0)?)).is_some() {
                         return Err(invalid("duplicate assembly placement"));
                     }
                 }
                 _ => {}
+            }
+        }
+        for (r1, r2) in extra_links {
+            let (owner, target) = match (owned_reps.get(&r1), owned_reps.get(&r2)) {
+                (Some(&def), None) => (def, r2),
+                (None, Some(&def)) => (def, r1),
+                _ => continue,
+            };
+            if let Some(entry) = products.get_mut(&owner) {
+                if !entry.reps.contains(&target) {
+                    entry.reps.push(target);
+                }
+                append_rep_solids(
+                    &mut loader,
+                    target,
+                    &styles,
+                    store,
+                    &mut solids,
+                    &mut loaded_faces,
+                    entry,
+                )?;
             }
         }
         if self.entities.iter().any(|e| {
@@ -162,55 +186,115 @@ impl StepDocument {
             let args = split_top_level_args(&e.params);
             let parent = parse_ref(field(&args, 3)?)?;
             let child = parse_ref(field(&args, 4)?)?;
-            let child_rep = products
+            let child_reps = products
                 .get(&child)
                 .ok_or_else(|| invalid(format!("unknown child product #{child}")))?
-                .rep;
+                .reps
+                .clone();
             let group = products
                 .get_mut(&parent)
                 .ok_or_else(|| invalid(format!("unknown parent product #{parent}")))?;
-            let rel = *placements
+            let context_ids = *placements
                 .get(&e.id)
                 .ok_or_else(|| invalid(format!("missing placement for occurrence #{}", e.id)))?;
-            let placement = placement(&mut loader, rel, child_rep, group.rep)?;
+            let placement = placement(&mut loader, context_ids.1, &child_reps, &group.reps)?;
             group.children.push(Occurrence {
-                name: name(field(&args, 1)?),
+                name: unquote(field(&args, 1)?),
                 child,
                 placement,
+                context_ids,
             });
             children.insert(child);
         }
         let mut seen = HashSet::new();
         let mut budget = 100_000;
         let mut roots = Vec::new();
+        let mut instance_contexts = Vec::new();
         for id in order.into_iter().filter(|id| !children.contains(id)) {
             roots.push(expand(
                 &products,
+                &styles,
                 id,
+                None,
                 &mut Vec::new(),
                 &mut seen,
                 &mut budget,
+                &mut instance_contexts,
             )?);
         }
         if seen.len() != products.len() || roots.is_empty() {
             return Err(invalid("missing product roots or cyclic assembly"));
         }
-        if roots.len() == 1 && roots[0].solid.is_none() {
+        let product_solids: HashMap<u64, Vec<SolidId>> = products
+            .iter()
+            .map(|(&pid, p)| (pid, p.solids.iter().map(|&(_, sid, _)| sid).collect()))
+            .collect();
+        let attrs = collect_attributes(
+            &self.entities,
+            &styles,
+            &solids,
+            &loaded_faces,
+            &product_solids,
+            &instance_contexts,
+        );
+        let asm = if roots.len() == 1 && roots[0].solid.is_none() {
             let root = roots.remove(0);
-            Ok(Assembly {
+            Assembly {
                 name: root.name,
                 roots: root.children,
-            })
+            }
         } else {
-            Ok(Assembly {
+            Assembly {
                 name: "STEP".into(),
                 roots,
-            })
-        }
+            }
+        };
+        Ok((asm, attrs))
     }
 }
 
-fn placement(loader: &mut StepLoader<'_>, rel: u64, child: u64, parent: u64) -> KernelResult<Trsf> {
+fn append_rep_solids(
+    loader: &mut StepLoader<'_>,
+    rep_id: u64,
+    styles: &StyleIndex,
+    store: &mut BRepStore,
+    solids: &mut HashMap<u64, SolidId>,
+    loaded_faces: &mut HashMap<u64, FaceId>,
+    entry: &mut Product,
+) -> KernelResult<()> {
+    let rep = loader.entity(rep_id)?;
+    let args = split_top_level_args(&rep.params);
+    let Ok(items_raw) = field(&args, 1) else {
+        return Ok(());
+    };
+    for item in parse_ref_list(items_raw)? {
+        let ent = loader.entity(item)?;
+        if matches!(
+            ent.entity_type.as_str(),
+            "MANIFOLD_SOLID_BREP" | "BREP_WITH_VOIDS"
+        ) && entry.solid_entities.insert(item)
+        {
+            let id = match solids.get(&item) {
+                Some(&id) => id,
+                None => {
+                    let id = loader.load_solid(ent, store)?;
+                    solids.insert(item, id);
+                    loaded_faces.extend(loader.face_ids());
+                    id
+                }
+            };
+            entry.solids.push((item, id, styles.color_for(item, None)));
+        }
+    }
+    Ok(())
+}
+
+fn placement(
+    loader: &mut StepLoader<'_>,
+    rel: u64,
+    child_reps: &[u64],
+    parent_reps: &[u64],
+) -> KernelResult<Trsf> {
     let e = loader.entity(rel)?;
     let args = split_top_level_args(
         component(e, "REPRESENTATION_RELATIONSHIP")
@@ -230,21 +314,25 @@ fn placement(loader: &mut StepLoader<'_>, rel: u64, child: u64, parent: u64) -> 
     };
     let from = axis(first, 2)?;
     let to = axis(second, 3)?;
-    if (first, second) == (child, parent) {
+    if child_reps.contains(&first) && parent_reps.contains(&second) {
         Ok(Trsf::from_ax3_to_ax3(from, to))
-    } else if (first, second) == (parent, child) {
+    } else if parent_reps.contains(&first) && child_reps.contains(&second) {
         Ok(Trsf::from_ax3_to_ax3(to, from))
     } else {
         Err(invalid("placement refers to unrelated representations"))
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn expand(
     products: &HashMap<u64, Product>,
+    styles: &StyleIndex,
     id: u64,
+    context_ids: Option<(u64, u64)>,
     path: &mut Vec<u64>,
     seen: &mut HashSet<u64>,
     budget: &mut usize,
+    instance_contexts: &mut Vec<Option<(u64, u64)>>,
 ) -> KernelResult<AssemblyNode> {
     if path.contains(&id) || path.len() >= 128 || *budget == 0 {
         return Err(invalid("cyclic or oversized assembly tree"));
@@ -255,7 +343,16 @@ fn expand(
     let p = &products[&id];
     let mut children = Vec::new();
     for edge in &p.children {
-        let mut node = expand(products, edge.child, path, seen, budget)?;
+        let mut node = expand(
+            products,
+            styles,
+            edge.child,
+            Some(edge.context_ids),
+            path,
+            seen,
+            budget,
+            instance_contexts,
+        )?;
         node.local_transform = edge.placement;
         if !edge.name.is_empty() {
             node.name.clone_from(&edge.name);
@@ -269,42 +366,20 @@ fn expand(
         )));
     }
     if children.is_empty() && p.solids.len() == 1 {
-        let mut node = AssemblyNode::part(&p.name, p.solids[0].0, Trsf::IDENTITY);
-        node.color = p.solids[0].1;
+        let (step_id, solid, base_rgb) = p.solids[0];
+        let mut node = AssemblyNode::part(&p.name, solid, Trsf::IDENTITY);
+        node.color = styles.color_for(step_id, context_ids).or(base_rgb);
+        instance_contexts.push(context_ids);
         return Ok(node);
     }
     *budget = budget
         .checked_sub(p.solids.len())
         .ok_or_else(|| invalid("oversized assembly tree"))?;
-    for &(solid, rgb) in &p.solids {
+    for &(step_id, solid, base_rgb) in &p.solids {
         let mut part = AssemblyNode::part(&p.name, solid, Trsf::IDENTITY);
-        part.color = rgb;
+        part.color = styles.color_for(step_id, context_ids).or(base_rgb);
+        instance_contexts.push(context_ids);
         children.push(part);
     }
     Ok(AssemblyNode::group(&p.name, Trsf::IDENTITY, children))
-}
-
-fn color(loader: &StepLoader<'_>, id: u64, depth: usize) -> KernelResult<Option<ColorRgb>> {
-    if depth > 12 {
-        return Err(invalid("invalid style chain"));
-    }
-    let e = loader.entity(id)?;
-    let a = split_top_level_args(&e.params);
-    let refs = match e.entity_type.as_str() {
-        "COLOUR_RGB" => {
-            let channel = |i| parse_f64(field(&a, i)?, "RGB").map(|v| v as f32);
-            return Ok(Some(ColorRgb::new(channel(1)?, channel(2)?, channel(3)?)));
-        }
-        "PRESENTATION_STYLE_ASSIGNMENT" => parse_ref_list(field(&a, 0)?)?,
-        "SURFACE_STYLE_USAGE" | "FILL_AREA_STYLE_COLOUR" => vec![reference(e, 1)?],
-        "SURFACE_SIDE_STYLE" | "FILL_AREA_STYLE" => parse_ref_list(field(&a, 1)?)?,
-        "SURFACE_STYLE_FILL_AREA" => vec![reference(e, 0)?],
-        _ => return Ok(None),
-    };
-    for r in refs {
-        if let Some(rgb) = color(loader, r, depth + 1)? {
-            return Ok(Some(rgb));
-        }
-    }
-    Ok(None)
 }

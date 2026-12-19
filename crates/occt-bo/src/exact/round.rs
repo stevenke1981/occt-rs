@@ -1,9 +1,10 @@
 //! Analytic cylindrical intersections. Recognize complete finite primitives,
 //! never substitute the bounding box of an arbitrary model.
+use super::blind::{BlindHoleSpec, build_blind_hole_box};
 use super::{BooleanOp, disjoint, unsupported};
 use occt_core::{CurveDescriptor, KernelResult, SurfaceDescriptor};
 use occt_math::{Ax3, BBox3, Dir3, Point3, Tolerance};
-use occt_prim::{AxialHole, MakeCylinder, MakeHollowCylinder, MakePlateWithHoles};
+use occt_prim::{AxialHole, MakeCylinder, MakeHollowCylinder, MakePlateWithHoles, MakeRevol};
 use occt_topo::{BRepStore, Orientation, SolidId};
 use std::f64::consts::TAU;
 
@@ -172,11 +173,31 @@ pub(super) fn apply(
             let size = bb.size();
             vec![MakePlateWithHoles::new(bb.min, size.x, size.y, size.z, vec![hole]).build(s)?]
         }
+        BooleanOp::Cut if stock == a && c.lo > bb.min.z + eps && c.hi >= bb.max.z - eps => {
+            let spec = BlindHoleSpec {
+                cx: c.x,
+                cy: c.y,
+                radius: c.r,
+                z_floor: c.lo,
+                from_top: true,
+            };
+            vec![build_blind_hole_box(s, bb, spec, eps)?]
+        }
+        BooleanOp::Cut if stock == a && c.lo <= bb.min.z + eps && c.hi < bb.max.z - eps => {
+            let spec = BlindHoleSpec {
+                cx: c.x,
+                cy: c.y,
+                radius: c.r,
+                z_floor: c.hi,
+                from_top: false,
+            };
+            vec![build_blind_hole_box(s, bb, spec, eps)?]
+        }
         BooleanOp::Cut if c.id == a => remainder(s, c, lo, hi, eps)?,
         BooleanOp::Fuse if c.lo >= bb.min.z - eps && c.hi <= bb.max.z + eps => vec![stock],
         _ => {
             return Err(unsupported(
-                "only complete through-bores and contained cylinders are supported",
+                "only through-bores, single-end blind holes, and contained cylinders are supported",
             ));
         }
     };
@@ -234,8 +255,95 @@ fn coaxial(
         BooleanOp::Cut if lo <= a.lo + eps && hi >= a.hi - eps => Ok(vec![
             MakeHollowCylinder::new(a.frame(a.lo), a.r, b.r, a.hi - a.lo).build(s)?,
         ]),
+        BooleanOp::Cut if lo > a.lo + eps && hi >= a.hi - eps => {
+            coaxial_blind_cut(s, a, lo, b.r, true)
+        }
+        BooleanOp::Cut if lo <= a.lo + eps && hi < a.hi - eps => {
+            coaxial_blind_cut(s, a, hi, b.r, false)
+        }
+        BooleanOp::Cut => Err(unsupported("enclosed coaxial cavity")),
         BooleanOp::Fuse if a.r >= b.r && a.lo <= b.lo + eps && a.hi >= b.hi - eps => Ok(vec![a.id]),
         BooleanOp::Fuse if b.r >= a.r && b.lo <= a.lo + eps && b.hi >= a.hi - eps => Ok(vec![b.id]),
-        _ => Err(unsupported("stepped cylinders require a new profile")),
+        BooleanOp::Fuse => coaxial_fuse(s, a, b, eps),
     }
+}
+
+fn coaxial_blind_cut(
+    s: &mut BRepStore,
+    a: Cylinder,
+    z_floor: f64,
+    r_hole: f64,
+    from_top: bool,
+) -> KernelResult<Vec<SolidId>> {
+    let profile = if from_top {
+        [
+            [0.0, a.lo],
+            [a.r, a.lo],
+            [a.r, a.hi],
+            [r_hole, a.hi],
+            [r_hole, z_floor],
+            [0.0, z_floor],
+        ]
+    } else {
+        [
+            [r_hole, a.lo],
+            [a.r, a.lo],
+            [a.r, a.hi],
+            [0.0, a.hi],
+            [0.0, z_floor],
+            [r_hole, z_floor],
+        ]
+    };
+    let frame = Ax3 {
+        origin: Point3::new(a.x, a.y, 0.0),
+        ..Ax3::STANDARD
+    };
+    Ok(vec![MakeRevol::new(frame, &profile).build(s)?])
+}
+
+fn coaxial_fuse(
+    s: &mut BRepStore,
+    a: Cylinder,
+    b: Cylinder,
+    eps: f64,
+) -> KernelResult<Vec<SolidId>> {
+    let mut zs = vec![a.lo, a.hi, b.lo, b.hi];
+    zs.sort_by(f64::total_cmp);
+    zs.dedup_by(|p, q| (*p - *q).abs() <= eps);
+    let mut slabs: Vec<(f64, f64, f64)> = Vec::new();
+    for pair in zs.windows(2) {
+        let (z0, z1) = (pair[0], pair[1]);
+        let zm = 0.5 * (z0 + z1);
+        let ra = if zm > a.lo && zm < a.hi { a.r } else { 0.0 };
+        let rb = if zm > b.lo && zm < b.hi { b.r } else { 0.0 };
+        let r = ra.max(rb);
+        if r <= eps {
+            continue;
+        }
+        if let Some(last) = slabs.last_mut()
+            && (last.2 - r).abs() <= eps
+        {
+            last.1 = z1;
+        } else {
+            slabs.push((z0, z1, r));
+        }
+    }
+    let Some(&(z_first, _, _)) = slabs.first() else {
+        return Ok(vec![]);
+    };
+    let Some(&(_, z_last, _)) = slabs.last() else {
+        return Ok(vec![]);
+    };
+    let mut profile = Vec::with_capacity(slabs.len() * 2 + 2);
+    profile.push([0.0, z_first]);
+    for &(z0, z1, r) in &slabs {
+        profile.push([r, z0]);
+        profile.push([r, z1]);
+    }
+    profile.push([0.0, z_last]);
+    let frame = Ax3 {
+        origin: Point3::new(a.x, a.y, 0.0),
+        ..Ax3::STANDARD
+    };
+    Ok(vec![MakeRevol::new(frame, &profile).build(s)?])
 }

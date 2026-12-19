@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use occt_core::TriangleMesh;
 use occt_math::{BBox3, Point3, Tolerance, Vec3};
 
-const MAX_TJUNC_PASSES: usize = 16;
+const MAX_TJUNC_PASSES: usize = 64;
 
 /// Welds vertices within `tol.confusion` using 27-neighbor spatial cell hashing
 /// and discards zero-area / collapsed triangles.

@@ -15,7 +15,8 @@ pub fn write_step_assembly(store: &mut BRepStore, asm: &Assembly) -> KernelResul
 }
 
 /// Writes one hierarchy with local translations and geometry in the same unit.
-/// Equal solids with equal effective RGB share one product definition.
+/// Equal solids share one product definition; differing occurrence colors are
+/// emitted as `CONTEXT_DEPENDENT_OVER_RIDING_STYLED_ITEM` overrides.
 pub fn write_step_assembly_in_unit(
     store: &BRepStore,
     asm: &Assembly,
@@ -24,12 +25,18 @@ pub fn write_step_assembly_in_unit(
     let mut out = StepEmitter::new(unit);
     let ctx = out.context();
     let origin = out.axis2_placement(Ax3::STANDARD);
+    let mut color_states = HashMap::new();
+    for node in &asm.roots {
+        collect_solid_colors(node, None, &mut color_states);
+    }
     let mut writer = Writer {
         store,
         out,
         ctx,
         origin,
+        color_states,
         parts: HashMap::new(),
+        styled_items: Vec::new(),
     };
     let name = escape_step_string(if asm.name.trim().is_empty() {
         "occt_rs_assembly"
@@ -37,16 +44,69 @@ pub fn write_step_assembly_in_unit(
         &asm.name
     });
     writer.group(&name, &asm.roots, None, 0)?;
+    if !writer.styled_items.is_empty() {
+        let refs: Vec<String> = writer
+            .styled_items
+            .iter()
+            .map(|id| format!("#{id}"))
+            .collect();
+        writer.out.emit(&format!(
+            "MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',({}),#{})",
+            refs.join(","),
+            writer.ctx.context
+        ));
+    }
     Ok(finish(writer.out, &name))
 }
 
-type PartKey = (SolidId, Option<[u32; 3]>);
+#[derive(Clone, Copy)]
+enum SolidColorState {
+    Uniform(Option<ColorRgb>),
+    Mixed,
+}
+
+fn color_bits(color: Option<ColorRgb>) -> Option<[u32; 3]> {
+    color.map(|c| [c.r, c.g, c.b].map(f32::to_bits))
+}
+
+fn collect_solid_colors(
+    node: &AssemblyNode,
+    inherited: Option<ColorRgb>,
+    states: &mut HashMap<SolidId, SolidColorState>,
+) {
+    let color = node.color.or(inherited);
+    if let Some(solid) = node.solid {
+        states
+            .entry(solid)
+            .and_modify(|state| {
+                if let SolidColorState::Uniform(prev) = *state
+                    && color_bits(prev) != color_bits(color)
+                {
+                    *state = SolidColorState::Mixed;
+                }
+            })
+            .or_insert(SolidColorState::Uniform(color));
+    }
+    for child in &node.children {
+        collect_solid_colors(child, color, states);
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PartEntry {
+    product: Product,
+    shape: u64,
+    base_styled: Option<u64>,
+}
+
 struct Writer<'a> {
     store: &'a BRepStore,
     out: StepEmitter,
     ctx: StepContext,
     origin: u64,
-    parts: HashMap<PartKey, Product>,
+    color_states: HashMap<SolidId, SolidColorState>,
+    parts: HashMap<SolidId, PartEntry>,
+    styled_items: Vec<u64>,
 }
 
 fn invalid(detail: &str) -> KernelError {
@@ -84,15 +144,22 @@ impl Writer<'_> {
             items.push_str(&format!(",#{position}"));
             let title = escape_step_string(&node.name);
             let color = node.color.or(inherited);
-            let product = match node.solid {
-                Some(solid) if node.children.is_empty() => self.part(&title, solid, color)?,
+            let (product, override_style) = match node.solid {
+                Some(solid) if node.children.is_empty() => {
+                    let entry = self.part(&title, solid)?;
+                    let ov = entry
+                        .base_styled
+                        .zip(color)
+                        .map(|(base, c)| (entry.shape, base, c));
+                    (entry.product, ov)
+                }
                 Some(_) => return Err(invalid("a part cannot also contain child occurrences")),
-                None => self.group(&title, &node.children, color, depth + 1)?,
+                None => (self.group(&title, &node.children, color, depth + 1)?, None),
             };
-            children.push((title, product, position));
+            children.push((title, product, position, override_style));
         }
         let parent = self.out.product(self.ctx, name, &items, false);
-        for (title, child, pos) in children {
+        for (title, child, pos, override_style) in children {
             let usage = self.out.emit(&format!(
                 "NEXT_ASSEMBLY_USAGE_OCCURRENCE('occ_{pos}','{title}','',#{},#{},$)",
                 parent.definition, child.definition
@@ -105,53 +172,77 @@ impl Writer<'_> {
                 self.origin
             ));
             let relation=self.out.emit(&format!("(REPRESENTATION_RELATIONSHIP('','',#{},#{}) REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#{tr}) SHAPE_REPRESENTATION_RELATIONSHIP())",child.rep,parent.rep));
-            self.out.emit(&format!(
+            let cds = self.out.emit(&format!(
                 "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#{relation},#{link})"
             ));
+            if let Some((shape, base, c)) = override_style {
+                let assign = self.emit_style_assignment(c)?;
+                let ov = self.out.emit(&format!(
+                    "CONTEXT_DEPENDENT_OVER_RIDING_STYLED_ITEM('',(#{assign}),#{shape},#{base},(#{cds}))"
+                ));
+                self.styled_items.push(ov);
+            }
         }
         Ok(parent)
     }
 
-    fn part(
-        &mut self,
-        name: &str,
-        solid: SolidId,
-        color: Option<ColorRgb>,
-    ) -> KernelResult<Product> {
-        let key = (solid, color.map(|c| [c.r, c.g, c.b].map(f32::to_bits)));
-        if let Some(&part) = self.parts.get(&key) {
-            return Ok(part);
+    fn emit_style_assignment(&mut self, c: ColorRgb) -> KernelResult<u64> {
+        if ![c.r, c.g, c.b]
+            .iter()
+            .all(|v| v.is_finite() && (0.0..=1.0).contains(v))
+        {
+            return Err(invalid("RGB channels must be in [0,1]"));
+        }
+        let rgb = self
+            .out
+            .emit(&format!("COLOUR_RGB('',{:.9},{:.9},{:.9})", c.r, c.g, c.b));
+        let fill = self.out.emit(&format!("FILL_AREA_STYLE_COLOUR('',#{rgb})"));
+        let style = self.out.emit(&format!("FILL_AREA_STYLE('',(#{fill}))"));
+        let area = self.out.emit(&format!("SURFACE_STYLE_FILL_AREA(#{style})"));
+        let side = self.out.emit(&format!("SURFACE_SIDE_STYLE('',(#{area}))"));
+        let usage = self
+            .out
+            .emit(&format!("SURFACE_STYLE_USAGE(.BOTH.,#{side})"));
+        Ok(self
+            .out
+            .emit(&format!("PRESENTATION_STYLE_ASSIGNMENT((#{usage}))")))
+    }
+
+    fn part(&mut self, name: &str, solid: SolidId) -> KernelResult<PartEntry> {
+        if let Some(&entry) = self.parts.get(&solid) {
+            return Ok(entry);
         }
         let shape = self.out.emit_solid(self.store, solid, name)?;
-        let part = self
+        let product = self
             .out
             .product(self.ctx, name, &format!("#{},#{shape}", self.origin), true);
-        if let Some(c) = color {
-            if ![c.r, c.g, c.b].iter().all(|v| (0.0..=1.0).contains(v)) {
-                return Err(invalid("RGB channels must be in [0,1]"));
+        let state = self
+            .color_states
+            .get(&solid)
+            .copied()
+            .unwrap_or(SolidColorState::Uniform(None));
+        let base_styled = match state {
+            SolidColorState::Uniform(Some(c)) => {
+                let assign = self.emit_style_assignment(c)?;
+                let styled = self
+                    .out
+                    .emit(&format!("STYLED_ITEM('',(#{assign}),#{shape})"));
+                self.styled_items.push(styled);
+                None
             }
-            let rgb = self
-                .out
-                .emit(&format!("COLOUR_RGB('',{:.9},{:.9},{:.9})", c.r, c.g, c.b));
-            let fill = self.out.emit(&format!("FILL_AREA_STYLE_COLOUR('',#{rgb})"));
-            let style = self.out.emit(&format!("FILL_AREA_STYLE('',(#{fill}))"));
-            let area = self.out.emit(&format!("SURFACE_STYLE_FILL_AREA(#{style})"));
-            let side = self.out.emit(&format!("SURFACE_SIDE_STYLE('',(#{area}))"));
-            let usage = self
-                .out
-                .emit(&format!("SURFACE_STYLE_USAGE(.BOTH.,#{side})"));
-            let assign = self
-                .out
-                .emit(&format!("PRESENTATION_STYLE_ASSIGNMENT((#{usage}))"));
-            let styled = self
-                .out
-                .emit(&format!("STYLED_ITEM('',(#{assign}),#{shape})"));
-            self.out.emit(&format!(
-                "MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',(#{styled}),#{})",
-                self.ctx.context
-            ));
-        }
-        self.parts.insert(key, part);
-        Ok(part)
+            SolidColorState::Uniform(None) => None,
+            SolidColorState::Mixed => {
+                let base = self.out.emit(&format!("STYLED_ITEM('',(),#{shape})"));
+                self.styled_items.push(base);
+                Some(base)
+            }
+        };
+        let entry = PartEntry {
+            product,
+            shape,
+            base_styled,
+        };
+        self.parts.insert(solid, entry);
+        Ok(entry)
     }
 }

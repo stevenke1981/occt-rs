@@ -93,7 +93,7 @@ impl StepEmitter {
         let accuracy = 1e-7 / self.unit.millimetres();
         let angle = self.emit("(NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.))");
         let solid_angle = self.emit("(NAMED_UNIT(*) SI_UNIT($,.STERADIAN.) SOLID_ANGLE_UNIT())");
-        let uncertainty = self.emit(&format!("UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE({accuracy:.15E}),#{length},'distance_accuracy_value','')"));
+        let uncertainty = self.emit(&format!("UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE({accuracy:.16E}),#{length},'distance_accuracy_value','')"));
         let context = self.emit(&format!("(GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#{uncertainty})) GLOBAL_UNIT_ASSIGNED_CONTEXT((#{length},#{angle},#{solid_angle})) REPRESENTATION_CONTEXT('','3D'))"));
 
         StepContext {
@@ -166,7 +166,7 @@ impl StepEmitter {
     fn cartesian_point(&mut self, p: Point3) -> u64 {
         let mm = self.unit.millimetres();
         self.emit_args(format_args!(
-            "CARTESIAN_POINT('',({:.15E},{:.15E},{:.15E}))",
+            "CARTESIAN_POINT('',({:.16E},{:.16E},{:.16E}))",
             p.x / mm,
             p.y / mm,
             p.z / mm
@@ -176,7 +176,7 @@ impl StepEmitter {
     fn direction(&mut self, d: Dir3) -> u64 {
         let v = d.as_vec();
         self.emit_args(format_args!(
-            "DIRECTION('',({:.15E},{:.15E},{:.15E}))",
+            "DIRECTION('',({:.16E},{:.16E},{:.16E}))",
             v.x, v.y, v.z
         ))
     }
@@ -227,7 +227,7 @@ impl StepEmitter {
             Some(CurveDescriptor::Circle { frame, radius }) => {
                 let ax = self.axis2_placement(frame);
                 let radius = radius / self.unit.millimetres();
-                self.emit(&format!("CIRCLE('',#{ax},{radius:.15E})"))
+                self.emit(&format!("CIRCLE('',#{ax},{radius:.16E})"))
             }
             Some(CurveDescriptor::Ellipse {
                 frame,
@@ -238,7 +238,7 @@ impl StepEmitter {
                 let major_radius = major_radius / self.unit.millimetres();
                 let minor_radius = minor_radius / self.unit.millimetres();
                 self.emit(&format!(
-                    "ELLIPSE('',#{ax},{major_radius:.15E},{minor_radius:.15E})"
+                    "ELLIPSE('',#{ax},{major_radius:.16E},{minor_radius:.16E})"
                 ))
             }
             _ => {
@@ -298,7 +298,7 @@ impl StepEmitter {
             SurfaceDescriptor::Cylinder { frame, radius } => {
                 let ax = self.axis2_placement(frame);
                 let radius = radius / self.unit.millimetres();
-                self.emit(&format!("CYLINDRICAL_SURFACE('',#{ax},{radius:.15E})"))
+                self.emit(&format!("CYLINDRICAL_SURFACE('',#{ax},{radius:.16E})"))
             }
             SurfaceDescriptor::Cone {
                 frame,
@@ -308,13 +308,13 @@ impl StepEmitter {
                 let ax = self.axis2_placement(frame);
                 let ref_radius = ref_radius / self.unit.millimetres();
                 self.emit(&format!(
-                    "CONICAL_SURFACE('',#{ax},{ref_radius:.15E},{semi_angle:.15E})"
+                    "CONICAL_SURFACE('',#{ax},{ref_radius:.16E},{semi_angle:.16E})"
                 ))
             }
             SurfaceDescriptor::Sphere { frame, radius } => {
                 let ax = self.axis2_placement(frame);
                 let radius = radius / self.unit.millimetres();
-                self.emit(&format!("SPHERICAL_SURFACE('',#{ax},{radius:.15E})"))
+                self.emit(&format!("SPHERICAL_SURFACE('',#{ax},{radius:.16E})"))
             }
             SurfaceDescriptor::Torus {
                 frame,
@@ -325,7 +325,7 @@ impl StepEmitter {
                 let major_radius = major_radius / self.unit.millimetres();
                 let minor_radius = minor_radius / self.unit.millimetres();
                 self.emit(&format!(
-                    "TOROIDAL_SURFACE('',#{ax},{major_radius:.15E},{minor_radius:.15E})"
+                    "TOROIDAL_SURFACE('',#{ax},{major_radius:.16E},{minor_radius:.16E})"
                 ))
             }
             _ => {

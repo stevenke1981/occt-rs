@@ -14,10 +14,13 @@ use occt_topo::{
     VertexId, Wire, WireId,
 };
 
+mod attrs;
 mod tree;
 use crate::step::{StepDocument, StepEntity, parse_step};
 use crate::step_units::{Contexts, Units, invalid};
-pub use tree::read_step_assembly;
+pub use tree::{
+    LayerItems, StepAssemblyAttributes, read_step_assembly, read_step_assembly_with_attributes,
+};
 
 /// Parses an analytic ISO 10303-21 STEP AP214 B-Rep solid (`MANIFOLD_SOLID_BREP` or `BREP_WITH_VOIDS`)
 /// directly into a `BRepStore` using descriptor-backed evaluatable curves and surfaces.
@@ -135,6 +138,10 @@ impl<'a> StepLoader<'a> {
             self.units = units;
         }
     }
+    fn face_ids(&self) -> impl Iterator<Item = (u64, FaceId)> + '_ {
+        self.faces.iter().map(|(&k, &v)| (k, v))
+    }
+
     fn load_solid(&mut self, solid: &StepEntity, store: &mut BRepStore) -> KernelResult<SolidId> {
         self.use_units(
             self.contexts

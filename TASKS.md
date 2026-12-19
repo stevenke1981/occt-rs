@@ -89,3 +89,27 @@ Windows x86-64 MSVC, Intel Core i7-11800H, rustc 1.95.0. OCP and lib3mf were use
 | Slot seams | `multi_step_keeps_order_cavities_slots_and_later_errors` checks watertightness and centroid after reload. The README plate produced 311.028439 mm³ at default tessellation versus 310.867259 mm³ analytically. | PASS |
 | 3MF and CLI | lib3mf 2.5.0 strict mode reported no warnings and valid oriented meshes for six exports (two boxes, bracket, washer, sphere, plate directly and via STEP). ZIP CRC, XML and opposite edge pairing also checked. CLI regression covers invalid direction, recovery and preservation of both solids. | PASS |
 | Independent review | A separate Rust reviewer inspected the changes and repeated CLI, OCP and package checks, including the corrected slot seam, curved-face bounds and extreme direction scale. | PASS |
+
+## Wave 10
+
+階段提交 [16743de](https://github.com/stevenke1981/occt-rs/commit/16743de3801683aee376c77fd110e3d5e86475d7) 已推送至 `main`。每個階段結束時，將已驗證的項目連同證據移到驗收表，保留未完成項目和下一步驗收條件。
+
+### 未完成事項
+
+以下項目尚待外部環境具備 OCP 7.9.3.1 時執行即時交叉比對（本機目前 Python 環境未安裝 `OCP`）。
+
+- [ ] **OCP 即時交叉比對**：使用 [scripts/verify_ocp_interop.py](scripts/verify_ocp_interop.py) 於安裝 OCP 的環境重跑共用零件紅／藍個別顏色（`CONTEXT_DEPENDENT_OVER_RIDING_STYLED_ITEM`）、混合單位旋轉組裝、盲孔與階梯軸之 `STEPCAFControl_Reader` 與 `BRepCheck_Analyzer` 驗證。
+
+### 階段驗收
+
+| 目標 | 觀察與證據 | 狀態 |
+| --- | --- | --- |
+| 工作區 | `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`、`cargo doc --workspace --no-deps` 全數通過（97 項通過、0 項失敗、3 項手動計時預設略過）；最大 `.rs` 檔 `step_reader.rs` 790 行（`< 800`）、0 `unsafe`、9 個 crate / 0 外部依賴。 | PASS |
+| 組裝與單位 | [wave10_step.rs](crates/occt-rs/tests/wave10_step.rs) 7 項通過：覆蓋共用零件、巢狀旋轉和平移、繼承色、五種長度單位、混合表示與無效參照。先前 `16743de` 已以 OCP 7.9.3.1 驗收 3 實例共用定義（49,161.192 mm³）。 | PASS |
+| 共用零件個別顏色 | `step_asm.rs` 改以 `SolidId` 作為定義鍵值；不同實例顏色輸出單一 `MANIFOLD_SOLID_BREP` 與 `CONTEXT_DEPENDENT_OVER_RIDING_STYLED_ITEM` 覆寫。`shared_part_preserves_per_instance_colors_and_single_definition` 驗證紅／藍／無色三實例往返共用單一 `SolidId`，保留個別顏色、名稱與座標。 | PASS |
+| 多重表示與屬性 | `step_reader/tree.rs` 與 `step_reader/attrs.rs` 支援單一產品多個形狀表示並依實體 ID 去重（不重複計入實體），新增 `read_step_assembly_with_attributes` 擷取 `ADVANCED_FACE` 面色、覆寫色、`PRESENTATION_LAYER_ASSIGNMENT` 圖層與 `MATERIAL_DESIGNATION` 材質。`multiple_product_representations_and_attributes_do_not_duplicate` 通過。 | PASS |
+| STEP 精度與混合單位 | `step_brep.rs` 浮點輸出精度由 `{:.15E}` 升級至 `{:.16E}`（17 位有效十進位數字，完整往返 IEEE 754 `f64`）。`adjacent_float_thin_box_roundtrips_in_millimetres` 驗證 `1e12` 相鄰浮點薄盒往返不塌縮；`mixed_unit_rotated_assembly_inch_parent_mm_child` 驗證父英吋、子毫米旋轉組裝世界座標、半徑（5 mm）與體積正確。 | PASS |
+| 精確布林 | [wave10_boolean.rs](crates/occt-rs/tests/wave10_boolean.rs) 7 項通過：新增 `exact/blind.rs` 支援方盒頂／底單端盲孔，`exact/round.rs` 擴充同軸盲孔與不同半徑階梯軸／凸緣聯集（以 `MakeRevol` 產生精確 `Plane` + `Cylinder`，無網格回退；封閉同軸內腔回傳 `UnsupportedOperation`）。先前 `16743de` 已以 OCP 比對 10 個正交／通孔／同軸案例（差異 `< 1e-7`）。 | PASS |
+| 一般相交與大模型 | [wave10_general.rs](crates/occt-rs/tests/wave10_general.rs) 3 項通過：覆蓋斜向平面截切橢圓與水密分割、圓柱穿越側壁（並修正 `occt-mesh/src/repair.rs` `MAX_TJUNC_PASSES` 16 → 64 消除長直線 T-junction 裂縫）、以及非同軸正交圓柱交線追蹤與 Steinmetz 體積。 | PASS |
+| 效能量測與可重現腳本 | Windows x86-64 MSVC，i7-11800H，rustc 1.95.0。`cargo test -p occt-rs --release --test wave10_timing -- --ignored --nocapture`：固定 STEP 單盒文字 16-digit（9,254 B）`195,365 ns/op` vs 15-digit（9,104 B）`183,270 ns/op`；`exact cut` `341,140 ns/op` vs `mesh unified cut` `1,095,700 ns/op`；12-step 偏移梳狀正交差集（`49×49×27 = 64,827` 單元，12 實體、101 面）耗時 `62.23 ms`，暫不急需稀疏分割。新增選用 [scripts/verify_ocp_interop.py](scripts/verify_ocp_interop.py) 維持 Rust 工作區零外部依賴。 | PASS |
+| 獨立複查 | `16743de` 階段已複查組裝、單位與布林；本輪額外確認並修復 `{:.15E}` 相鄰浮點碰撞與 `MAX_TJUNC_PASSES` 裂縫。 | PASS |
