@@ -6,6 +6,7 @@
 pub mod box_prism;
 pub mod curved;
 pub mod fillet;
+pub mod fillet2d;
 pub mod plate;
 pub mod revol;
 pub mod sweep;
@@ -13,6 +14,7 @@ pub mod sweep;
 pub use box_prism::{MakeBox, MakePrism};
 pub use curved::{MakeCone, MakeCylinder, MakeSphere, MakeTorus};
 pub use fillet::{MakeChamferBox, MakeFilletBox, MakeHollowBox};
+pub use fillet2d::{MakeChamferPrism, MakeFilletPrism};
 pub use plate::{AxialHole, MakePlateWithHoles, MakeRoundedRectPrism};
 pub use revol::MakeRevol;
 pub use sweep::{MakeLoft, MakePipe, MakeWedge};
@@ -252,5 +254,38 @@ mod tests {
         assert!(r_r.is_closed_manifold);
         assert_eq!(r_r.euler_characteristic, 2);
         validate_solid_geometry(&store, rrect, Tolerance::STANDARD).expect("rrect geom");
+    }
+
+    #[test]
+    fn chamfer_and_fillet_l_shape_prism_topology() {
+        let mut store = BRepStore::new();
+        let l_shape = [
+            [0.0, 0.0],
+            [6.0, 0.0],
+            [6.0, 2.0],
+            [2.0, 2.0],
+            [2.0, 6.0],
+            [0.0, 6.0],
+        ];
+        let chamfer = MakeChamferPrism::new(&l_shape, 3.0, 0.3)
+            .build(&mut store)
+            .expect("chamfer prism");
+        let r_c = validate_solid(&store, chamfer).expect("chamfer rep");
+        assert!(r_c.is_closed_manifold);
+        assert_eq!(r_c.euler_characteristic, 2);
+        validate_solid_geometry(&store, chamfer, Tolerance::STANDARD).expect("chamfer geom");
+
+        let fillet = MakeFilletPrism::new(&l_shape, 3.0, 0.4)
+            .build(&mut store)
+            .expect("fillet prism");
+        let r_f = validate_solid(&store, fillet).expect("fillet rep");
+        assert!(
+            r_f.is_closed_manifold,
+            "open={} nm={}",
+            r_f.open_edges, r_f.non_manifold_edges
+        );
+        assert_eq!(r_f.face_count, 14); // 6 cylinder corners (5 convex + 1 concave) + 6 walls + 2 caps
+        assert_eq!(r_f.euler_characteristic, 2);
+        validate_solid_geometry(&store, fillet, Tolerance::STANDARD).expect("fillet geom");
     }
 }

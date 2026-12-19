@@ -144,7 +144,7 @@ fn record_closed_wire_segments(
     let wire = store.wire(wire_id)?;
     for oe in &wire.edges {
         let edge = store.edge(oe.id)?;
-        if !edge.is_degenerated && edge.start == edge.end && edge.curve.is_some() {
+        if !edge.is_degenerated && edge.curve.is_some() {
             edge_segments
                 .entry(oe.id)
                 .and_modify(|cur| *cur = (*cur).max(nu))
@@ -167,8 +167,11 @@ fn sample_wire_loop(
         if edge.is_degenerated {
             continue;
         }
-        if edge.start == edge.end
-            && let Some(curve) = &edge.curve
+        if let Some(curve) = &edge.curve
+            && !matches!(
+                curve.descriptor(),
+                Some(occt_core::CurveDescriptor::Line { .. })
+            )
         {
             let segs = edge_segments
                 .get(&oe.id)
