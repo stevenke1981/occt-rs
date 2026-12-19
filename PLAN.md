@@ -6,12 +6,12 @@
 
 | OCCT C++ Toolkit | `occt-rs` Crate | Responsibility |
 | --- | --- | --- |
-| `TKernel`, `TKMath` (`gp_*`, `Bnd_*`, `Precision`) | `crates/occt-math` | `Point2`/`Point3`, `Vec2`/`Vec3`, `Dir3`, `Ax1`/`Ax3`, `Trsf`, `Quaternion`, `Mat3` (Jacobi eigen), `BBox2`/`BBox3`, `Tolerance` |
+| `TKernel`, `TKMath` (`gp_*`, `Bnd_*`, `Precision`) | `crates/occt-math` | `Point2`/`Point3`, `Vec2`/`Vec3`, `Dir3`, `Ax1`/`Ax3`, `Trsf` (`from_ax3_to_ax3`), `Quaternion`, `Mat3` (Jacobi eigen), Brent/golden/Gauss solvers, `BBox2`/`BBox3`, `Tolerance` |
 | `Standard_*`, shared interfaces | `crates/occt-core` | `KernelError` (`#[non_exhaustive]`), generational `Id<T>` + `Arena<T>`, `Curve3d`/`Curve2d`/`Surface` traits, descriptors, shared NURBS evaluator, `TriangleMesh` |
-| `TKG2d`, `TKG3d` (`Geom_*`, `Geom2d_*`) | `crates/occt-geom` | Analytic/2D/swept/offset curves & surfaces, NURBS `BSplineCurve3d`/`BSplineSurface` (interpolation, split, degree elevation, Boehm, projection), `BndLib`, GL4 quadrature |
-| `TKBRep`, `TKTopAlgo`, `TKPrim` | `crates/occt-topo`, `crates/occt-prim` | Arena B-Rep, `TopExp`, `sew_faces`, `clone_solid`, validation, `MakeBox`/`Prism`/`Cylinder`/`Cone`/`Sphere`/`Torus`/`Revol`/`Wedge`/`Loft`/`Pipe`/`Fillet`/`Chamfer`/`Hollow`/`Plate`/`Helix` |
-| `TKMesh`, `TKSTEP`, `TKIGES`, `TKSTL`, `TKHLR`, `TKBO` | `crates/occt-mesh`, `crates/occt-io`, `crates/occt-bo` | Adaptive tessellator, BVH raycast/distance/classify, midpoint subdivision, plane sectioning/splitting, BSP booleans + `unify_same_domain`, STEP AP214, IGES 5.3, DXF R12, HLR dashed SVG, STL/OBJ/PLY |
-| Unified Facade & CLI | `crates/occt-rs` | Re-exports, watertight seam-matched tessellation, closed-form & principal `GProp`, `pick_solid`, `slice_solid_by_plane`, `split_solid_by_plane`, `solid_distance`, zero-dep CLI |
+| `TKG2d`, `TKG3d`, `IntPatch` | `crates/occt-geom` | Analytic/conic/2D/swept/offset/trimmed curves & surfaces, NURBS (interp, least-squares fit, split, elevate, Boehm), `BndLib`, GL4 quadrature, `IntSS` marching |
+| `TKBRep`, `TKTopAlgo`, `TKPrim`, `XCAF` | `crates/occt-topo`, `crates/occt-prim` | Arena B-Rep, `TopExp`, `sew_faces`, `clone_solid`, `Assembly` tree, validation, full analytic + mechanical primitive suite (`Flange`, `HexNut`, `Helix`, `FilletPrism`) |
+| `TKMesh`, `TKSTEP`, `TKIGES`, `TKSTL`, `TKHLR`, `TKBO` | `crates/occt-mesh`, `crates/occt-io`, `crates/occt-bo` | Adaptive tessellator, BVH raycast/distance/classify, SAT clash, Taubin smooth, multi-boolean/split/offset shell, STEP AP214/assembly, IGES 5.3, glTF 2.0, DXF R12, HLR dashed SVG, STL/OBJ/PLY |
+| Unified Facade & CLI | `crates/occt-rs` | Re-exports, watertight tessellation, closed-form & principal `GProp`, `pick_solid`, `check_solids_interference`, `solid_deviation`, `slice`/`split_solid_by_plane`, zero-dep CLI |
 
 ## 2. Multi-Agent Worktree Execution Plan
 

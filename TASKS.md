@@ -51,3 +51,14 @@
   - [x] Round 8: PLY ASCII/binary LE I/O, DXF R12 CAM contour writer, IGES 5.3 solid wireframe export (`occt-io`)
   - [x] Round 9: `principal_properties` (`GProp_PrincipalProps`), dashed hidden-line HLR SVG occlusion, CLI upgrades (`hollow-cyl`, `spring`, `dxf-slice`, `principal`, `.ply`, `.igs`)
   - [x] Round 10: Wave 7 E2E suite (`wave7_e2e.rs`), line-count/`unsafe`/zero-dep audit, docs update & full verification gate
+- [x] Wave 8 (10-Round Assemblies, Solvers, IntSS, Mechanical CAD & glTF):
+  - [x] Round 1: `brent_root`, `golden_section_min`, `solve_linear_nxn` (`occt-math::solver`), and `Trsf::from_ax3_to_ax3`
+  - [x] Round 2: `Parabola3d`, `Hyperbola3d`, `fit_bspline_curve_least_squares` (`occt-geom::conics`), deduplicated `solve_linear_system`
+  - [x] Round 3: `RectangularTrimmedSurface` & `intersect_surfaces_march` (`IntSS` local Newton + periodic wrap) (`occt-geom::trimmed`)
+  - [x] Round 4: XCAF-style `Assembly`/`AssemblyNode`/`ColorRgb` tree & `build_compound` (`occt-topo::assembly`)
+  - [x] Round 5: `MakeHexPrism`, `MakeHexNut`, and `MakeFlange` (`occt-prim::fasteners`)
+  - [x] Round 6: SAT `meshes_intersect`, `mesh_deviation`, and `smooth_mesh_taubin` (`occt-mesh::analyze`)
+  - [x] Round 7: `fuse_all_meshes`, `cut_all_meshes`, and `offset_mesh_shell` (`occt-bo::multi`)
+  - [x] Round 8: Zero-dep glTF 2.0 embedded Base64 writer (`occt-io::gltf`) & multi-part STEP AP214 assembly exporter (`occt-io::step_asm`)
+  - [x] Round 9: Split `occt-geom/src/lib.rs` tests into `tests/geom_tests.rs`, expose `check_solids_interference`/`solid_deviation`, extend CLI (`hex-nut`, `flange`, `collide`, `.gltf`)
+  - [x] Round 10: Wave 8 E2E suite (`wave8_e2e.rs`), line-count/`unsafe`/zero-dep audit, docs update & full verification gate
