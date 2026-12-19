@@ -3,11 +3,13 @@
 //! Pure-Rust B-Rep topology data structures, generational arena storage,
 //! transforms, and Euler/manifold validation replacing Open CASCADE `TKBRep` and `BRepCheck_*`.
 
+pub mod explore;
 pub mod store;
 pub mod transform;
 pub mod types;
 pub mod validate;
 
+pub use explore::{TopExp, make_planar_face, make_polygon_wire, solid_optimal_bbox};
 pub use store::BRepStore;
 pub use transform::{reverse_shell_orientation, transform_solid};
 pub use types::{
@@ -208,5 +210,40 @@ mod tests {
         assert!(!rep.is_closed_manifold);
         assert_eq!(rep.open_edges, 3);
         assert!(validate_solid_geometry(&store, solid, Tolerance::STANDARD).is_err());
+    }
+
+    #[test]
+    fn top_exp_make_face_and_optimal_bbox() {
+        let mut store = BRepStore::new();
+        let outer = make_polygon_wire(
+            &mut store,
+            &[
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(4.0, 0.0, 0.0),
+                Point3::new(4.0, 4.0, 0.0),
+                Point3::new(0.0, 4.0, 0.0),
+            ],
+        )
+        .expect("outer");
+        let hole = make_polygon_wire(
+            &mut store,
+            &[
+                Point3::new(1.0, 1.0, 0.0),
+                Point3::new(3.0, 1.0, 0.0),
+                Point3::new(3.0, 3.0, 0.0),
+                Point3::new(1.0, 3.0, 0.0),
+            ],
+        )
+        .expect("hole");
+        let fid = make_planar_face(&mut store, outer, vec![hole]).expect("face");
+        let sh = store.add_shell(Shell::new(vec![Oriented::forward(fid)], false));
+        let sol = store.add_solid(Solid::new(sh, Vec::new()));
+        let exp = TopExp::from_solid(&store, sol).expect("exp");
+        assert_eq!(exp.faces.len(), 1);
+        assert_eq!(exp.wires.len(), 2);
+        assert_eq!(exp.edges.len(), 8);
+        assert_eq!(exp.vertices.len(), 8);
+        let bb = solid_optimal_bbox(&store, sol).expect("bbox");
+        assert_eq!(bb.max, Point3::new(4.0, 4.0, 0.0));
     }
 }
