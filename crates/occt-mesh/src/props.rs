@@ -167,45 +167,45 @@ pub(crate) fn ray_intersects_triangle(
     t > eps
 }
 
-/// Closest squared distance from point `p` to triangle `(a, b, c)` (Ericson, RTCD).
-pub(crate) fn point_triangle_dist_sq(p: Point3, a: Point3, b: Point3, c: Point3) -> f64 {
+/// Closest point on triangle `(a, b, c)` to point `p` (Ericson, RTCD).
+pub(crate) fn closest_point_on_triangle(p: Point3, a: Point3, b: Point3, c: Point3) -> Point3 {
     let ab = b - a;
     let ac = c - a;
     let ap = p - a;
     let d1 = ab.dot(ap);
     let d2 = ac.dot(ap);
     if d1 <= 0.0 && d2 <= 0.0 {
-        return ap.norm_squared();
+        return a;
     }
     let bp = p - b;
     let d3 = ab.dot(bp);
     let d4 = ac.dot(bp);
     if d3 >= 0.0 && d4 <= d3 {
-        return bp.norm_squared();
+        return b;
     }
     let vc = d1 * d4 - d3 * d2;
     if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
         let v = d1 / (d1 - d3);
-        return (a + ab * v - p).norm_squared();
+        return a + ab * v;
     }
     let cp = p - c;
     let d5 = ab.dot(cp);
     let d6 = ac.dot(cp);
     if d6 >= 0.0 && d5 <= d6 {
-        return cp.norm_squared();
+        return c;
     }
     let vb = d5 * d2 - d1 * d6;
     if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
         let w = d2 / (d2 - d6);
-        return (a + ac * w - p).norm_squared();
+        return a + ac * w;
     }
     let va = d3 * d6 - d5 * d4;
     if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
         let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
-        return (b + (c - b) * w - p).norm_squared();
+        return b + (c - b) * w;
     }
     let denom = 1.0 / (va + vb + vc);
     let v = vb * denom;
     let w = vc * denom;
-    (a + ab * v + ac * w - p).norm_squared()
+    a + ab * v + ac * w
 }

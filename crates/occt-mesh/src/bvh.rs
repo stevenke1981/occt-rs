@@ -159,9 +159,17 @@ impl<'a> MeshBvh<'a> {
     /// Returns the squared distance from `query` to the closest triangle on the mesh.
     #[must_use]
     pub fn min_distance_squared(&self, query: Point3) -> f64 {
+        self.closest_point(query)
+            .map_or(f64::INFINITY, |(_, d2)| d2)
+    }
+
+    /// Returns `(closest_point, squared_distance)` on the mesh to `query`.
+    #[must_use]
+    pub fn closest_point(&self, query: Point3) -> Option<(Point3, f64)> {
         if self.nodes.is_empty() {
-            return f64::INFINITY;
+            return None;
         }
+        let mut best: Option<(Point3, f64)> = None;
         let mut best_sq = f64::INFINITY;
         let mut stack = vec![(0usize, point_bbox_dist_sq(query, &self.nodes[0].bbox))];
         while let Some((ni, bound_sq)) = stack.pop() {
@@ -193,19 +201,21 @@ impl<'a> MeshBvh<'a> {
                 let end = node.left_or_first + node.count;
                 for &ti in &self.tri_indices[node.left_or_first..end] {
                     let [a, b, c] = self.mesh.indices[ti];
-                    let d2 = crate::props::point_triangle_dist_sq(
+                    let cp = crate::props::closest_point_on_triangle(
                         query,
                         self.mesh.positions[a as usize],
                         self.mesh.positions[b as usize],
                         self.mesh.positions[c as usize],
                     );
+                    let d2 = cp.distance_squared(query);
                     if d2 < best_sq {
                         best_sq = d2;
+                        best = Some((cp, d2));
                     }
                 }
             }
         }
-        best_sq
+        best
     }
 }
 

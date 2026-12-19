@@ -19,15 +19,40 @@ use std::collections::HashMap;
 use std::f64::consts::TAU;
 
 use occt_core::{KernelResult, SurfaceDescriptor, TessellationParams, TriangleMesh};
-use occt_math::{Point3, Tolerance};
+use occt_math::{Dir3, Point3, Tolerance};
 use occt_mesh::{
     MassProperties, PointClassification, SurfaceTessellator, classify_point_in_mesh,
-    compute_mass_properties,
+    compute_mass_properties, min_distance_between_meshes, section_mesh_by_plane,
 };
 use occt_topo::{BRepStore, EdgeId, Orientation, SolidId, WireId};
 
 pub use occt_bo::BooleanOp;
 pub use occt_topo::transform_solid;
+
+/// Slices a B-Rep solid with a plane `(origin, normal)`, returning stitched contour polylines.
+pub fn slice_solid_by_plane(
+    store: &BRepStore,
+    solid_id: SolidId,
+    origin: Point3,
+    normal: Dir3,
+    params: TessellationParams,
+    tol: Tolerance,
+) -> KernelResult<Vec<Vec<Point3>>> {
+    let mesh = tessellate_solid(store, solid_id, params)?;
+    Ok(section_mesh_by_plane(&mesh, origin, normal, tol))
+}
+
+/// Computes the minimum Euclidean distance and closest point pair `(p_a, p_b, dist)` between two solids.
+pub fn solid_distance(
+    store: &BRepStore,
+    solid_a: SolidId,
+    solid_b: SolidId,
+    params: TessellationParams,
+) -> KernelResult<(Point3, Point3, f64)> {
+    let mesh_a = tessellate_solid(store, solid_a, params)?;
+    let mesh_b = tessellate_solid(store, solid_b, params)?;
+    min_distance_between_meshes(&mesh_a, &mesh_b)
+}
 
 /// Executes a boolean operation (`Fuse`, `Cut`, `Common`) on two B-Rep solids and returns
 /// the resulting reconstructed B-Rep `SolidId`.

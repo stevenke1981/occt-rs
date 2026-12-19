@@ -8,6 +8,7 @@ pub mod csg;
 pub mod polygon;
 pub mod props;
 pub mod repair;
+pub mod section;
 
 pub use bvh::MeshBvh;
 pub use csg::{BooleanOp, boolean_mesh};
@@ -16,6 +17,9 @@ pub use props::{
 };
 pub use repair::{
     fix_consistent_winding, recompute_vertex_normals, resolve_t_junctions, weld_mesh_vertices,
+};
+pub use section::{
+    contour_area_2d, contour_perimeter, min_distance_between_meshes, section_mesh_by_plane,
 };
 
 use std::collections::HashMap;
@@ -662,5 +666,67 @@ mod tests {
             classify_point_in_mesh(&fixed, Point3::new(1.0, 1.0, 1.0), Tolerance::STANDARD),
             PointClassification::Inside
         );
+    }
+
+    #[test]
+    fn section_plane_and_min_distance_between_meshes() {
+        let make_box = |x0: f64, y0: f64, z0: f64, x1: f64, y1: f64, z1: f64| TriangleMesh {
+            positions: vec![
+                Point3::new(x0, y0, z0),
+                Point3::new(x1, y0, z0),
+                Point3::new(x1, y1, z0),
+                Point3::new(x0, y1, z0),
+                Point3::new(x0, y0, z1),
+                Point3::new(x1, y0, z1),
+                Point3::new(x1, y1, z1),
+                Point3::new(x0, y1, z1),
+            ],
+            normals: vec![Vec3::Z; 8],
+            indices: vec![
+                [0, 2, 1],
+                [0, 3, 2],
+                [4, 5, 6],
+                [4, 6, 7],
+                [0, 1, 5],
+                [0, 5, 4],
+                [2, 3, 7],
+                [2, 7, 6],
+                [1, 2, 6],
+                [1, 6, 5],
+                [3, 0, 4],
+                [3, 4, 7],
+            ],
+        };
+        let box_a = make_box(0.0, 0.0, 0.0, 4.0, 3.0, 2.0);
+        let loops = section_mesh_by_plane(
+            &box_a,
+            Point3::new(0.0, 0.0, 1.0),
+            Dir3::Z,
+            Tolerance::STANDARD,
+        );
+        assert_eq!(loops.len(), 1);
+        let area = contour_area_2d(&loops[0], Dir3::Z);
+        let perim = contour_perimeter(&loops[0], true);
+        assert!((area - 12.0).abs() < 1e-9, "area={area}");
+        assert!((perim - 14.0).abs() < 1e-9, "perim={perim}");
+
+        let sphere = SurfaceTessellator::tessellate_surface(
+            &UnitSphere,
+            false,
+            TessellationParams::default(),
+        )
+        .expect("sphere");
+        let s_loops = section_mesh_by_plane(&sphere, Point3::ORIGIN, Dir3::Z, Tolerance::STANDARD);
+        assert_eq!(s_loops.len(), 1);
+        let s_area = contour_area_2d(&s_loops[0], Dir3::Z);
+        assert!(
+            (s_area - std::f64::consts::PI).abs() < 0.08,
+            "s_area={s_area}"
+        );
+
+        let box_b = make_box(7.0, 0.0, 0.0, 9.0, 3.0, 2.0);
+        let (pa, pb, dist) = min_distance_between_meshes(&box_a, &box_b).expect("distance");
+        assert!((dist - 3.0).abs() < 1e-9, "dist={dist}");
+        assert!((pa.x - 4.0).abs() < 1e-9 && (pb.x - 7.0).abs() < 1e-9);
     }
 }
