@@ -1,0 +1,16 @@
+[package]
+name = "occt-bo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+occt-core = { path = "../occt-core" }
+occt-geom = { path = "../occt-geom" }
+occt-math = { path = "../occt-math" }
+occt-mesh = { path = "../occt-mesh" }
+occt-topo = { path = "../occt-topo" }
+
+[lints]
+workspace = true

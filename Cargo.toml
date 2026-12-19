@@ -8,6 +8,7 @@ members = [
     "crates/occt-prim",
     "crates/occt-mesh",
     "crates/occt-io",
+    "crates/occt-bo",
     "crates/occt-rs",
 ]
 

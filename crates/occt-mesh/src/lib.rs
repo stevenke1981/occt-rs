@@ -6,11 +6,13 @@
 pub mod csg;
 pub mod polygon;
 pub mod props;
+pub mod repair;
 
 pub use csg::{BooleanOp, boolean_mesh};
 pub use props::{
     MassProperties, PointClassification, classify_point_in_mesh, compute_mass_properties,
 };
+pub use repair::{resolve_t_junctions, weld_mesh_vertices};
 
 use std::collections::HashMap;
 

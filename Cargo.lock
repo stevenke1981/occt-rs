@@ -3,6 +3,17 @@
 version = 4
 
 [[package]]
+name = "occt-bo"
+version = "0.1.0"
+dependencies = [
+ "occt-core",
+ "occt-geom",
+ "occt-math",
+ "occt-mesh",
+ "occt-topo",
+]
+
+[[package]]
 name = "occt-core"
 version = "0.1.0"
 dependencies = [
@@ -52,6 +63,7 @@ dependencies = [
 name = "occt-rs"
 version = "0.1.0"
 dependencies = [
+ "occt-bo",
  "occt-core",
  "occt-geom",
  "occt-io",

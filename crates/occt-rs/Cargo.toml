@@ -7,6 +7,7 @@ rust-version.workspace = true
 
 [dependencies]
 occt-math = { path = "../occt-math" }
+occt-bo = { path = "../occt-bo" }
 occt-core = { path = "../occt-core" }
 occt-geom = { path = "../occt-geom" }
 occt-topo = { path = "../occt-topo" }

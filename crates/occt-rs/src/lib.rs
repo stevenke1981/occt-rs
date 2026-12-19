@@ -6,6 +6,7 @@
 //! and provides end-to-end B-Rep solid tessellation, mass properties, point classification,
 //! transformation, and CAD export helpers.
 
+pub use occt_bo as bo;
 pub use occt_core as core;
 pub use occt_geom as geom;
 pub use occt_io as io;
@@ -25,7 +26,23 @@ use occt_mesh::{
 };
 use occt_topo::{BRepStore, EdgeId, Orientation, SolidId, WireId};
 
+pub use occt_bo::BooleanOp;
 pub use occt_topo::transform_solid;
+
+/// Executes a boolean operation (`Fuse`, `Cut`, `Common`) on two B-Rep solids and returns
+/// the resulting reconstructed B-Rep `SolidId`.
+pub fn boolean_solids(
+    store: &mut BRepStore,
+    solid_a: SolidId,
+    solid_b: SolidId,
+    op: BooleanOp,
+    params: TessellationParams,
+    tol: Tolerance,
+) -> KernelResult<SolidId> {
+    let mesh_a = tessellate_solid(store, solid_a, params)?;
+    let mesh_b = tessellate_solid(store, solid_b, params)?;
+    occt_bo::boolean_meshes_to_solid(store, &mesh_a, &mesh_b, op, tol)
+}
 
 /// Tessellates every face of a B-Rep solid (outer and inner cavity shells) into a `TriangleMesh`.
 ///
