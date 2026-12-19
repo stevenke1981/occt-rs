@@ -45,6 +45,19 @@ pub fn slice_solid_by_plane(
     Ok(section_mesh_by_plane(&mesh, origin, normal, tol))
 }
 
+/// Computes the closest forward ray intersection against a B-Rep solid (`IntCurvesFace`).
+pub fn pick_solid(
+    store: &BRepStore,
+    solid_id: SolidId,
+    origin: Point3,
+    dir: Dir3,
+    params: TessellationParams,
+) -> KernelResult<Option<occt_mesh::RayHit>> {
+    let mesh = tessellate_solid(store, solid_id, params)?;
+    let bvh = occt_mesh::MeshBvh::build(&mesh);
+    Ok(bvh.raycast_closest(origin, dir))
+}
+
 /// Computes the minimum Euclidean distance and closest point pair `(p_a, p_b, dist)` between two solids.
 pub fn solid_distance(
     store: &BRepStore,

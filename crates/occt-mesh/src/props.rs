@@ -137,6 +137,36 @@ pub fn classify_point_in_mesh(
     }
 }
 
+pub(crate) fn ray_hit_distance(
+    orig: Point3,
+    dir: Vec3,
+    v0: Point3,
+    v1: Point3,
+    v2: Point3,
+) -> Option<f64> {
+    let eps = 1e-12;
+    let e1 = v1 - v0;
+    let e2 = v2 - v0;
+    let h = dir.cross(e2);
+    let a = e1.dot(h);
+    if a.abs() <= eps {
+        return None;
+    }
+    let f = 1.0 / a;
+    let s = orig - v0;
+    let u = f * s.dot(h);
+    if !(0.0..=1.0).contains(&u) {
+        return None;
+    }
+    let q = s.cross(e1);
+    let v = f * dir.dot(q);
+    if v < 0.0 || u + v > 1.0 {
+        return None;
+    }
+    let t = f * e2.dot(q);
+    (t > eps).then_some(t)
+}
+
 pub(crate) fn ray_intersects_triangle(
     orig: Point3,
     dir: Vec3,
@@ -144,27 +174,7 @@ pub(crate) fn ray_intersects_triangle(
     v1: Point3,
     v2: Point3,
 ) -> bool {
-    let eps = 1e-12;
-    let e1 = v1 - v0;
-    let e2 = v2 - v0;
-    let h = dir.cross(e2);
-    let a = e1.dot(h);
-    if a.abs() <= eps {
-        return false;
-    }
-    let f = 1.0 / a;
-    let s = orig - v0;
-    let u = f * s.dot(h);
-    if !(0.0..=1.0).contains(&u) {
-        return false;
-    }
-    let q = s.cross(e1);
-    let v = f * dir.dot(q);
-    if v < 0.0 || u + v > 1.0 {
-        return false;
-    }
-    let t = f * e2.dot(q);
-    t > eps
+    ray_hit_distance(orig, dir, v0, v1, v2).is_some()
 }
 
 /// Closest point on triangle `(a, b, c)` to point `p` (Ericson, RTCD).

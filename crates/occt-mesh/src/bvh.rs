@@ -2,7 +2,16 @@
 //! checks and closest-point queries on triangle meshes.
 
 use occt_core::TriangleMesh;
-use occt_math::{BBox3, Point3, Vec3};
+use occt_math::{BBox3, Dir3, Point3, Vec3};
+
+/// Closest ray-triangle intersection record returned by [`MeshBvh::raycast_closest`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RayHit {
+    pub distance: f64,
+    pub point: Point3,
+    pub normal: Vec3,
+    pub triangle_index: usize,
+}
 
 const LEAF_SIZE: usize = 8;
 
@@ -154,6 +163,67 @@ impl<'a> MeshBvh<'a> {
             }
         }
         hits
+    }
+
+    /// Returns the closest forward ray-mesh hit (`t > 1e-12`) along unit direction `dir`.
+    #[must_use]
+    pub fn raycast_closest(&self, origin: Point3, dir: Dir3) -> Option<RayHit> {
+        if self.nodes.is_empty() {
+            return None;
+        }
+        let dvec = dir.as_vec();
+        let inv_dir = Vec3::new(
+            if dvec.x.abs() > 1e-15 {
+                1.0 / dvec.x
+            } else {
+                f64::INFINITY
+            },
+            if dvec.y.abs() > 1e-15 {
+                1.0 / dvec.y
+            } else {
+                f64::INFINITY
+            },
+            if dvec.z.abs() > 1e-15 {
+                1.0 / dvec.z
+            } else {
+                f64::INFINITY
+            },
+        );
+        let mut best: Option<RayHit> = None;
+        let mut stack = vec![0usize];
+        while let Some(ni) = stack.pop() {
+            let node = &self.nodes[ni];
+            if !ray_hits_bbox(origin, inv_dir, &node.bbox) {
+                continue;
+            }
+            if node.count == 0 {
+                stack.push(node.left_or_first);
+                stack.push(node.left_or_first + 1);
+            } else {
+                let end = node.left_or_first + node.count;
+                for &ti in &self.tri_indices[node.left_or_first..end] {
+                    let [a, b, c] = self.mesh.indices[ti];
+                    let (pa, pb, pc) = (
+                        self.mesh.positions[a as usize],
+                        self.mesh.positions[b as usize],
+                        self.mesh.positions[c as usize],
+                    );
+                    if let Some(t) = crate::props::ray_hit_distance(origin, dvec, pa, pb, pc)
+                        && best.is_none_or(|b| t < b.distance)
+                    {
+                        let n = Dir3::try_from_vec((pb - pa).cross(pc - pa))
+                            .map_or(Vec3::Z, Dir3::as_vec);
+                        best = Some(RayHit {
+                            distance: t,
+                            point: origin + dvec * t,
+                            normal: n,
+                            triangle_index: ti,
+                        });
+                    }
+                }
+            }
+        }
+        best
     }
 
     /// Returns the squared distance from `query` to the closest triangle on the mesh.
