@@ -10,6 +10,7 @@ pub mod fillet;
 pub mod fillet2d;
 pub mod mech;
 pub mod plate;
+pub mod profile;
 pub mod revol;
 pub mod sweep;
 
@@ -20,6 +21,7 @@ pub use fillet::{MakeChamferBox, MakeFilletBox, MakeHollowBox};
 pub use fillet2d::{MakeChamferPrism, MakeFilletPrism};
 pub use mech::{MakeHelixSweep, MakeHollowCylinder};
 pub use plate::{AxialHole, MakePlateWithHoles, MakeRoundedRectPrism};
+pub use profile::{MakeAngleBracket, MakeCounterboreWasher, MakeSlotPlate};
 pub use revol::MakeRevol;
 pub use sweep::{MakeLoft, MakePipe, MakeWedge};
 
@@ -344,5 +346,32 @@ mod tests {
         assert!(rf.is_closed_manifold);
         assert_eq!(rf.face_count, 10); // 1 outer + 1 bore + 6 bolt holes + 2 caps
         validate_solid_geometry(&store, flange, Tolerance::STANDARD).expect("flange geom");
+    }
+
+    #[test]
+    fn slot_plate_angle_bracket_and_cbore_washer_topology() {
+        let mut store = BRepStore::new();
+        let slot = MakeSlotPlate::new(10.0, 6.0, 1.5, 5.0, 2.0)
+            .build(&mut store)
+            .expect("slot plate");
+        let rs = validate_solid(&store, slot).expect("slot rep");
+        assert!(rs.is_closed_manifold);
+        assert_eq!(rs.face_count, 10);
+        validate_solid_geometry(&store, slot, Tolerance::STANDARD).expect("slot geom");
+
+        let bracket = MakeAngleBracket::new(5.0, 4.0, 3.0, 0.5)
+            .build(&mut store)
+            .expect("bracket");
+        let rb = validate_solid(&store, bracket).expect("bracket rep");
+        assert!(rb.is_closed_manifold);
+        assert_eq!(rb.euler_characteristic, 2);
+
+        let cbore = MakeCounterboreWasher::new(Ax3::STANDARD, 4.0, 1.0, 2.0, 3.0, 1.0)
+            .build(&mut store)
+            .expect("cbore");
+        let rc = validate_solid(&store, cbore).expect("cbore rep");
+        assert!(rc.is_closed_manifold);
+        assert_eq!(rc.face_count, 6);
+        validate_solid_geometry(&store, cbore, Tolerance::STANDARD).expect("cbore geom");
     }
 }
