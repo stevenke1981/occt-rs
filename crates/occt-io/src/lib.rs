@@ -4,11 +4,13 @@
 //! Wavefront OBJ, and native STEP ISO 10303-21 (`STEPControl`).
 
 pub mod dxf;
+pub mod gltf;
 pub mod iges;
 pub mod iges_wire;
 pub mod obj;
 pub mod ply;
 pub mod step;
+pub mod step_asm;
 pub mod step_brep;
 pub mod step_nurbs;
 pub mod step_reader;
@@ -16,6 +18,7 @@ pub mod stl;
 pub mod svg;
 
 pub use dxf::write_dxf_contours;
+pub use gltf::{write_gltf, write_gltf_assembly};
 pub use iges::{
     IgesCurve, read_iges_curves, read_iges_surfaces, write_iges_curves, write_iges_document,
     write_iges_surfaces,
@@ -26,6 +29,7 @@ pub use ply::{read_ply, write_ply_ascii, write_ply_binary};
 pub use step::{
     StepDocument, StepEntity, extract_cartesian_points, parse_step, write_step_from_mesh,
 };
+pub use step_asm::write_step_assembly;
 pub use step_brep::{read_step_faceted_mesh, write_step_solid};
 pub use step_nurbs::{
     read_step_nurbs_curves, read_step_nurbs_surfaces, write_step_nurbs_curve,

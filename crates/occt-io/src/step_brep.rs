@@ -11,15 +11,15 @@ use occt_topo::{BRepStore, EdgeId, Orientation, ShellId, SolidId, VertexId, Wire
 use crate::step::{escape_step_string, extract_cartesian_points, parse_step};
 use crate::step_nurbs::{format_nurbs_curve_entity, format_nurbs_surface_entity};
 
-struct StepEmitter {
+pub(crate) struct StepEmitter {
     next_id: u64,
-    data: String,
+    pub(crate) data: String,
     vertices: HashMap<VertexId, u64>,
     edges: HashMap<EdgeId, u64>,
 }
 
 impl StepEmitter {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             next_id: 1,
             data: String::new(),
@@ -35,8 +35,34 @@ impl StepEmitter {
         id
     }
 
-    fn emit(&mut self, entity: &str) -> u64 {
+    pub(crate) fn emit(&mut self, entity: &str) -> u64 {
         self.emit_args(format_args!("{entity}"))
+    }
+
+    pub(crate) fn emit_solid(
+        &mut self,
+        store: &BRepStore,
+        solid_id: SolidId,
+        escaped_name: &str,
+    ) -> KernelResult<u64> {
+        let solid = store.solid(solid_id)?;
+        let outer_id = self.shell(store, solid.outer_shell)?;
+        if solid.inner_shells.is_empty() {
+            Ok(self.emit(&format!(
+                "MANIFOLD_SOLID_BREP('{escaped_name}',#{outer_id})"
+            )))
+        } else {
+            let mut voids = Vec::with_capacity(solid.inner_shells.len());
+            for &inner in &solid.inner_shells {
+                let sid = self.shell(store, inner)?;
+                let os = self.emit(&format!("ORIENTED_CLOSED_SHELL('',*,#{sid},.F.)"));
+                voids.push(format!("#{os}"));
+            }
+            Ok(self.emit(&format!(
+                "BREP_WITH_VOIDS('{escaped_name}',#{outer_id},({}))",
+                voids.join(",")
+            )))
+        }
     }
 
     fn cartesian_point(&mut self, p: Point3) -> u64 {
@@ -268,23 +294,8 @@ pub fn write_step_solid(
     } else {
         escape_step_string(model_name.trim())
     };
-    let solid = store.solid(solid_id)?;
     let mut emitter = StepEmitter::new();
-    let outer_id = emitter.shell(store, solid.outer_shell)?;
-    if solid.inner_shells.is_empty() {
-        let _ = emitter.emit(&format!("MANIFOLD_SOLID_BREP('{name}',#{outer_id})"));
-    } else {
-        let mut voids = Vec::with_capacity(solid.inner_shells.len());
-        for &inner in &solid.inner_shells {
-            let sid = emitter.shell(store, inner)?;
-            let os = emitter.emit(&format!("ORIENTED_CLOSED_SHELL('',*,#{sid},.F.)"));
-            voids.push(format!("#{os}"));
-        }
-        let _ = emitter.emit(&format!(
-            "BREP_WITH_VOIDS('{name}',#{outer_id},({}))",
-            voids.join(",")
-        ));
-    }
+    let _ = emitter.emit_solid(store, solid_id, &name)?;
 
     let mut out = String::new();
     let _ = writeln!(out, "ISO-10303-21;");
