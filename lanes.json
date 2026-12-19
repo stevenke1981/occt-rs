@@ -1,0 +1,91 @@
+{
+  "objective": "Replace Open CASCADE (OCCT) with a native pure-Rust B-Rep CAD kernel workspace (occt-rs)",
+  "base_ref": "main",
+  "integration_command": "cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace",
+  "lanes": [
+    {
+      "id": "foundation",
+      "owner": "lead-architect",
+      "branch": "main",
+      "worktree": ".",
+      "depends_on": [],
+      "write_surfaces": [
+        "Cargo.toml",
+        "PLAN.md",
+        "TASKS.md",
+        "lanes.json",
+        "crates/occt-math/**",
+        "crates/occt-core/**"
+      ],
+      "acceptance_commands": [
+        "cargo test -p occt-math -p occt-core"
+      ]
+    },
+    {
+      "id": "geom",
+      "owner": "subagent-geom-specialist",
+      "branch": "lane/geom",
+      "worktree": "../occt-rs-wt/lane-geom",
+      "depends_on": [
+        "foundation"
+      ],
+      "write_surfaces": [
+        "crates/occt-geom/**"
+      ],
+      "acceptance_commands": [
+        "cargo test -p occt-geom"
+      ]
+    },
+    {
+      "id": "topo",
+      "owner": "subagent-topo-specialist",
+      "branch": "lane/topo",
+      "worktree": "../occt-rs-wt/lane-topo",
+      "depends_on": [
+        "foundation"
+      ],
+      "write_surfaces": [
+        "crates/occt-topo/**",
+        "crates/occt-prim/**"
+      ],
+      "acceptance_commands": [
+        "cargo test -p occt-topo -p occt-prim"
+      ]
+    },
+    {
+      "id": "mesh-io",
+      "owner": "subagent-mesh-io-specialist",
+      "branch": "lane/mesh-io",
+      "worktree": "../occt-rs-wt/lane-mesh-io",
+      "depends_on": [
+        "foundation"
+      ],
+      "write_surfaces": [
+        "crates/occt-mesh/**",
+        "crates/occt-io/**"
+      ],
+      "acceptance_commands": [
+        "cargo test -p occt-mesh -p occt-io"
+      ]
+    },
+    {
+      "id": "integration",
+      "owner": "lead-architect",
+      "branch": "lane/integration",
+      "worktree": "../occt-rs-wt/lane-integration",
+      "depends_on": [
+        "geom",
+        "topo",
+        "mesh-io"
+      ],
+      "write_surfaces": [
+        "crates/occt-rs/**",
+        "Cargo.toml",
+        "TASKS.md"
+      ],
+      "acceptance_commands": [
+        "cargo test --workspace"
+      ]
+    }
+  ]
+}

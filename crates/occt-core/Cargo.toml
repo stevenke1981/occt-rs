@@ -1,0 +1,12 @@
+[package]
+name = "occt-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+occt-math = { path = "../occt-math" }
+
+[lints]
+workspace = true
