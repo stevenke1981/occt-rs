@@ -8,6 +8,7 @@ pub mod geom_ext;
 pub mod interp;
 pub mod nurbs;
 pub mod nurbs_ops;
+pub mod offsets;
 pub mod projection;
 pub mod surfaces;
 pub mod swept;
@@ -20,6 +21,7 @@ pub use geom_ext::{
 };
 pub use interp::{extrema_curve_curve, interpolate_bspline_curve, uniform_abscissa};
 pub use nurbs::{BSplineCurve3d, BSplineSurface};
+pub use offsets::{OffsetCurve3d, OffsetSurface, interpolate_bspline_surface};
 pub use projection::{
     intersect_line_cylinder, intersect_line_plane, intersect_line_sphere, project_point_on_curve,
     project_point_on_surface,
@@ -583,5 +585,48 @@ mod tests {
         let circ = intersect_sphere_sphere(&s1, &s2, Tolerance::STANDARD).expect("ss circle");
         assert!((circ.frame().origin.x - 3.0).abs() < 1e-12);
         assert!((circ.radius() - 4.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn offset_curves_surfaces_and_grid_interpolation() {
+        use crate::{OffsetCurve3d, OffsetSurface, interpolate_bspline_surface};
+        use std::sync::Arc;
+
+        let circle = Arc::new(Circle3d::full(Ax3::STANDARD, 3.0).expect("circle"));
+        let off_c = OffsetCurve3d::new(circle, 1.5, Dir3::Z).expect("off curve");
+        assert!((off_c.point(0.0).distance(Point3::new(4.5, 0.0, 0.0))).abs() < 1e-12);
+        let d_num = (off_c.point(0.5 + 1e-6) - off_c.point(0.5 - 1e-6)) / 2e-6;
+        assert!((off_c.d1(0.5) - d_num).norm() < 1e-6);
+
+        let s_uv = UvRange::new(
+            ParamRange::try_new(0.0, TAU).expect("u"),
+            ParamRange::try_new(-FRAC_PI_2, FRAC_PI_2).expect("v"),
+        );
+        let sphere = Arc::new(Sphere::new(Ax3::STANDARD, 2.0, s_uv).expect("sphere"));
+        let off_s = OffsetSurface::new(sphere, 0.75).expect("off surf");
+        assert!((off_s.point(0.3, 0.4).distance(Point3::ORIGIN) - 2.75).abs() < 1e-12);
+        let (du, dv) = off_s.d1(0.4, 0.2);
+        let n_off = off_s.normal(0.4, 0.2).expect("normal");
+        assert!(n_off.as_vec().dot(du).abs() < 1e-5 && n_off.as_vec().dot(dv).abs() < 1e-5);
+
+        let grid: Vec<Vec<Point3>> = (0..4)
+            .map(|i| {
+                (0..4)
+                    .map(|j| {
+                        let (x, y) = (i as f64, j as f64);
+                        Point3::new(x, y, 0.1 * x * x - 0.1 * y * y + 0.2 * x * y)
+                    })
+                    .collect()
+            })
+            .collect();
+        let surf = interpolate_bspline_surface(&grid, 3, 3).expect("interp surf");
+        for (i, row) in grid.iter().enumerate() {
+            for (j, &target) in row.iter().enumerate() {
+                let (_, _, _, d) =
+                    crate::project_point_on_surface(&surf, target, 12, 12, Tolerance::STANDARD)
+                        .expect("proj");
+                assert!(d < 1e-6, "grid({i},{j}) err={d}");
+            }
+        }
     }
 }

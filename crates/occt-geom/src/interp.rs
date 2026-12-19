@@ -221,7 +221,7 @@ pub fn extrema_curve_curve(
     Ok((best_u, best_v, best_p1, best_p2, best_d2.sqrt()))
 }
 
-fn solve_linear_system(a: &[Vec<f64>], b: &[f64]) -> KernelResult<Vec<f64>> {
+pub(crate) fn solve_linear_system(a: &[Vec<f64>], b: &[f64]) -> KernelResult<Vec<f64>> {
     let n = b.len();
     let mut m: Vec<Vec<f64>> = a.to_vec();
     let mut rhs: Vec<f64> = b.to_vec();
