@@ -10,6 +10,7 @@ pub mod step_brep;
 pub mod step_nurbs;
 pub mod step_reader;
 pub mod stl;
+pub mod svg;
 
 pub use iges::{
     IgesCurve, read_iges_curves, read_iges_surfaces, write_iges_curves, write_iges_document,
@@ -26,3 +27,4 @@ pub use step_nurbs::{
 };
 pub use step_reader::read_step_solid;
 pub use stl::{read_stl_ascii, read_stl_binary, write_stl_ascii, write_stl_binary};
+pub use svg::{SvgOptions, ViewDir, render_contours_svg, render_mesh_svg};

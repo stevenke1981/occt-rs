@@ -7,14 +7,18 @@ use std::process::ExitCode;
 
 use occt_rs::core::{KernelError, KernelResult, TessellationParams, TriangleMesh};
 use occt_rs::io::{
-    read_obj, read_step_faceted_mesh, read_step_solid, read_stl_ascii, read_stl_binary, write_obj,
-    write_step_from_mesh, write_step_solid, write_stl_ascii, write_stl_binary,
+    SvgOptions, ViewDir, read_obj, read_step_faceted_mesh, read_step_solid, read_stl_ascii,
+    read_stl_binary, render_contours_svg, render_mesh_svg, write_obj, write_step_from_mesh,
+    write_step_solid, write_stl_ascii, write_stl_binary,
 };
-use occt_rs::math::{Ax3, Point3, Tolerance};
-use occt_rs::mesh::{analyze_mesh_quality, compute_mass_properties};
+use occt_rs::math::{Ax3, Dir3, Point3, Tolerance};
+use occt_rs::mesh::{
+    analyze_mesh_quality, compute_mass_properties, contour_area_2d, contour_perimeter,
+    section_mesh_by_plane,
+};
 use occt_rs::prim::{
-    MakeBox, MakeChamferBox, MakeCone, MakeCylinder, MakeFilletBox, MakeHollowBox, MakeSphere,
-    MakeTorus,
+    MakeBox, MakeChamferBox, MakeCone, MakeCylinder, MakeFilletBox, MakeHollowBox,
+    MakePlateWithHoles, MakeSphere, MakeTorus,
 };
 use occt_rs::tessellate_solid;
 use occt_rs::topo::{BRepStore, SolidId, validate_solid};
@@ -61,6 +65,11 @@ fn run(args: &[String]) -> KernelResult<()> {
         "hollow-box" => build_and_export(rest, 4, |s, v| {
             MakeHollowBox::new(Point3::ORIGIN, v[0], v[1], v[2], v[3]).build(s)
         }),
+        "bolt-plate" => build_and_export(rest, 5, |s, v| {
+            MakePlateWithHoles::bolt_plate(v[0], v[1], v[2], v[3], v[4]).build(s)
+        }),
+        "slice" => cmd_slice(rest),
+        "render" => cmd_render(rest),
         "inspect" => cmd_inspect(rest),
         "convert" => cmd_convert(rest),
         "-h" | "--help" | "help" => {
@@ -253,6 +262,58 @@ fn cmd_convert(args: &[String]) -> KernelResult<()> {
     export_mesh(&mesh, out_path, name)
 }
 
+fn cmd_slice(args: &[String]) -> KernelResult<()> {
+    if args.len() < 2 || args.len() > 3 {
+        return Err(KernelError::InvalidParameter {
+            context: "cli slice",
+            detail: "usage: occt-rs slice <input> <z> [out.svg]".to_owned(),
+        });
+    }
+    let z = args[1]
+        .parse::<f64>()
+        .map_err(|_| KernelError::InvalidParameter {
+            context: "cli slice",
+            detail: format!("invalid z '{}'", args[1]),
+        })?;
+    let (_, mesh) = load_mesh(Path::new(&args[0]))?;
+    let loops = section_mesh_by_plane(
+        &mesh,
+        Point3::new(0.0, 0.0, z),
+        Dir3::Z,
+        Tolerance::STANDARD,
+    );
+    let total_area: f64 = loops.iter().map(|lp| contour_area_2d(lp, Dir3::Z)).sum();
+    let total_perim: f64 = loops.iter().map(|lp| contour_perimeter(lp, true)).sum();
+    println!(
+        "Section z={z:.4}: loops={} area={total_area:.6} perimeter={total_perim:.6}",
+        loops.len()
+    );
+    if let Some(svg_path) = args.get(2) {
+        let svg = render_contours_svg(&loops, 800, 600, 32.0)?;
+        write_text(Path::new(svg_path), &svg)?;
+    }
+    Ok(())
+}
+
+fn cmd_render(args: &[String]) -> KernelResult<()> {
+    if args.len() < 2 || args.len() > 3 {
+        return Err(KernelError::InvalidParameter {
+            context: "cli render",
+            detail: "usage: occt-rs render <input> <out.svg> [iso|front|top|right]".to_owned(),
+        });
+    }
+    let view = match args.get(2) {
+        Some(v) => ViewDir::parse_name(v).ok_or_else(|| KernelError::InvalidParameter {
+            context: "cli render",
+            detail: format!("unknown view '{v}' (expected iso|front|top|right)"),
+        })?,
+        None => ViewDir::Iso,
+    };
+    let (_, mesh) = load_mesh(Path::new(&args[0]))?;
+    let svg = render_mesh_svg(&mesh, view, SvgOptions::default())?;
+    write_text(Path::new(&args[1]), &svg)
+}
+
 fn read_text(path: &Path) -> KernelResult<String> {
     std::fs::read_to_string(path).map_err(io_err)
 }
@@ -280,6 +341,9 @@ fn print_usage() {
            occt-rs fillet-box <dx> <dy> <dz> <r> <out>\n\
            occt-rs chamfer-box <dx> <dy> <dz> <c> <out>\n\
            occt-rs hollow-box <dx> <dy> <dz> <wall> <out>\n\
+           occt-rs bolt-plate <dx> <dy> <dz> <inset> <hole_r> <out>\n\
+           occt-rs slice <input> <z> [out.svg]\n\
+           occt-rs render <input> <out.svg> [iso|front|top|right]\n\
            occt-rs inspect <input.(step|stp|stl|obj)>\n\
            occt-rs convert <input> <output>"
     );
