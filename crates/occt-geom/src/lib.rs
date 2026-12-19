@@ -14,6 +14,7 @@ pub mod offsets;
 pub mod projection;
 pub mod surfaces;
 pub mod swept;
+pub mod trimmed;
 
 pub use bounds::{Ellipse2d, curve_bbox, curve2d_bbox, surface_area_quadrature, surface_bbox};
 pub use conics::{Hyperbola3d, Parabola3d, fit_bspline_curve_least_squares};
@@ -32,6 +33,7 @@ pub use projection::{
 };
 pub use surfaces::{Cone, Cylinder, Plane, Sphere, Torus};
 pub use swept::{SurfaceOfLinearExtrusion, SurfaceOfRevolution};
+pub use trimmed::{RectangularTrimmedSurface, intersect_surfaces_march};
 
 #[inline]
 pub(crate) fn frame_vec(frame: &occt_math::Ax3, lx: f64, ly: f64, lz: f64) -> occt_math::Vec3 {
