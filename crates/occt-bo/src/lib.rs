@@ -17,7 +17,10 @@ use occt_topo::{
     BRepStore, Edge, EdgeId, Face, Orientation, Oriented, Shell, Solid, SolidId, VertexId, Wire,
 };
 
+pub mod unify;
+
 pub use occt_mesh::BooleanOp;
+pub use unify::unify_same_domain;
 
 /// Runs a boolean operation (`Fuse`, `Cut`, `Common`) on two closed solid meshes and
 /// reconstructs a B-Rep solid (with cavity shells automatically placed in `inner_shells`).
@@ -308,5 +311,24 @@ mod tests {
         assert!(report.is_closed_manifold);
         assert_eq!(report.euler_characteristic, 4);
         validate_solid_geometry(&store, solid, Tolerance::STANDARD).expect("geom");
+
+        // Unify coplanar triangles: 4x4x4 outer box (6 faces) + 2x2x2 cavity (6 faces) = 12 faces!
+        let unified = unify_same_domain(&mut store, solid, Tolerance::STANDARD).expect("unify");
+        let u_rep = validate_solid(&store, unified).expect("u rep");
+        assert!(u_rep.is_closed_manifold);
+        assert_eq!(u_rep.face_count, 12);
+        assert_eq!(u_rep.euler_characteristic, 4);
+        validate_solid_geometry(&store, unified, Tolerance::STANDARD).expect("u geom");
+
+        // Fuse two overlapping boxes -> 6 merged Plane faces!
+        let b1 = box_mesh(0.0, 0.0, 0.0, 2.0, 2.0, 2.0);
+        let b2 = box_mesh(1.0, 0.0, 0.0, 3.0, 2.0, 2.0);
+        let fused = fuse_meshes(&mut store, &b1, &b2, Tolerance::STANDARD).expect("fuse");
+        let f_uni = unify_same_domain(&mut store, fused, Tolerance::STANDARD).expect("f uni");
+        let f_rep = validate_solid(&store, f_uni).expect("f rep");
+        assert!(f_rep.is_closed_manifold);
+        assert_eq!(f_rep.face_count, 6);
+        assert_eq!(f_rep.edge_count, 12);
+        assert_eq!(f_rep.vertex_count, 8);
     }
 }
