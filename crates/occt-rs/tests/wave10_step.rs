@@ -374,7 +374,8 @@ fn multiple_product_representations_and_attributes_do_not_duplicate() -> KernelR
     assert_eq!(flat.len(), 1);
     assert_eq!(attrs.face_colors.len(), 1);
     let face_rgb = attrs.face_colors.values().next().copied().expect("rgb");
-    assert!((face_rgb.g - 0.8).abs() < 1e-6);
+    // STEP sRGB 0.8 corresponds to linear green 0.60382734.
+    assert!((face_rgb.g - 0.60382734).abs() < 1e-6);
     let layer = attrs.layers.get("machined").expect("layer");
     assert_eq!(layer.solids, vec![flat[0].solid]);
     assert_eq!(layer.faces.len(), 1);

@@ -8,7 +8,7 @@ use occt_topo::{
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
-fn linear_edge(
+pub(super) fn linear_edge(
     store: &mut BRepStore,
     a: VertexId,
     b: VertexId,

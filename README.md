@@ -41,6 +41,9 @@ println!("volume = {:.4}, area = {:.4}", props.volume, props.surface_area);
 
 ```sh
 cargo run -- box 10 20 30 box.step
+cargo run -- cylinder 2 32 tool.step
+cargo run -- boolean cut box.step tool.step corner.step
+cargo run -- inspect corner.step
 cargo run -- fillet-box 10 10 10 1.5 fillet.stl
 cargo run -- hollow-box 10 10 10 1.0 hollow.step
 cargo run -- bolt-plate 10 8 2 1.5 0.8 plate.step
@@ -68,8 +71,9 @@ cargo run -- convert fillet.stl fillet.obj
 - `face_draft_angle` returns signed radians for a face occurrence from `store.solid_faces(id)?`. As in [OCCT Draft::Angle](https://dev.opencascade.org/doc/refman/html/class_draft.html), planes accept any direction, while cylinders and cones require axial pull. `analyze_solid_draft` and the CLI take a threshold in degrees and count tessellated triangles, including a separate degenerate count.
 - `collide` tests for interior interference between closed, outward-wound meshes. Contact alone is excluded. Curved surfaces and narrow clearances depend on tessellation and tolerance.
 - `read_step_assembly` and `cargo run -- assembly input.step` expose nested part occurrences and placements (including per-instance `CONTEXT_DEPENDENT_OVER_RIDING_STYLED_ITEM` colors and multiple representations per product). `read_step_assembly_with_attributes` also returns face colors, layers, and material designations. `read_step_solids` expands occurrences into world coordinates in millimetres. Combined mesh properties count overlapping volume once per part.
-- `cargo run -- convert input.step output.step --unit in` converts analytic STEP assemblies and solids with 17 significant digits (`{:.16E}`). Output units are `mm` (default), `cm`, `m`, `in` and `ft`. Assembly conversion preserves supported hierarchies, names, rigid placements and solid colours (emitting per-instance overrides when one solid carries distinct occurrence colours). See [Wave 10](TASKS.md#wave-10) for optional OCP verification steps.
+- `cargo run -- convert input.step output.step --unit in` converts analytic STEP assemblies and solids with 17 significant digits (`{:.16E}`). Output units are `mm` (default), `cm`, `m`, `in` and `ft`. Assembly conversion preserves supported hierarchies, names, rigid placements and solid colours. The writer emits `PRESENTATION_STYLE_BY_CONTEXT` alongside legacy occurrence overrides. The reader now decodes STEP sRGB into linear `ColorRgb`, so non-primary channel values read from existing files may differ from Wave 10. CLI conversion does not write back face styles, layers or materials.
 - `cargo run -- boolean cut a.step b.step result.step` accepts one solid per input and supports `cut`, `fuse` and `common`. `boolean_solids_exact` uses floating-point tolerances on axis-aligned orthogonal solids and vertical cylinder cases, including through-bores, single-end blind holes in boxes and cylinders, and stepped coaxial cylinder unions. Unsupported intersections return an error without tessellation. An empty result returns zero solids through the API and a CLI error without writing a file.
+- The first four CLI commands cut a quarter-cylinder from a box corner. This side cut requires a vertical tool spanning the full height and crossing the box perimeter at two distinct points away from vertices. The resulting B-Rep has a trimmed cylindrical wall. The mass properties printed by `inspect` use tessellation.
 - [3MF Core](https://github.com/3MFConsortium/spec_core/blob/master/3MF%20Core%20Specification.md) export stores a single mesh object in a ZIP32 package. The CLI welds shared seams. When calling `io::write_3mf` directly, pass a closed indexed mesh, e.g. `mesh::weld_mesh_vertices(&triangles, Tolerance::STANDARD)`. Edge checks do not detect self-intersections.
 
 ## Verification Gate
@@ -79,5 +83,7 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
+
+For an external check, run `python scripts/verify_ocp_interop.py` with OCP available in Python (tested with `cadquery-ocp` 7.9.3.1). It builds the release CLI, generates temporary STEP files and compares assemblies and Boolean results with OCCT. Use `--optional` to allow a missing OCP package. See [Wave 11](TASKS.md#wave-11) for results and remaining limitations.
 
 Licensed under `MIT OR Apache-2.0`.

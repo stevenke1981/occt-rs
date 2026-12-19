@@ -26,7 +26,7 @@ pub fn read_step_assembly_with_attributes(
     parse_step(input)?.load_assembly_with_attributes(store)
 }
 
-fn reference(e: &StepEntity, i: usize) -> KernelResult<u64> {
+pub(super) fn reference(e: &StepEntity, i: usize) -> KernelResult<u64> {
     parse_ref(field(&split_top_level_args(&e.params), i)?)
 }
 

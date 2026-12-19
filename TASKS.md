@@ -94,11 +94,9 @@ Windows x86-64 MSVC, Intel Core i7-11800H, rustc 1.95.0. OCP and lib3mf were use
 
 階段提交 [16743de](https://github.com/stevenke1981/occt-rs/commit/16743de3801683aee376c77fd110e3d5e86475d7) 已推送至 `main`。每個階段結束時，將已驗證的項目連同證據移到驗收表，保留未完成項目和下一步驗收條件。
 
-### 未完成事項
+### 後續驗證
 
-以下項目尚待外部環境具備 OCP 7.9.3.1 時執行即時交叉比對（本機目前 Python 環境未安裝 `OCP`）。
-
-- [ ] **OCP 即時交叉比對**：使用 [scripts/verify_ocp_interop.py](scripts/verify_ocp_interop.py) 於安裝 OCP 的環境重跑共用零件紅／藍個別顏色（`CONTEXT_DEPENDENT_OVER_RIDING_STYLED_ITEM`）、混合單位旋轉組裝、盲孔與階梯軸之 `STEPCAFControl_Reader` 與 `BRepCheck_Analyzer` 驗證。
+- [x] 共用零件個別顏色、混合單位旋轉組裝、盲孔與階梯軸的 OCP 即時交叉比對已於 [Wave 11](#wave-11) 完成。Wave 10 原本只靠舊式覆寫記錄，OCP 讀回時缺少實例顏色，Wave 11 已修正。
 
 ### 階段驗收
 
@@ -113,3 +111,29 @@ Windows x86-64 MSVC, Intel Core i7-11800H, rustc 1.95.0. OCP and lib3mf were use
 | 一般相交與大模型 | [wave10_general.rs](crates/occt-rs/tests/wave10_general.rs) 3 項通過：覆蓋斜向平面截切橢圓與水密分割、圓柱穿越側壁（並修正 `occt-mesh/src/repair.rs` `MAX_TJUNC_PASSES` 16 → 64 消除長直線 T-junction 裂縫）、以及非同軸正交圓柱交線追蹤與 Steinmetz 體積。 | PASS |
 | 效能量測與可重現腳本 | Windows x86-64 MSVC，i7-11800H，rustc 1.95.0。`cargo test -p occt-rs --release --test wave10_timing -- --ignored --nocapture`：固定 STEP 單盒文字 16-digit（9,254 B）`195,365 ns/op` vs 15-digit（9,104 B）`183,270 ns/op`；`exact cut` `341,140 ns/op` vs `mesh unified cut` `1,095,700 ns/op`；12-step 偏移梳狀正交差集（`49×49×27 = 64,827` 單元，12 實體、101 面）耗時 `62.23 ms`，暫不急需稀疏分割。新增選用 [scripts/verify_ocp_interop.py](scripts/verify_ocp_interop.py) 維持 Rust 工作區零外部依賴。 | PASS |
 | 獨立複查 | `16743de` 階段已複查組裝、單位與布林；本輪額外確認並修復 `{:.15E}` 相鄰浮點碰撞與 `MAX_TJUNC_PASSES` 裂縫。 | PASS |
+
+## Wave 11
+
+基準為 [6092301](https://github.com/stevenke1981/occt-rs/commit/6092301ef802497dfdc870d9bd1fd8c5d175a918)。在 Windows x86-64 MSVC、Intel Core i7-11800H、rustc 1.95.0、Python 3.12 和 OCP 7.9.3.1 驗證。OCP 僅用於外部比對。
+
+### 階段驗收
+
+| 目標 | 觀察與證據 | 狀態 |
+| --- | --- | --- |
+| 工作區 | README 的 fmt、Clippy、工作區測試及 `cargo doc --workspace --no-deps` 均成功。103 項通過，0 項失敗，4 項手動計時預設略過。離線 Cargo metadata 顯示 9 個工作區套件，無外部相依。最大 Rust 檔案 790 行。 | PASS |
+| XCAF 實例顏色 | [wave11_step.rs](crates/occt-rs/tests/wave11_step.rs) 驗證兩種實例樣式、重疊定位、預定義色、失效參照與重試。讀寫時轉換線性 RGB 和 STEP sRGB。OCP 產生紅、藍、無色三個實例，經 CLI 轉成英吋後，STEPCAF 讀回同一零件定義、各自的名稱、顏色與位置。 | PASS |
+| STEP 混合單位 | 英吋父組裝將毫米圓柱繞 Z 軸轉 90°。轉檔前後的世界質心為 (50.8, 25.4, 10) mm，體積 500π mm³，表面積 250π mm²。`FileUnits` 另核對英吋與毫米輸出宣告。 | PASS |
+| 精確側壁差集 | [wave11_boolean.rs](crates/occt-rs/tests/wave11_boolean.rs) 檢查四角、四側、長短圓弧的 STEP 往返、圓柱角域和網格水密性。原先失敗的 10 mm 方盒與原點半徑 2 mm 圓柱切削，讀回 7 面、封閉且水密，OCP 體積 968.584073 mm³，表面積 585.132741 mm²。 | PASS |
+| OCP 交叉比對 | `python scripts/verify_ocp_interop.py` 共 20/20 項通過，含上述兩組組裝及 18 組布林。以 BRepCheck 檢查實體，並與 BRepAlgoAPI 比對體積、面積與質心，絕對容差 1e-7，相對容差 1e-9。隔離 OCP 後，預設模式回傳 1，`--optional` 明示 SKIP 並回傳 0。 | PASS |
+| 側壁差集效能 | `cargo test -p occt-rs --release --test wave11_boolean -- --ignored --nocapture`。同一半圓側槽含建構，暖機後 21 批、每批 5 次的中位數。既有統一網格差集 4,106,200 ns/op，精確差集 31,820 ns/op。兩條路徑產生的幾何精度不同。 | PASS |
+| 組裝讀取效能 | 同一份 19,981 B、3 實例的 OCP STEP，以兩版 release CLI 交替執行 `assembly`，包含程序啟動及讀檔。暖機後 21 批、每批 5 次的中位數，基準 5.869 ms/op，Wave 11 為 6.167 ms/op。基準漏讀個別顏色，此數值無法單獨歸因於解析器。 | PASS |
+| 獨立複查 | 分別複查 Rust、Python 驗證腳本與整合結果。補強了輸出單位宣告檢查及線性 RGB 轉換，最終複查重跑工作區驗證並核對 20 項 OCP 結果。 | PASS |
+
+### 未完成事項
+
+以下是本輪實測範圍之外的後續工作，依建議優先順序排列。
+
+- [ ] **XCAF 屬性往返**。CLI 尚未寫回面色、圖層、材質及逐實例面色。用共用零件建立不同面色與圖層，再由 STEPCAF 讀回，檢查屬性與定義共用關係。
+- [ ] **側壁相交的其他拓撲**。先補局部深度側槽與多段圓弧，再處理相切和穿過頂點的情況。針對每個案例比對 OCP 的實體數、封閉性、體積及質心。
+- [ ] **一般精確布林**。側切目前只涵蓋方盒減去垂直貫穿圓柱、外框恰有兩個非頂點橫交點的情形。補側切交集與聯集、非同軸圓柱及斜向切削，保留解析曲面並驗證共邊方向。
+- [ ] **大型組裝量測**。用同一份多層、多色組裝分別量測解析與建立拓撲的時間及峰值記憶體，排除 CLI 啟動開銷。

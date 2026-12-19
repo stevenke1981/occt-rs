@@ -176,36 +176,62 @@ impl Writer<'_> {
                 "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#{relation},#{link})"
             ));
             if let Some((shape, base, c)) = override_style {
-                let assign = self.emit_style_assignment(c)?;
+                let usage = self.emit_surface_style(c)?;
+                let assign = self
+                    .out
+                    .emit(&format!("PRESENTATION_STYLE_ASSIGNMENT((#{usage}))"));
                 let ov = self.out.emit(&format!(
                     "CONTEXT_DEPENDENT_OVER_RIDING_STYLED_ITEM('',(#{assign}),#{shape},#{base},(#{cds}))"
                 ));
                 self.styled_items.push(ov);
+
+                // STEPCAFControl resolves occurrence colours through a presentation
+                // context attached to the placement's product definition shape.
+                let context = self.out.emit(&format!(
+                    "SHAPE_REPRESENTATION('',(#{pos}),#{})",
+                    self.ctx.context
+                ));
+                self.out.emit(&format!(
+                    "SHAPE_DEFINITION_REPRESENTATION(#{link},#{context})"
+                ));
+                let scoped = self.out.emit(&format!(
+                    "PRESENTATION_STYLE_BY_CONTEXT((#{usage}),#{context})"
+                ));
+                let styled = self
+                    .out
+                    .emit(&format!("STYLED_ITEM('color',(#{scoped}),#{shape})"));
+                self.styled_items.push(styled);
             }
         }
         Ok(parent)
     }
 
-    fn emit_style_assignment(&mut self, c: ColorRgb) -> KernelResult<u64> {
+    fn emit_surface_style(&mut self, c: ColorRgb) -> KernelResult<u64> {
         if ![c.r, c.g, c.b]
             .iter()
             .all(|v| v.is_finite() && (0.0..=1.0).contains(v))
         {
             return Err(invalid("RGB channels must be in [0,1]"));
         }
+        // ColorRgb stores linear light. STEPCAF exchanges COLOUR_RGB in sRGB.
+        let [r, g, b] = [c.r, c.g, c.b].map(|value| {
+            let v = f64::from(value);
+            if v <= 0.0031308 {
+                12.92 * v
+            } else {
+                1.055 * v.powf(1. / 2.4) - 0.055
+            }
+        });
         let rgb = self
             .out
-            .emit(&format!("COLOUR_RGB('',{:.9},{:.9},{:.9})", c.r, c.g, c.b));
+            .emit(&format!("COLOUR_RGB('',{r:.16E},{g:.16E},{b:.16E})"));
         let fill = self.out.emit(&format!("FILL_AREA_STYLE_COLOUR('',#{rgb})"));
         let style = self.out.emit(&format!("FILL_AREA_STYLE('',(#{fill}))"));
         let area = self.out.emit(&format!("SURFACE_STYLE_FILL_AREA(#{style})"));
         let side = self.out.emit(&format!("SURFACE_SIDE_STYLE('',(#{area}))"));
-        let usage = self
-            .out
-            .emit(&format!("SURFACE_STYLE_USAGE(.BOTH.,#{side})"));
         Ok(self
             .out
-            .emit(&format!("PRESENTATION_STYLE_ASSIGNMENT((#{usage}))")))
+            .emit(&format!("SURFACE_STYLE_USAGE(.BOTH.,#{side})")))
     }
 
     fn part(&mut self, name: &str, solid: SolidId) -> KernelResult<PartEntry> {
@@ -223,7 +249,10 @@ impl Writer<'_> {
             .unwrap_or(SolidColorState::Uniform(None));
         let base_styled = match state {
             SolidColorState::Uniform(Some(c)) => {
-                let assign = self.emit_style_assignment(c)?;
+                let usage = self.emit_surface_style(c)?;
+                let assign = self
+                    .out
+                    .emit(&format!("PRESENTATION_STYLE_ASSIGNMENT((#{usage}))"));
                 let styled = self
                     .out
                     .emit(&format!("STYLED_ITEM('',(#{assign}),#{shape})"));

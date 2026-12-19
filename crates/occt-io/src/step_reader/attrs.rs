@@ -35,14 +35,29 @@ impl StyleIndex {
         loader: &StepLoader<'_>,
         entities: &[StepEntity],
     ) -> KernelResult<Self> {
+        let contexts = occurrence_styles(loader, entities)?;
         let mut items = HashMap::new();
         let mut overrides = HashMap::new();
         for e in entities {
             match e.entity_type.as_str() {
-                "STYLED_ITEM" => {
+                "STYLED_ITEM" | "OVER_RIDING_STYLED_ITEM" => {
                     let args = split_top_level_args(&e.params);
-                    if let Some(rgb) = first_color(loader, field(&args, 1)?)? {
-                        items.insert(parse_ref(field(&args, 2)?)?, rgb);
+                    let item = parse_ref(field(&args, 2)?)?;
+                    for assignment in parse_ref_list(field(&args, 1)?)? {
+                        let style = loader.entity(assignment)?;
+                        let Some(rgb) = color(loader, assignment, 0)? else {
+                            continue;
+                        };
+                        if style.entity_type == "PRESENTATION_STYLE_BY_CONTEXT" {
+                            let rep = super::tree::reference(style, 1)?;
+                            loader.entity(rep)?;
+                            // A scoped colour must never leak onto the part definition.
+                            if let Some(&cds) = contexts.get(&rep) {
+                                overrides.insert((cds, item), rgb);
+                            }
+                        } else {
+                            items.insert(item, rgb);
+                        }
                     }
                 }
                 "CONTEXT_DEPENDENT_OVER_RIDING_STYLED_ITEM" => {
@@ -73,6 +88,46 @@ impl StyleIndex {
     }
 }
 
+// OCCT links the style's representation to the same PRODUCT_DEFINITION_SHAPE
+// as the component placement. Neither file order nor axis coordinates identify
+// an occurrence (two components may even have the same placement).
+fn occurrence_styles(
+    loader: &StepLoader<'_>,
+    entities: &[StepEntity],
+) -> KernelResult<HashMap<u64, u64>> {
+    use super::tree::reference;
+    if !entities
+        .iter()
+        .any(|e| e.entity_type == "PRESENTATION_STYLE_BY_CONTEXT")
+    {
+        return Ok(HashMap::new());
+    }
+    let mut placements = HashMap::new();
+    let mut definitions = Vec::new();
+    for e in entities {
+        match e.entity_type.as_str() {
+            "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION" => {
+                placements.insert(reference(e, 1)?, e.id);
+            }
+            "SHAPE_DEFINITION_REPRESENTATION" => definitions.push(e),
+            _ => {}
+        }
+    }
+    let mut contexts = HashMap::new();
+    for e in definitions {
+        if let Some(&cds) = placements.get(&reference(e, 0)?) {
+            let rep = reference(e, 1)?;
+            loader.entity(rep)?;
+            if contexts.insert(rep, cds).is_some_and(|old| old != cds) {
+                return Err(crate::step_units::invalid(
+                    "ambiguous occurrence style context",
+                ));
+            }
+        }
+    }
+    Ok(contexts)
+}
+
 fn first_color(loader: &StepLoader<'_>, style_list: &str) -> KernelResult<Option<ColorRgb>> {
     for style in parse_ref_list(style_list)? {
         if let Some(rgb) = color(loader, style, 0)? {
@@ -90,10 +145,38 @@ fn color(loader: &StepLoader<'_>, id: u64, depth: usize) -> KernelResult<Option<
     let a = split_top_level_args(&e.params);
     let refs = match e.entity_type.as_str() {
         "COLOUR_RGB" => {
-            let channel = |i| parse_f64(field(&a, i)?, "RGB").map(|v| v as f32);
+            let channel = |i| -> KernelResult<f32> {
+                let v = parse_f64(field(&a, i)?, "RGB")?;
+                if !(0.0..=1.).contains(&v) {
+                    return Err(crate::step_units::invalid("RGB channel outside [0,1]"));
+                }
+                // Decode STEPCAF sRGB channels into the kernel's linear RGB.
+                let linear = if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                };
+                Ok(linear as f32)
+            };
             return Ok(Some(ColorRgb::new(channel(1)?, channel(2)?, channel(3)?)));
         }
-        "PRESENTATION_STYLE_ASSIGNMENT" => parse_ref_list(field(&a, 0)?)?,
+        "DRAUGHTING_PRE_DEFINED_COLOUR" => {
+            let rgb = match unquote(field(&a, 0)?).to_ascii_lowercase().as_str() {
+                "black" => [0., 0., 0.],
+                "white" => [1., 1., 1.],
+                "red" => [1., 0., 0.],
+                "green" => [0., 1., 0.],
+                "blue" => [0., 0., 1.],
+                "yellow" => [1., 1., 0.],
+                "cyan" => [0., 1., 1.],
+                "magenta" => [1., 0., 1.],
+                _ => return Ok(None),
+            };
+            return Ok(Some(ColorRgb::new(rgb[0], rgb[1], rgb[2])));
+        }
+        "PRESENTATION_STYLE_ASSIGNMENT" | "PRESENTATION_STYLE_BY_CONTEXT" => {
+            parse_ref_list(field(&a, 0)?)?
+        }
         "SURFACE_STYLE_USAGE" | "FILL_AREA_STYLE_COLOUR" => vec![parse_ref(field(&a, 1)?)?],
         "SURFACE_SIDE_STYLE" | "FILL_AREA_STYLE" => parse_ref_list(field(&a, 1)?)?,
         "SURFACE_STYLE_FILL_AREA" => vec![parse_ref(field(&a, 0)?)?],

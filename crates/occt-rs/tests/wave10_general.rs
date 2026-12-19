@@ -91,7 +91,7 @@ fn oblique_plane_intersection_ellipse_and_watertight_split() -> KernelResult<()>
 }
 
 #[test]
-fn cylinder_piercing_side_wall_rejects_exact_and_cuts_watertight_mesh() -> KernelResult<()> {
+fn cylinder_piercing_side_wall_cuts_exact_and_watertight_mesh() -> KernelResult<()> {
     let mut s = BRepStore::new();
     let block = MakeBox::new(Point3::ORIGIN, 10., 10., 10.).build(&mut s)?;
     // Cylinder straddling x = 10 lateral face.
@@ -104,10 +104,12 @@ fn cylinder_piercing_side_wall_rejects_exact_and_cuts_watertight_mesh() -> Kerne
         12.,
     )
     .build(&mut s)?;
-    assert!(matches!(
-        boolean_solids_exact(&mut s, block, cutter, BooleanOp::Cut, TOL),
-        Err(KernelError::UnsupportedOperation { .. })
-    ));
+    let exact = boolean_solids_exact(&mut s, block, cutter, BooleanOp::Cut, TOL)?;
+    assert_eq!(exact.len(), 1);
+    let exact_mesh = tessellate_solid(&s, exact[0], Default::default())?;
+    let exact_report = analyze_mesh_quality(&exact_mesh, TOL.with_confusion(1e-4));
+    assert!(exact_report.is_watertight);
+    assert!((exact_report.signed_volume - (1000. - 20. * PI)).abs() < 1.);
 
     // Faceted Boolean removes a semicircular groove of radius 2 across height 10.
     let p_mesh = TessellationParams {

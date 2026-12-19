@@ -160,6 +160,10 @@ pub(super) fn apply(
         || c.y - c.r <= bb.min.y + eps
         || c.y + c.r >= bb.max.y - eps
     {
+        if op == BooleanOp::Cut && stock == a && c.lo <= bb.min.z + eps && c.hi >= bb.max.z - eps {
+            let cut = super::notch::through_cut(s, bb, c.frame(bb.min.z), c.r, eps)?;
+            return Ok(Some(vec![cut]));
+        }
         return Err(unsupported("cylinder reaches a lateral box face"));
     }
     let ids = match op {
