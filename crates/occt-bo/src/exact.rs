@@ -22,8 +22,8 @@ fn unsupported(reason: &str) -> KernelError {
 /// input handle. Touching faces, edges and points alone have no common volume.
 ///
 /// Supports axis-aligned orthogonal polyhedra, convex planar polyhedron
-/// `Common` and oblique `Cut` (including multiple planes and cavities),
-/// coaxial cuts and stepped unions, parallel eccentric cylinders with
+/// `Common`, overlapping `Fuse` and oblique `Cut` (including multiple planes
+/// and cavities), sealed cylinder cavities, stepped unions, parallel eccentric cylinders with
 /// overlapping axial ranges, and drilling a rectangular box including
 /// perimeter/multi-arc cuts. Equal-radius cylinders with intersecting axes
 /// are supported when all end caps clear the full intersection region.

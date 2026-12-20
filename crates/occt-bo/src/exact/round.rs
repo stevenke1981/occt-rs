@@ -5,7 +5,9 @@ use super::{BooleanOp, disjoint, unsupported};
 use occt_core::{CurveDescriptor, KernelResult, SurfaceDescriptor};
 use occt_math::{Ax3, BBox3, Dir3, Point3, Tolerance, Trsf};
 use occt_prim::{AxialHole, MakeCylinder, MakeHollowCylinder, MakePlateWithHoles, MakeRevol};
-use occt_topo::{BRepStore, Orientation, SolidId, transform_solid};
+use occt_topo::{
+    BRepStore, Orientation, Solid, SolidId, reverse_shell_orientation, transform_solid,
+};
 use std::f64::consts::TAU;
 
 mod eccentric;
@@ -203,6 +205,7 @@ pub(super) fn apply(
             vec![build_blind_hole_box(s, bb, spec, eps)?]
         }
         BooleanOp::Cut if c.id == a => remainder(s, c, lo, hi, eps)?,
+        BooleanOp::Cut => cavity(s, stock, c.id)?,
         BooleanOp::Fuse if c.lo >= bb.min.z - eps && c.hi <= bb.max.z + eps => vec![stock],
         _ => {
             return Err(unsupported(
@@ -211,6 +214,14 @@ pub(super) fn apply(
         }
     };
     Ok(Some(ids))
+}
+
+/// Both inputs are complete primitives. Call only after establishing strict
+/// containment in both the radial and axial directions.
+fn cavity(s: &mut BRepStore, stock: SolidId, tool: SolidId) -> KernelResult<Vec<SolidId>> {
+    let outer = s.solid(stock)?.outer_shell;
+    let inner = reverse_shell_orientation(s, s.solid(tool)?.outer_shell)?;
+    Ok(vec![s.add_solid(Solid::new(outer, vec![inner]))])
 }
 
 fn tilted_parallel(
@@ -329,7 +340,7 @@ fn coaxial(
         BooleanOp::Cut if lo <= a.lo + eps && hi < a.hi - eps => {
             coaxial_blind_cut(s, a, hi, b.r, false)
         }
-        BooleanOp::Cut => Err(unsupported("enclosed coaxial cavity")),
+        BooleanOp::Cut => cavity(s, a.id, b.id),
         BooleanOp::Fuse if a.r >= b.r && a.lo <= b.lo + eps && a.hi >= b.hi - eps => Ok(vec![a.id]),
         BooleanOp::Fuse if b.r >= a.r && b.lo <= a.lo + eps && b.hi >= a.hi - eps => Ok(vec![b.id]),
         BooleanOp::Fuse => coaxial_fuse(s, a, b, eps),

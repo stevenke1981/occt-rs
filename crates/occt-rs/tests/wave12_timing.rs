@@ -141,12 +141,9 @@ fn large_assembly_parse_and_build_timing() -> KernelResult<()> {
         instances
     );
     median_ns("parse_step", 21, 5, || parse_step(&text))?;
-    median_ns(
-        "load_assembly (attributes collected and discarded)",
-        21,
-        5,
-        || doc.load_assembly(&mut BRepStore::new()),
-    )?;
+    median_ns("load_assembly (tree only)", 21, 5, || {
+        doc.load_assembly(&mut BRepStore::new())
+    })?;
     median_ns("load_assembly_with_attributes", 21, 5, || {
         doc.load_assembly_with_attributes(&mut BRepStore::new())
     })?;

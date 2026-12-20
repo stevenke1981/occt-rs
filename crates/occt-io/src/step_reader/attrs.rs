@@ -208,7 +208,6 @@ pub(super) fn unquote(raw: &str) -> String {
         .replace("''", "'")
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn collect_attributes(
     by_id: &HashMap<u64, &StepEntity>,
     entities: &[StepEntity],
@@ -217,7 +216,6 @@ pub(super) fn collect_attributes(
     faces: &HashMap<u64, FaceId>,
     product_solids: &HashMap<u64, Vec<SolidId>>,
     instance_contexts: &[Option<(u64, u64)>],
-    strict: bool,
 ) -> KernelResult<StepAssemblyAttributes> {
     let mut face_colors = HashMap::new();
     for (&step_id, &face_id) in faces {
@@ -247,7 +245,7 @@ pub(super) fn collect_attributes(
         }
     }
     let layers = collect_layers(entities, solids, faces);
-    let material_details = collect_material_details(by_id, entities, product_solids, strict)?;
+    let material_details = collect_material_details(by_id, entities, Some(product_solids))?;
     let mut solid_materials = collect_materials(by_id, entities, product_solids);
     for (&solid, details) in &material_details {
         let names = solid_materials.entry(solid).or_default();
@@ -357,11 +355,10 @@ fn resolve_product_definition_inner(
     }
 }
 
-fn collect_material_details(
+pub(super) fn collect_material_details(
     by_id: &HashMap<u64, &StepEntity>,
     entities: &[StepEntity],
-    product_solids: &HashMap<u64, Vec<SolidId>>,
-    strict: bool,
+    product_solids: Option<&HashMap<u64, Vec<SolidId>>>,
 ) -> KernelResult<HashMap<SolidId, Vec<StepMaterial>>> {
     let mut by_product: HashMap<u64, StepMaterial> = HashMap::new();
     for e in entities
@@ -390,6 +387,9 @@ fn collect_material_details(
             continue;
         };
         let kind = field(&args, 0).map(unquote).unwrap_or_default();
+        if product_solids.is_none() && kind != "density" {
+            continue;
+        }
         for item in items {
             let Some(item) = by_id.get(&item) else {
                 continue;
@@ -402,16 +402,11 @@ fn collect_material_details(
             } else if kind == "density" && item.entity_type == "MEASURE_REPRESENTATION_ITEM" {
                 let density = parse_f64(field(&args, 1)?, "density")?;
                 let unit = parse_ref(field(&args, 2)?)?;
-                match density_factor(by_id, unit) {
-                    Some(factor) => {
-                        by_product.entry(def).or_default().density_g_cm3 = Some(density * factor)
-                    }
-                    None if strict => {
-                        return Err(crate::step_units::invalid(
-                            "unsupported material density unit",
-                        ));
-                    }
-                    None => {}
+                if product_solids.is_some() {
+                    let factor = density_factor(by_id, unit).ok_or_else(|| {
+                        crate::step_units::invalid("unsupported material density unit")
+                    })?;
+                    by_product.entry(def).or_default().density_g_cm3 = Some(density * factor);
                 }
             }
         }
@@ -421,7 +416,7 @@ fn collect_material_details(
         if material.name.is_empty() {
             continue;
         }
-        if let Some(solids) = product_solids.get(&def) {
+        if let Some(solids) = product_solids.and_then(|products| products.get(&def)) {
             for &solid in solids {
                 result
                     .entry(solid)

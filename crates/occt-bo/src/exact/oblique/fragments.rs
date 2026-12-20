@@ -1,4 +1,4 @@
-//! Boundary fragments for the difference of two convex polyhedra.
+//! Boundary fragments for the difference and union of two convex polyhedra.
 use super::*;
 use std::collections::HashMap;
 
@@ -130,6 +130,42 @@ fn conform(faces: &mut [(HalfSpace, Vec<Point3>)], eps: f64) -> KernelResult<Vec
     Ok(groups)
 }
 
+fn coincident(face: HalfSpace, planes: &[HalfSpace], snap: f64) -> bool {
+    planes
+        .iter()
+        .any(|p| p.normal.dot(face.normal) > 1.0 - 1e-10 && (p.offset - face.offset).abs() <= snap)
+}
+
+pub(super) fn fuse(
+    store: &mut BRepStore,
+    a: &ConvexPoly,
+    b: &ConvexPoly,
+    snap: f64,
+) -> KernelResult<Vec<SolidId>> {
+    let mut faces = Vec::new();
+    for (piece, other, first) in [(a, b, true), (b, a, false)] {
+        for (h, poly) in intersect_planes(&piece.planes, piece.bbox, snap) {
+            // Own each coplanar overlap once. The second operand contributes
+            // just the part of its face lying outside the first operand.
+            if first && coincident(h, &other.planes, snap) {
+                faces.push((h, poly));
+            } else {
+                faces.extend(
+                    subtract(poly, h, &other.planes, snap)
+                        .into_iter()
+                        .map(|part| (h, part)),
+                );
+            }
+        }
+    }
+    if conform(&mut faces, snap)?.len() != 1 {
+        return Err(unsupported(
+            "overlapping convex union must have one connected shell",
+        ));
+    }
+    Ok(vec![build_poly_solid(store, &faces, snap)?])
+}
+
 pub(super) fn cut(
     store: &mut BRepStore,
     a: &ConvexPoly,
@@ -145,10 +181,7 @@ pub(super) fn cut(
     }
     for (h, mut poly) in intersect_planes(&b.planes, b.bbox, snap) {
         // Coincident outward faces do not form a boundary of the difference.
-        if a.planes
-            .iter()
-            .any(|p| p.normal.dot(h.normal) > 1.0 - 1e-10 && (p.offset - h.offset).abs() <= snap)
-        {
+        if coincident(h, &a.planes, snap) {
             continue;
         }
         for &plane in &a.planes {

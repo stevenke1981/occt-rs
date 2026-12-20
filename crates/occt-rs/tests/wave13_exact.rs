@@ -3,7 +3,7 @@
 use occt_rs::{
     BooleanOp::{Common, Cut, Fuse},
     boolean_solids_exact,
-    core::{KernelError, KernelResult, SurfaceDescriptor},
+    core::{KernelResult, SurfaceDescriptor},
     io::{read_step_solids, write_step_solids},
     math::{Ax1, Ax3, Dir3, Point3, Tolerance, Trsf, Vec3},
     mesh::{analyze_mesh_quality, compute_mass_properties},
@@ -174,12 +174,23 @@ fn oblique_single_plane_cut_and_convex_common_preserve_analytic_planes() -> Kern
         2
     );
 
-    // Overlapping tilted Fuse remains cleanly unsupported.
+    // The overlapping boxes have coplanar top and bottom faces.
     let overlap = transform_solid(&mut s, stock, &Trsf::rotation(Ax1::OZ, 0.3))?;
-    assert!(matches!(
-        boolean_solids_exact(&mut s, stock, overlap, Fuse, TOL),
-        Err(KernelError::UnsupportedOperation { .. })
-    ));
+    let intersection = boolean_solids_exact(&mut s, stock, overlap, Common, TOL)?;
+    let common_volume =
+        compute_mass_properties(&tessellate_solid(&s, intersection[0], Default::default())?)?
+            .volume;
+    for (left, right) in [(stock, overlap), (overlap, stock)] {
+        let union = boolean_solids_exact(&mut s, left, right, Fuse, TOL)?;
+        assert_eq!(union.len(), 1);
+        let step = write_step_solids(&s, &union, "oblique fuse")?;
+        let mut dst = BRepStore::new();
+        let id = read_step_solids(&step, &mut dst)?[0];
+        assert!(validate_solid(&dst, id)?.is_closed_manifold);
+        let mesh = tessellate_solid(&dst, id, Default::default())?;
+        assert!(analyze_mesh_quality(&mesh, TOL).is_watertight);
+        assert!((mesh.signed_volume() + common_volume - 2000.).abs() < 1e-6);
+    }
     Ok(())
 }
 

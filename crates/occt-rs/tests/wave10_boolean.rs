@@ -116,7 +116,9 @@ fn analytic_through_hole_and_coaxial_cut_keep_cylinders() -> KernelResult<()> {
         Err(KernelError::UnsupportedOperation { .. })
     ));
     let tilted = transform_solid(&mut s, a, &Trsf::rotation(Ax1::OZ, 0.2))?;
-    assert!(boolean_solids_exact(&mut s, a, tilted, Fuse, TOL).is_err());
+    let union = boolean_solids_exact(&mut s, a, tilted, Fuse, TOL)?;
+    assert_eq!(union.len(), 1);
+    assert!(check(&s, &union)? > check(&s, &[a])?);
     Ok(())
 }
 
@@ -219,7 +221,7 @@ fn blind_holes_in_box_and_cylinder_keep_analytic_floor_and_wall() -> KernelResul
     assert_eq!(text_bot.matches("= CYLINDRICAL_SURFACE(").count(), 1);
     assert!((check(&s, &blind_bot)? - expected_box).abs() / expected_box < 0.01);
 
-    // Coaxial blind holes (top & bottom) in cylinder + enclosed cavity rejection.
+    // Coaxial blind holes (top & bottom) and a sealed cavity.
     let outer = MakeCylinder::new(Ax3::STANDARD, 5., 10.).build(&mut s)?;
     let cut_top = MakeCylinder::new(
         Ax3 {
@@ -257,10 +259,10 @@ fn blind_holes_in_box_and_cylinder_keep_analytic_floor_and_wall() -> KernelResul
         4.,
     )
     .build(&mut s)?;
-    assert!(matches!(
-        boolean_solids_exact(&mut s, outer, cavity, Cut, TOL),
-        Err(KernelError::UnsupportedOperation { .. })
-    ));
+    let result = boolean_solids_exact(&mut s, outer, cavity, Cut, TOL)?;
+    assert_eq!(s.solid(result[0])?.inner_shells.len(), 1);
+    let expected = 234. * std::f64::consts::PI;
+    assert!((check(&s, &result)? - expected).abs() < expected * 0.01);
     Ok(())
 }
 

@@ -372,6 +372,7 @@ def check_booleans(tmp):
         "box": BRepPrimAPI_MakeBox(10, 10, 10).Shape(),
         "offset": BRepPrimAPI_MakeBox(gp_Pnt(5, 2, 3), 10, 6, 12).Shape(),
         "shaft": cylinder(0, 3, 10),
+        "enclosed": cylinder(3, 2, 4),
         "through": cylinder(-1, 2, 12),
         "top": cylinder(4, 2, 8),
         "bottom": cylinder(-2, 2, 8),
@@ -412,6 +413,11 @@ def check_booleans(tmp):
     parts["cavity"] = BRepBuilderAPI_Transform(
         BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 2), 2, 2, 3).Shape(), notch, True
     ).Shape()
+    rotation = gp_Trsf()
+    rotation.SetRotation(gp_Ax1(gp_Pnt(), gp_Dir(0, 0, 1)), 0.3)
+    parts["rotated"] = BRepBuilderAPI_Transform(parts["box"], rotation, True).Shape()
+    rotation.SetRotation(gp_Ax1(gp_Pnt(5, 5, 5), gp_Dir(1, 2, 3)), 0.41)
+    parts["tilted"] = BRepBuilderAPI_Transform(parts["box"], rotation, True).Shape()
     for name, base, axis, radius, height in [
         ("multi", (5, 5, -1), (0, 0, 1), 6, 12),
         ("vertex", (2, -1, -1), (0, 0, 1), math.sqrt(5), 12),
@@ -420,6 +426,8 @@ def check_booleans(tmp):
         ("protrusion", (1, 0, -2), (0, 0, 1), 1, 9),
         ("partial", (3, 0, 2), (0, 0, 1), 2, 5),
         ("recess", (3, 0, 1), (0, 0, 1), 2, 3),
+        ("pocket", (1, 0, 1), (0, 0, 1), 1, 2),
+        ("tangent", (2, 0, 0), (0, 0, 1), 1, 5),
         ("vertical", (0, 0, -6), (0, 0, 1), 2, 12),
         ("across", (-6, 0, 0), (1, 0, 0), 2, 12),
         ("diagonal", (-5, -5, -5), (1, 1, 1), 2, 10 * math.sqrt(3)),
@@ -452,7 +460,14 @@ def check_booleans(tmp):
         ("shaft", "ecc_eq", "cut common fuse"),
         ("ecc_outer", "ecc_blind", "cut"),
         ("ecc_outer", "ecc_boss", "fuse"),
-        ("box", "miter", "cut common"),
+        ("box", "miter", "cut common fuse"),
+        ("box", "rotated", "fuse"),
+        ("rotated", "box", "fuse"),
+        ("box", "tilted", "cut common fuse"),
+        ("box", "enclosed", "cut"),
+        ("shaft", "enclosed", "cut"),
+        ("base", "pocket", "cut"),
+        ("base", "tangent", "common fuse"),
         ("box", "multi", "cut common"),
         ("box", "vertex", "cut common fuse"),
         ("box", "side_top", "cut common fuse"),

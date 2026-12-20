@@ -201,7 +201,35 @@ fn contained_and_tangent_cylinders() -> KernelResult<()> {
         ),
         Err(KernelError::UnsupportedOperation { .. })
     ));
-    // Enclosed eccentric cavity remains unsupported; partial-depth top blind hole is exact in Wave 13.
+    assert_eq!(
+        boolean_solids_exact(
+            &mut s,
+            a,
+            internal_tangent,
+            BooleanOp::Fuse,
+            Tolerance::STANDARD
+        )?,
+        vec![a]
+    );
+    assert!(
+        boolean_solids_exact(
+            &mut s,
+            internal_tangent,
+            a,
+            BooleanOp::Cut,
+            Tolerance::STANDARD
+        )?
+        .is_empty()
+    );
+    let tangent_common = boolean_solids_exact(
+        &mut s,
+        a,
+        internal_tangent,
+        BooleanOp::Common,
+        Tolerance::STANDARD,
+    )?;
+    assert_eq!(tangent_common.len(), 1);
+    // Enclosed eccentric cavity and partial-depth top blind hole.
     let blind = MakeCylinder::new(
         Ax3 {
             origin: Point3::new(1.0, 0.0, 2.0),
@@ -233,9 +261,16 @@ fn contained_and_tangent_cylinders() -> KernelResult<()> {
         2.0,
     )
     .build(&mut s)?;
-    assert!(matches!(
-        boolean_solids_exact(&mut s, a, enclosed, BooleanOp::Cut, Tolerance::STANDARD),
-        Err(KernelError::UnsupportedOperation { .. })
-    ));
+    let cut = boolean_solids_exact(&mut s, a, enclosed, BooleanOp::Cut, Tolerance::STANDARD)?;
+    assert_eq!(cut.len(), 1);
+    let step = occt_rs::io::write_step_solids(&s, &cut, "sealed")?;
+    assert!(step.contains("BREP_WITH_VOIDS"));
+    let mut dst = BRepStore::new();
+    let id = occt_rs::io::read_step_solids(&step, &mut dst)?[0];
+    assert_eq!(dst.solid(id)?.inner_shells.len(), 1);
+    assert!(validate_solid(&dst, id)?.is_closed_manifold);
+    let mesh = tessellate_solid(&dst, id, Default::default())?;
+    assert!(analyze_mesh_quality(&mesh, Tolerance::STANDARD).is_watertight);
+    assert!((mesh.signed_volume() - 43. * PI).abs() < 1.);
     Ok(())
 }

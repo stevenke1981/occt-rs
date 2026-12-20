@@ -20,6 +20,7 @@ pub use draft::{analyze_solid_draft, face_draft_angle};
 pub mod gprop;
 mod trimmed_cylinder;
 pub use gprop::{PrincipalProperties, principal_properties, solid_analytic_properties};
+use trimmed_cylinder::Sampling;
 
 use std::collections::HashMap;
 use std::f64::consts::TAU;
@@ -151,16 +152,23 @@ pub fn tessellate_solid(
     solid_id: SolidId,
     params: TessellationParams,
 ) -> KernelResult<TriangleMesh> {
+    if params.min_subdivisions == 0 || params.min_subdivisions > params.max_subdivisions {
+        return Err(occt_core::KernelError::InvalidParameter {
+            context: "TessellationParams::subdivisions",
+            detail: "require 1 <= min_subdivisions <= max_subdivisions".into(),
+        });
+    }
     let faces = store.solid_faces(solid_id)?;
     let fallback_segments = ((TAU / params.angular_deflection.max(1e-3)).ceil() as usize)
         .next_power_of_two()
-        .clamp(params.min_subdivisions.max(8), params.max_subdivisions);
+        .max(params.min_subdivisions.max(8))
+        .min(params.max_subdivisions);
 
     // Pass 1: estimate curved surface subdivisions and propagate U counts to shared closed seam edges.
     let mut face_subdivs: Vec<Option<(usize, usize)>> = Vec::with_capacity(faces.len());
-    let mut edge_segments: HashMap<EdgeId, usize> = HashMap::new();
+    let mut edge_segments: HashMap<EdgeId, Sampling> = HashMap::new();
     let mut trimmed = HashMap::new();
-    let mut trim_segments = 0;
+    let mut trim_segments = [0; 2];
 
     for oriented_face in &faces {
         let face = store.face(oriented_face.id)?;
@@ -171,9 +179,19 @@ pub fn tessellate_solid(
             face_subdivs.push(None);
             continue;
         }
+        if surf.is_u_periodic()
+            && params.max_subdivisions < 3
+            && (surf.domain().u.length() - TAU).abs() < 1e-9
+        {
+            return Err(occt_core::KernelError::InvalidParameter {
+                context: "TessellationParams::max_subdivisions",
+                detail: "a closed rim needs at least three segments".into(),
+            });
+        }
         let (nu, nv) = SurfaceTessellator::estimate_surface_subdivisions(surf, params)?;
         if let Some(strip) = trimmed_cylinder::Strip::detect(store, face, params, nu)? {
-            trim_segments = trim_segments.max(strip.half_segments);
+            let count = &mut trim_segments[strip.halves - 1];
+            *count = (*count).max(strip.segments);
             trimmed.insert(oriented_face.id, strip);
         }
         record_closed_wire_segments(store, face.outer_wire, nu, &mut edge_segments)?;
@@ -186,7 +204,7 @@ pub fn tessellate_solid(
     // At shallow crossings the long ellipse can need many more segments
     // than the cylindrical walls. Carry that count through to all rims.
     for strip in trimmed.values() {
-        strip.record(&mut edge_segments, trim_segments);
+        strip.record(&mut edge_segments, trim_segments[strip.halves - 1]);
     }
 
     // Pass 2: tessellate each face using matched seam subdivisions.
@@ -201,11 +219,11 @@ pub fn tessellate_solid(
             let mut nu = base_nu;
             for oe in &store.wire(face.outer_wire)?.edges {
                 if let Some(&s) = edge_segments.get(&oe.id) {
-                    nu = nu.max(s);
+                    nu = nu.max(s.count);
                 }
             }
             if let Some(strip) = trimmed.get(&oriented_face.id) {
-                strip.mesh(flip, trim_segments)?
+                strip.mesh(flip, trim_segments[strip.halves - 1])?
             } else {
                 SurfaceTessellator::tessellate_surface_with_subdivisions(surf, flip, nu, nv)?
             }
@@ -252,7 +270,7 @@ fn record_closed_wire_segments(
     store: &BRepStore,
     wire_id: WireId,
     nu: usize,
-    edge_segments: &mut HashMap<EdgeId, usize>,
+    edge_segments: &mut HashMap<EdgeId, Sampling>,
 ) -> KernelResult<()> {
     let wire = store.wire(wire_id)?;
     for oe in &wire.edges {
@@ -262,8 +280,8 @@ fn record_closed_wire_segments(
         if !edge.is_degenerated && curved_trim(edge).is_some() {
             edge_segments
                 .entry(oe.id)
-                .and_modify(|cur| *cur = (*cur).max(nu))
-                .or_insert(nu);
+                .and_modify(|cur| cur.count = cur.count.max(nu))
+                .or_insert(Sampling::uniform(nu));
         }
     }
     Ok(())
@@ -282,7 +300,7 @@ fn sample_wire_loop(
     store: &BRepStore,
     wire_id: WireId,
     fallback_segments: usize,
-    edge_segments: &HashMap<EdgeId, usize>,
+    edge_segments: &HashMap<EdgeId, Sampling>,
 ) -> KernelResult<Vec<Point3>> {
     let wire = store.wire(wire_id)?;
     let mut pts = Vec::new();
@@ -295,14 +313,13 @@ fn sample_wire_loop(
             let segs = edge_segments
                 .get(&oe.id)
                 .copied()
-                .unwrap_or(fallback_segments);
-            for k in 0..segs {
-                let frac = k as f64 / segs as f64;
-                let alpha = match oe.orientation {
-                    Orientation::Forward => frac,
-                    Orientation::Reversed => 1.0 - frac,
+                .unwrap_or(Sampling::uniform(fallback_segments));
+            for k in 0..segs.count {
+                let index = match oe.orientation {
+                    Orientation::Forward => k,
+                    Orientation::Reversed => segs.count - k,
                 };
-                pts.push(curve.point(edge.range.lerp(alpha)));
+                pts.push(curve.point(edge.range.lerp(segs.fraction(index))));
             }
         } else {
             let vid = edge.oriented_start(oe.orientation);
@@ -318,7 +335,7 @@ fn tessellate_planar_face(
     surf: &dyn occt_core::Surface,
     flip: bool,
     fallback_segments: usize,
-    edge_segments: &HashMap<EdgeId, usize>,
+    edge_segments: &HashMap<EdgeId, Sampling>,
     params: TessellationParams,
 ) -> KernelResult<TriangleMesh> {
     let dom = surf.domain();

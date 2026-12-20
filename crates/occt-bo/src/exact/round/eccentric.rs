@@ -23,6 +23,25 @@ pub(super) fn apply(
     eps: f64,
 ) -> KernelResult<Vec<SolidId>> {
     let d = (b.x - a.x).hypot(b.y - a.y);
+    if (d - (a.r - b.r).abs()).abs() <= eps {
+        let (inner, outer) = if a.r < b.r { (a, b) } else { (b, a) };
+        let (lo, hi) = (a.lo.max(b.lo), a.hi.min(b.hi));
+        if hi <= lo + eps && op != BooleanOp::Fuse {
+            return Ok(super::disjoint(a.id, b.id, op));
+        }
+        // A tangent bore has a non-manifold contact line. Containment and
+        // trimming the smaller cylinder do not need that contact as an edge.
+        return match op {
+            BooleanOp::Common => Ok(vec![inner.segment(s, lo, hi)?]),
+            BooleanOp::Fuse if outer.lo <= inner.lo + eps && outer.hi >= inner.hi - eps => {
+                Ok(vec![outer.id])
+            }
+            BooleanOp::Cut if a.id == inner.id => super::remainder(s, a, lo, hi, eps),
+            _ => Err(unsupported(
+                "internal cylinder tangency creates a singular boundary",
+            )),
+        };
+    }
     if d + a.r <= b.r - eps || d + b.r <= a.r - eps {
         let lo = a.lo.max(b.lo);
         let hi = a.hi.min(b.hi);
@@ -74,7 +93,8 @@ pub(super) fn apply(
             {
                 protruding_boss(s, b, a, false, eps).map(|id| vec![id])
             }
-            _ => Err(unsupported("enclosed eccentric cylindrical cavity")),
+            BooleanOp::Cut => super::cavity(s, a.id, b.id),
+            BooleanOp::Fuse => Err(unsupported("ambiguous eccentric cylinder union")),
         };
     }
     let (a, b) = if op == BooleanOp::Common {

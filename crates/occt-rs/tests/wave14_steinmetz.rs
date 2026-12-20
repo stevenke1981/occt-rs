@@ -78,6 +78,35 @@ END-ISO-10303-21;";
     let quality = analyze_mesh_quality(&mesh, Tolerance::STANDARD);
     assert!(quality.is_watertight, "{quality:?}");
     assert!((quality.signed_volume - 4. * PI).abs() < 0.01);
+    // One rim is a single circle, the other has two half-ellipses.
+    // Both must use exactly n segments, including the split vertex.
+    for n in [3, 7, 9, 10, 11] {
+        let mesh = tessellate_solid(
+            &store,
+            id,
+            TessellationParams {
+                min_subdivisions: n,
+                max_subdivisions: n,
+                ..Default::default()
+            },
+        )?;
+        assert_eq!(mesh.indices.len(), 2 * n + 2 * (n - 2));
+        assert!(analyze_mesh_quality(&mesh, Tolerance::STANDARD).is_watertight);
+    }
+    for (min_subdivisions, max_subdivisions) in [(9, 8), (1, 1), (2, 2), (0, 9)] {
+        assert!(matches!(
+            tessellate_solid(
+                &store,
+                id,
+                TessellationParams {
+                    min_subdivisions,
+                    max_subdivisions,
+                    ..Default::default()
+                }
+            ),
+            Err(occt_rs::core::KernelError::InvalidParameter { .. })
+        ));
+    }
     Ok(())
 }
 

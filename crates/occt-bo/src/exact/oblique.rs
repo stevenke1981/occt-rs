@@ -1,7 +1,7 @@
 //! Exact half-space clipping for convex planar polyhedra (no tessellation).
 //!
 //! Supports `Common` of any two convex planar polyhedra (arbitrary 3D orientation),
-//! planar `Cut`, and disjoint/containment `Fuse` cases.
+//! planar `Cut`, and overlapping, disjoint and contained `Fuse` cases.
 mod fragments;
 use super::{BooleanOp, blind::linear_edge, disjoint, unsupported};
 use occt_core::{CurveDescriptor, KernelResult, ParamRange, SurfaceDescriptor, UvRange};
@@ -335,9 +335,7 @@ pub(super) fn apply(
             if contains_all(&poly_b, &poly_a.vertices, snap) {
                 return Ok(vec![b]);
             }
-            Err(unsupported(
-                "overlapping oblique polyhedral fuse is unsupported",
-            ))
+            fragments::fuse(store, &poly_a, &poly_b, snap)
         }
     }
 }

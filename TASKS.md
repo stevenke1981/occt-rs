@@ -191,7 +191,27 @@ Windows x86-64 MSVC, Intel Core i7-11800H, rustc 1.95.0. OCP and lib3mf were use
 
 ### 後續事項
 
-- [ ] 以 Rust 1.85 執行全工作區測試，確認最低版本相容性。追蹤組裝載入耗時增加的原因。
-- [ ] 擴充重疊斜向凸多面體 Fuse、偏心封閉內腔及相切退化情形。
+- [x] Rust 1.85 全工作區測試、組裝載入效能、多面體 Fuse、封閉圓柱內腔與奇數細分已於 [Wave 15](#wave-15) 驗證。仍待處理的案例列於下方。
+
+## Wave 15
+
+基準 [083988f](https://github.com/stevenke1981/occt-rs/commit/083988f)。Windows x86-64 MSVC，Intel Core i7-11800H。
+
+| 目標 | 觀察與證據 | 狀態 |
+| --- | --- | --- |
+| 最低版本與工作區 | Rust 1.85.0 首次執行發現 `bounds.rs` 球面包圍盒仍使用不相容語法。修正後 1.85.0 的 `cargo test --workspace --locked --offline` 和 1.95.0 的 `cargo test --workspace` 各 125 項通過、6 項手動計時預設略過。1.95.0 的 fmt、全目標 Clippy 與文件建置通過。9 個套件、0 外部依賴，最大 Rust 檔 787 行。 | PASS |
+| 斜向凸多面體 | [fragments.rs](crates/occt-bo/src/exact/oblique/fragments.rs) 保留兩側外露片段，重疊的同向共平面只取一次。旋轉盒雙向 Fuse 體積皆為 1262.584648 mm³，任意軸傾斜盒 Fuse 為 1167.638155 mm³。 | PASS |
+| 圓柱內腔與內切 | 盒內、同軸與偏心圓柱密閉內腔採反向內殼。內切圓柱支援包含聯集、交集與切除較小被包含實體。會造成非流形接觸線的切孔仍拒絕。 | PASS |
+| 取樣 | [wave14_steinmetz.rs](crates/occt-rs/tests/wave14_steinmetz.rs) 先重現 9 段只得到 28 個三角形，修正後 32 個，3、7、9、10、11 段均水密。整圈上限 1 或 2 及無效上下限回傳參數錯誤。 | PASS |
+| STEP 與外部驗證 | [wave12_step.rs](crates/occt-rs/tests/wave12_step.rs) 驗證一般與含屬性讀取的組裝樹一致，保留非法密度錯誤。[verify_ocp_interop.py](scripts/verify_ocp_interop.py) 使用 Python 3.12 和 cadquery-ocp 7.9.3.1 實測 72/72，包含 4 組組裝及單位、68 組布林。 | PASS |
+| 獨立審查 | Rust 與 Python 變更已審查，細分上限過低的缺陷修正後複審通過。 | PASS |
+
+### 效能
+
+Rust 1.95.0 release，基準與本次版本各預熱一次後，交替執行 7 次取中位數。相同 [組裝測試](crates/occt-rs/tests/wave12_timing.rs) 每次 21 批 × 5 次，420,882 B、256 實例。一般載入省去面索引、圖層和材質結果建構，兩條路徑減少座標解析配置及重複解析位姿。一般載入 2.726 → 2.258 ms/op，含屬性 2.734 → 2.304 ms/op，解析文字 4.043 → 4.012 ms/op。先前不同批次的耗時差異不能單獨歸因於索引重用。相同正交圓柱 Common 每次 21 筆，網格路徑 29.214 → 28.040 ms/op，解析路徑 7.4 → 7.3 µs/op。
+
+### 後續事項
+
 - [ ] 處理不等半徑、異面軸及端面截斷交區的交叉圓柱，擴充一般曲面裁切與 OCP 比對。
-- [ ] 修正完整圓周配對裁切在細分上下限同為奇數時少一段的邊界案例，加入 min=max=9 的測試。
+- [ ] 補齊內切圓柱部分凸出聯集與端面接觸，區分正則化體積與非流形邊界。
+- [ ] 擴充斜向多面體僅共面接觸的聯集及非凸輸入，驗證連續布林操作。

@@ -48,6 +48,27 @@ fn assembly_attributes_survive_shared_occurrences() -> KernelResult<()> {
         write_step_assembly_with_attributes_in_unit(&store, &asm, &attrs, StepLengthUnit::Inch)?;
     let mut result = BRepStore::new();
     let (tree, actual) = read_step_assembly_with_attributes(&text, &mut result)?;
+    let mut doc = occt_rs::io::parse_step(&text)?;
+    assert_eq!(doc.load_assembly(&mut BRepStore::new())?, tree);
+    let density = doc
+        .entities
+        .iter()
+        .position(|e| e.entity_type == "MEASURE_REPRESENTATION_ITEM")
+        .expect("density");
+    // Plain geometry tolerates an unknown material unit, but a caller that
+    // explicitly requests material attributes must not get an unscaled value.
+    doc.entities[density].params = "'density',2.7,#9999999".into();
+    assert_eq!(doc.load_assembly(&mut BRepStore::new())?, tree);
+    assert!(
+        doc.load_assembly_with_attributes(&mut BRepStore::new())
+            .is_err()
+    );
+    doc.entities[density].params = "'density',NaN,#9999999".into();
+    assert!(doc.load_assembly(&mut BRepStore::new()).is_err());
+    assert!(
+        doc.load_assembly_with_attributes(&mut BRepStore::new())
+            .is_err()
+    );
     let instances = tree.flatten();
     assert_eq!(instances.len(), 2);
     assert_eq!(instances[0].solid, instances[1].solid);

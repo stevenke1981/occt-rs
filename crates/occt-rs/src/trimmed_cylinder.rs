@@ -8,6 +8,31 @@ use occt_math::{Ax3, Dir3, Point3, Tolerance};
 use occt_topo::{BRepStore, EdgeId, Face};
 use std::{collections::HashMap, f64::consts::PI};
 
+/// The opposite rim can have a topological vertex at the half-turn.
+/// Keep that sample even when the segment budget is odd.
+#[derive(Clone, Copy)]
+pub(super) struct Sampling {
+    pub count: usize,
+    midpoint: Option<usize>,
+}
+
+impl Sampling {
+    pub fn uniform(count: usize) -> Self {
+        Self {
+            count,
+            midpoint: None,
+        }
+    }
+
+    pub fn fraction(self, k: usize) -> f64 {
+        match self.midpoint {
+            Some(mid) if k <= mid => 0.5 * k as f64 / mid as f64,
+            Some(mid) => 0.5 + 0.5 * (k - mid) as f64 / (self.count - mid) as f64,
+            None => k as f64 / self.count as f64,
+        }
+    }
+}
+
 struct ArcTrim<'a> {
     id: EdgeId,
     curve: &'a dyn occt_core::Curve3d,
@@ -27,7 +52,8 @@ pub(super) struct Strip<'a> {
     rims: [Vec<ArcTrim<'a>>; 2],
     frame: Ax3,
     eps: f64,
-    pub half_segments: usize,
+    pub segments: usize,
+    pub halves: usize,
 }
 
 impl<'a> Strip<'a> {
@@ -110,18 +136,26 @@ impl<'a> Strip<'a> {
         if used != 2 * turns {
             return Ok(None);
         }
+        if params.max_subdivisions < 2 {
+            return Err(KernelError::InvalidParameter {
+                context: "TessellationParams::max_subdivisions",
+                detail: "a half-turn trim needs an interior sample between its poles".into(),
+            });
+        }
         rims[1].reverse();
         // For an angular step h, the midpoint error is <= major * h^2 / 8.
         let needed = (PI * (major / (8. * params.linear_deflection)).sqrt()).ceil() as usize;
-        let half_segments = needed
-            .max(base.div_ceil(turns))
-            .min((params.max_subdivisions / turns).max(1));
+        let segments = needed
+            .saturating_mul(turns)
+            .max(base)
+            .min(params.max_subdivisions);
         let eps = Tolerance::STANDARD.confusion.max(face.tolerance);
         let strip = Self {
             rims,
             frame,
             eps,
-            half_segments,
+            segments,
+            halves: turns,
         };
         // Points on opposite rims must lie on the same generator at
         // corresponding parameters, independently of edge traversal order.
@@ -146,18 +180,36 @@ impl<'a> Strip<'a> {
         })
     }
 
-    pub fn record(&self, segments: &mut HashMap<EdgeId, usize>, count: usize) {
-        for arc in self.rims.iter().flatten() {
-            segments.insert(arc.id, arc.halves * count);
+    fn sampling(&self, count: usize) -> Sampling {
+        let split = self.rims.iter().any(|r| r.len() == 2);
+        Sampling {
+            count,
+            midpoint: (split && count % 2 == 1).then_some(count.div_ceil(2)),
+        }
+    }
+
+    pub fn record(&self, segments: &mut HashMap<EdgeId, Sampling>, count: usize) {
+        let plan = self.sampling(count);
+        for rim in &self.rims {
+            if let [first, second] = rim.as_slice() {
+                segments.insert(first.id, Sampling::uniform(count.div_ceil(2)));
+                segments.insert(second.id, Sampling::uniform(count / 2));
+            } else {
+                let arc = &rim[0];
+                let midpoint = plan
+                    .midpoint
+                    .map(|mid| if arc.forward { mid } else { count - mid });
+                segments.insert(arc.id, Sampling { count, midpoint });
+            }
         }
     }
 
     pub fn mesh(&self, flip: bool, count: usize) -> KernelResult<TriangleMesh> {
         let mut mesh = TriangleMesh::new();
         let z = self.frame.z_dir.as_vec();
-        let total = self.rims[0].iter().map(|a| a.halves).sum::<usize>() * count;
-        for k in 0..=total {
-            let [p, q] = self.pair(k as f64 / count as f64);
+        let plan = self.sampling(count);
+        for k in 0..=count {
+            let [p, q] = self.pair(plan.fraction(k) * self.halves as f64);
             let delta = p - self.frame.origin;
             let radial = delta - z * delta.dot(z);
             let normal = Dir3::try_from_vec(radial)

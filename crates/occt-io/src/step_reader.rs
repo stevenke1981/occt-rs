@@ -708,22 +708,36 @@ pub(crate) fn parse_ref_list(s: &str) -> KernelResult<Vec<u64>> {
 }
 
 pub(crate) fn parse_vec3_tuple(params: &str) -> KernelResult<[f64; 3]> {
-    let args = split_top_level_args(params);
-    let tuple = args
-        .get(1)
-        .copied()
-        .ok_or_else(|| KernelError::IoFormatError {
-            format: "STEP",
-            detail: format!("missing coordinate tuple in '{params}'"),
-        })?;
-    let vals = parse_f64_list(tuple)?;
-    if vals.len() != 3 || vals.iter().any(|v| !v.is_finite()) {
-        return Err(KernelError::IoFormatError {
-            format: "STEP",
-            detail: format!("expected 3 finite coordinates in '{tuple}'"),
-        });
+    // Anonymous placement points and directions dominate assembly imports.
+    // Named items still need the quote-aware parser (names can contain commas).
+    let tuple = if let Some(rest) = params.strip_prefix("'',") {
+        rest.trim()
+    } else {
+        split_top_level_args(params)
+            .get(1)
+            .copied()
+            .ok_or_else(|| KernelError::IoFormatError {
+                format: "STEP",
+                detail: format!("missing coordinate tuple in '{params}'"),
+            })?
+    };
+    let invalid_tuple = || KernelError::IoFormatError {
+        format: "STEP",
+        detail: format!("expected 3 finite coordinates in '{tuple}'"),
+    };
+    let inner = tuple
+        .strip_prefix('(')
+        .and_then(|s| s.strip_suffix(')'))
+        .ok_or_else(invalid_tuple)?;
+    let mut fields = inner.split(',');
+    let mut values = [0.; 3];
+    for v in &mut values {
+        *v = parse_f64(fields.next().ok_or_else(invalid_tuple)?, "STEP float list")?;
     }
-    Ok([vals[0], vals[1], vals[2]])
+    if fields.next().is_some() {
+        return Err(invalid_tuple());
+    }
+    Ok(values)
 }
 
 pub(crate) fn parse_f64_list(s: &str) -> KernelResult<Vec<f64>> {

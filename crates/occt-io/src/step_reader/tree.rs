@@ -89,7 +89,7 @@ impl StepDocument {
         let mut order = Vec::new();
         let mut placements: HashMap<u64, (u64, u64)> = HashMap::new();
         let mut solids: HashMap<u64, SolidId> = HashMap::new();
-        let mut loaded_faces: HashMap<u64, FaceId> = HashMap::new();
+        let mut loaded_faces = strict_attributes.then(HashMap::new);
         let mut owned_reps: HashMap<u64, u64> = HashMap::new();
         let mut extra_links: Vec<(u64, u64)> = Vec::new();
 
@@ -132,7 +132,7 @@ impl StepDocument {
                         &styles,
                         store,
                         &mut solids,
-                        &mut loaded_faces,
+                        loaded_faces.as_mut(),
                         entry,
                     )?;
                 }
@@ -170,7 +170,7 @@ impl StepDocument {
                     &styles,
                     store,
                     &mut solids,
-                    &mut loaded_faces,
+                    loaded_faces.as_mut(),
                     entry,
                 )?;
             }
@@ -198,14 +198,17 @@ impl StepDocument {
                 .get(&child)
                 .ok_or_else(|| invalid(format!("unknown child product #{child}")))?
                 .reps
-                .clone();
+                .as_slice();
             let group = products
-                .get_mut(&parent)
+                .get(&parent)
                 .ok_or_else(|| invalid(format!("unknown parent product #{parent}")))?;
             let context_ids = *placements
                 .get(&e.id)
                 .ok_or_else(|| invalid(format!("missing placement for occurrence #{}", e.id)))?;
-            let placement = placement(&mut loader, context_ids.1, &child_reps, &group.reps)?;
+            let placement = placement(&mut loader, context_ids.1, child_reps, &group.reps)?;
+            let group = products
+                .get_mut(&parent)
+                .ok_or_else(|| invalid("missing parent product"))?;
             group.children.push(Occurrence {
                 name: unquote(field(&args, 1)?),
                 child,
@@ -233,20 +236,25 @@ impl StepDocument {
         if seen.len() != products.len() || roots.is_empty() {
             return Err(invalid("missing product roots or cyclic assembly"));
         }
-        let product_solids: HashMap<u64, Vec<SolidId>> = products
-            .iter()
-            .map(|(&pid, p)| (pid, p.solids.iter().map(|&(_, sid, _)| sid).collect()))
-            .collect();
-        let attrs = collect_attributes(
-            &loader.entities,
-            &self.entities,
-            &styles,
-            &solids,
-            &loaded_faces,
-            &product_solids,
-            &instance_contexts,
-            strict_attributes,
-        )?;
+        let attrs = if let Some(faces) = loaded_faces {
+            let product_solids = products
+                .iter()
+                .map(|(&pid, p)| (pid, p.solids.iter().map(|&(_, sid, _)| sid).collect()))
+                .collect();
+            collect_attributes(
+                &loader.entities,
+                &self.entities,
+                &styles,
+                &solids,
+                &faces,
+                &product_solids,
+                &instance_contexts,
+            )?
+        } else {
+            // The tree-only API has always rejected malformed density values.
+            super::attrs::collect_material_details(&loader.entities, &self.entities, None)?;
+            StepAssemblyAttributes::default()
+        };
         let asm = if roots.len() == 1 && roots[0].solid.is_none() {
             let root = roots.remove(0);
             Assembly {
@@ -269,7 +277,7 @@ fn append_rep_solids(
     styles: &StyleIndex,
     store: &mut BRepStore,
     solids: &mut HashMap<u64, SolidId>,
-    loaded_faces: &mut HashMap<u64, FaceId>,
+    mut loaded_faces: Option<&mut HashMap<u64, FaceId>>,
     entry: &mut Product,
 ) -> KernelResult<()> {
     let rep = loader.entity(rep_id)?;
@@ -289,7 +297,9 @@ fn append_rep_solids(
                 None => {
                     let id = loader.load_solid(ent, store)?;
                     solids.insert(item, id);
-                    loaded_faces.extend(loader.face_ids());
+                    if let Some(faces) = loaded_faces.as_deref_mut() {
+                        faces.extend(loader.face_ids());
+                    }
                     id
                 }
             };
@@ -318,9 +328,10 @@ fn placement(
     if item.entity_type != "ITEM_DEFINED_TRANSFORMATION" {
         return Err(invalid("expected ITEM_DEFINED_TRANSFORMATION"));
     }
+    let transform_args = split_top_level_args(&item.params);
     let mut axis = |rep, index| {
         loader.use_units(loader.contexts.reps.get(&rep).copied().unwrap_or_default());
-        loader.load_axis2(reference(item, index)?)
+        loader.load_axis2(parse_ref(field(&transform_args, index)?)?)
     };
     let from = axis(first, 2)?;
     let to = axis(second, 3)?;

@@ -145,9 +145,10 @@ pub fn surface_bbox(
     samples_v: usize,
 ) -> KernelResult<BBox3> {
     let dom = surface.domain();
-    if let Some(SurfaceDescriptor::Sphere { frame, radius }) = surface.descriptor()
-        && (dom.u.length() - TAU).abs() <= 1e-6
-        && (dom.v.length() - std::f64::consts::PI).abs() <= 1e-6
+    let full_sphere = (dom.u.length() - TAU).abs() <= 1e-6
+        && (dom.v.length() - std::f64::consts::PI).abs() <= 1e-6;
+    if let Some(SurfaceDescriptor::Sphere { frame, radius }) =
+        surface.descriptor().filter(|_| full_sphere)
     {
         let r = occt_math::Vec3::new(radius, radius, radius);
         return Ok(BBox3 {
