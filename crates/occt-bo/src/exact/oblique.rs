@@ -27,6 +27,16 @@ struct ConvexPoly {
     bbox: BBox3,
 }
 
+pub(super) fn extract_convex_planes(
+    store: &BRepStore,
+    id: SolidId,
+    eps: f64,
+) -> Option<Vec<(Dir3, f64)>> {
+    extract_convex(store, id, eps, false)
+        .ok()
+        .map(|p| p.planes.into_iter().map(|h| (h.normal, h.offset)).collect())
+}
+
 fn extract_convex(
     store: &BRepStore,
     id: SolidId,

@@ -283,6 +283,17 @@ fn bvh_raycast_closest_and_midpoint_subdivision() {
         bvh.raycast_closest(Point3::new(-3.0, 5.0, 1.0), Dir3::X)
             .is_none()
     );
+    let q = Point3::new(3.5, 1.2, 0.8);
+    let (cp, d2, tri_idx) = bvh.closest_triangle(q).expect("closest tri");
+    let (cp_only, d2_only) = bvh.closest_point(q).expect("closest pt");
+    assert_eq!(cp, cp_only);
+    assert!((d2 - d2_only).abs() < 1e-12);
+    assert!((d2 - 2.25).abs() < 1e-12);
+    let tri = b.indices[tri_idx];
+    assert!(
+        tri.iter()
+            .all(|&vi| (b.positions[vi as usize].x - 2.0).abs() < 1e-12)
+    );
 
     let sub = subdivide_mesh_midpoint(&b);
     assert_eq!(sub.triangle_count(), 48);

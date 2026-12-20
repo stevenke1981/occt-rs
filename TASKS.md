@@ -214,7 +214,24 @@ Rust 1.95.0 release，基準與本次版本各預熱一次後，交替執行 7 �
 
 - [x] **內切／偏心圓柱端面接觸與斜向共面接觸聯集** — 已於 [Wave 16](#wave-16) 實作並通過 [wave16_contact.rs](crates/occt-rs/tests/wave16_contact.rs) 與 [wave16_poly.rs](crates/occt-rs/tests/wave16_poly.rs)。
 - [x] **非凸多面體與連續斜向布林** — 已於 [Wave 17](#wave-17) 實作並通過 [wave17_poly.rs](crates/occt-rs/tests/wave17_poly.rs)。
-- [ ] **斜向平面截切圓柱與不等半徑交叉圓柱交線／最佳化**（Wave 18）。
+- [x] **斜向平面截切圓柱與不等半徑交叉圓柱交線／最佳化** — 已於 [Wave 18](#wave-18) 實作並通過 [wave18_exact.rs](crates/occt-rs/tests/wave18_exact.rs)、[mesh_tests.rs](crates/occt-mesh/tests/mesh_tests.rs) 與 [wave18_timing.rs](crates/occt-rs/tests/wave18_timing.rs)。
+
+## Wave 18
+
+基準 `eb3d09f`。Windows x86-64 MSVC、Intel Core i7-11800H、rustc 1.95.0（靜態稽核確認無 Rust 1.85 不相容之 `let` chains）；本機 Python 3.10 未安裝 `OCP`，故即時 OCP 7.9.3.1 交叉比對仍待外部環境重跑。
+
+| 目標 | 觀察與證據 | 狀態 |
+| --- | --- | --- |
+| 工作區 | `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`、`cargo doc --workspace --no-deps` 全數通過（133 項通過、0 項失敗、7 項手動計時預設略過）；最大 `.rs` 檔 `step_reader.rs` 787 行（`< 800`）、0 `unsafe`、0 `let` chains、9 個套件 / 0 外部依賴。 | PASS |
+| 零堆積配置 BVH（套用外部 patch） | 套用使用者提供之 `occt-rs-9f2f3e9-bvh.patch` 至 [bvh.rs](crates/occt-mesh/src/bvh.rs)：以固定容量堆疊 `Traversal<T>`（65 slots）取代查詢期間 `Vec` 配置、緊縮 `nodes` 預配置容量，並新增 `MeshBvh::closest_triangle` 回傳 `(point, dist_sq, triangle_index)`。[mesh_tests.rs](crates/occt-mesh/tests/mesh_tests.rs) 驗證正確性。 | PASS |
+| 斜向截切圓柱（解析 `ELLIPSE`） | 新增 [miter_cyl.rs](crates/occt-bo/src/exact/miter_cyl.rs) 並接線至 [exact.rs](crates/occt-bo/src/exact.rs)，支援以凸多面體單一斜向平面截切完整圓柱（`Cut`/`Common`、雙向運算元順序），輸出精確 `Plane` + `Cylinder` + 分段 `Ellipse3d`（無網格回退）。[wave18_exact.rs](crates/occt-rs/tests/wave18_exact.rs) 驗證 45° 與 30° 截切、STEP 往返（保留 2 條 `ELLIPSE`）與體積正確。 | PASS |
+| 不等半徑／異面圓柱交線追蹤 | [wave18_exact.rs](crates/occt-rs/tests/wave18_exact.rs) 驗證 `intersect_surfaces_march` 對正交不等半徑（`r=3, 1.5`）及異面偏移（`y=1.0`）圓柱追蹤交線（所有採樣點誤差 `< 1e-4`）。 | PASS |
+| 效能量測（Release） | [wave18_timing.rs](crates/occt-rs/tests/wave18_timing.rs)：`MeshBvh::closest_triangle`（4,512 三角形）**`507 ns/query`**；連續 3 次斜向精確布林（`Fuse -> Cut -> Cut`，含非凸多邊形 BSP）**`632 µs/op`**。 | PASS |
+
+### 後續事項
+
+- [ ] **Wave 16–18 OCP 即時交叉比對**：於安裝 `cadquery-ocp` 7.9.3.1 的環境執行 `scripts/verify_ocp_interop.py` 並擴充驗證端面接觸偏心圓柱、共面旋轉盒、非凸 L 型／連續斜切與斜切圓柱（`ELLIPSE`）。
+- [ ] **不等半徑／異面交叉圓柱之完整精確 B-Rep 構築**：於 `exact/` 延伸曲面裁剪（`B_SPLINE_CURVE` + `PCURVE`）處理不等半徑、異面軸及端面截斷之交叉圓柱。
 
 ## Wave 16
 

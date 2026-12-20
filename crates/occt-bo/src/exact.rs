@@ -1,5 +1,6 @@
 //! Regularized solid operations without tessellation.
 mod blind;
+mod miter_cyl;
 mod notch;
 mod oblique;
 mod orthogonal;
@@ -53,6 +54,8 @@ pub fn boolean_solids_exact(
         });
     }
     let result = if let Some(result) = steinmetz::apply(store, a, b, op, tol)? {
+        result
+    } else if let Some(result) = miter_cyl::apply(store, a, b, op, tol)? {
         result
     } else if let Some(result) = round::apply(store, a, b, op, tol)? {
         result

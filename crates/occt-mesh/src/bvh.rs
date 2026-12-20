@@ -14,6 +14,28 @@ pub struct RayHit {
 }
 
 const LEAF_SIZE: usize = 8;
+// Splits halve the index range. Depth-first traversal retains at most
+// one sibling per depth plus the active node. No heap traffic per query.
+struct Traversal<T: Copy> {
+    slots: [T; usize::BITS as usize + 1],
+    len: usize,
+}
+impl<T: Copy> Traversal<T> {
+    fn root(root: T) -> Self {
+        Self {
+            slots: [root; usize::BITS as usize + 1],
+            len: 1,
+        }
+    }
+    fn push(&mut self, item: T) {
+        self.slots[self.len] = item;
+        self.len += 1;
+    }
+    fn pop(&mut self) -> Option<T> {
+        self.len = self.len.checked_sub(1)?;
+        Some(self.slots[self.len])
+    }
+}
 
 #[derive(Debug, Clone)]
 struct BvhNode {
@@ -35,7 +57,7 @@ impl<'a> MeshBvh<'a> {
     pub fn build(mesh: &'a TriangleMesh) -> Self {
         let count = mesh.indices.len();
         let mut tri_indices: Vec<usize> = (0..count).collect();
-        let mut nodes = Vec::with_capacity(count.max(1) * 2);
+        let mut nodes = Vec::with_capacity(count.div_ceil(LEAF_SIZE).next_power_of_two() * 2 - 1);
         if count == 0 {
             return Self {
                 mesh,
@@ -65,7 +87,7 @@ impl<'a> MeshBvh<'a> {
             left_or_first: 0,
             count,
         });
-        let mut stack = vec![0usize];
+        let mut stack = Traversal::root(0usize);
         while let Some(node_idx) = stack.pop() {
             let start = nodes[node_idx].left_or_first;
             let len = nodes[node_idx].count;
@@ -137,7 +159,7 @@ impl<'a> MeshBvh<'a> {
             },
         );
         let mut hits = 0usize;
-        let mut stack = vec![0usize];
+        let mut stack = Traversal::root(0usize);
         while let Some(ni) = stack.pop() {
             let node = &self.nodes[ni];
             if !ray_hits_bbox(origin, inv_dir, &node.bbox) {
@@ -190,7 +212,7 @@ impl<'a> MeshBvh<'a> {
             },
         );
         let mut best: Option<RayHit> = None;
-        let mut stack = vec![0usize];
+        let mut stack = Traversal::root(0usize);
         while let Some(ni) = stack.pop() {
             let node = &self.nodes[ni];
             if !ray_hits_bbox(origin, inv_dir, &node.bbox) {
@@ -236,12 +258,18 @@ impl<'a> MeshBvh<'a> {
     /// Returns `(closest_point, squared_distance)` on the mesh to `query`.
     #[must_use]
     pub fn closest_point(&self, query: Point3) -> Option<(Point3, f64)> {
+        self.closest_triangle(query).map(|(p, d, _)| (p, d))
+    }
+
+    /// Nearest point, distance squared and original source triangle index.
+    #[must_use]
+    pub fn closest_triangle(&self, query: Point3) -> Option<(Point3, f64, usize)> {
         if self.nodes.is_empty() {
             return None;
         }
-        let mut best: Option<(Point3, f64)> = None;
+        let mut best = None;
         let mut best_sq = f64::INFINITY;
-        let mut stack = vec![(0usize, point_bbox_dist_sq(query, &self.nodes[0].bbox))];
+        let mut stack = Traversal::root((0usize, point_bbox_dist_sq(query, &self.nodes[0].bbox)));
         while let Some((ni, bound_sq)) = stack.pop() {
             if bound_sq > best_sq {
                 continue;
@@ -280,7 +308,7 @@ impl<'a> MeshBvh<'a> {
                     let d2 = cp.distance_squared(query);
                     if d2 < best_sq {
                         best_sq = d2;
-                        best = Some((cp, d2));
+                        best = Some((cp, d2, ti));
                     }
                 }
             }
