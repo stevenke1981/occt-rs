@@ -77,3 +77,28 @@ fn bench_bounds() {
         samples[0][5], samples[1][5]
     );
 }
+
+#[test]
+fn strips_on_either_axis() {
+    for horizontal in [true, false] {
+        let p = |x, y| {
+            if horizontal {
+                Point2::new(x, y)
+            } else {
+                Point2::new(y, x)
+            }
+        };
+        let v: Vec<_> = (0..160)
+            .rev()
+            .map(|i| BBox2 {
+                min: p(0., f64::from(i)),
+                max: p(500., f64::from(i) + 1.),
+            })
+            .collect();
+        for t in [-0.01, 0., 1.5] {
+            let mut pairs = fast(&v, t);
+            pairs.sort_unstable();
+            assert_eq!(pairs, baseline(&v, t));
+        }
+    }
+}

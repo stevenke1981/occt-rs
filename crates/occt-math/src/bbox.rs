@@ -55,7 +55,7 @@ impl BBox2 {
     }
 
     /// Visit each overlapping pair once as (lower input index, higher input index).
-    /// Sweeps the longer axis without allocating a list of all hits. The
+    /// Sweeps the lower-coverage axis without allocating a list of all hits. The
     /// callback order is unspecified. Invalid bounds or non-finite tolerance
     /// fall back to the same pairwise predicate as `overlaps`.
     pub fn for_each_overlap(boxes: &[Self], tol: f64, mut visit: impl FnMut(usize, usize)) {
@@ -75,10 +75,21 @@ impl BBox2 {
             return;
         }
         let mut bounds = boxes[0];
-        for b in &boxes[1..] {
-            bounds.expand_box(*b)
+        let mut widths = 0.;
+        let mut heights = 0.;
+        for b in boxes {
+            bounds.expand_box(*b);
+            widths += (b.max.x - b.min.x + tol).max(0.);
+            heights += (b.max.y - b.min.y + tol).max(0.);
         }
-        let x = bounds.size().x >= bounds.size().y;
+        // Long parallel walls may all span the longer axis. Estimate how many
+        // intervals a sweep crosses per unit length on each axis instead.
+        let span = bounds.size();
+        let x = match (widths * span.y).partial_cmp(&(heights * span.x)) {
+            Some(std::cmp::Ordering::Less) => true,
+            Some(std::cmp::Ordering::Greater) => false,
+            _ => span.x >= span.y,
+        };
         let lo = |i: usize| if x { boxes[i].min.x } else { boxes[i].min.y };
         let mut order: Vec<_> = (0..boxes.len()).collect();
         order.sort_unstable_by(|a, b| lo(*a).total_cmp(&lo(*b)).then(a.cmp(b)));
