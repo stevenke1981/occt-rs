@@ -74,7 +74,8 @@ impl MakePlateWithHoles {
         )
     }
 
-    pub fn build(self, store: &mut BRepStore) -> KernelResult<SolidId> {
+    /// Check dimensions, containment and clearance without allocating topology.
+    pub fn validate(&self) -> KernelResult<()> {
         let tol = Tolerance::STANDARD.confusion;
         if !self.origin.is_finite()
             || !self.dx.is_finite()
@@ -105,17 +106,54 @@ impl MakePlateWithHoles {
                     detail: format!("hole {i} lies outside or intersects plate boundary"),
                 });
             }
-            for (j, h2) in self.holes.iter().enumerate().skip(i + 1) {
-                let d = (h.cx - h2.cx).hypot(h.cy - h2.cy);
-                if d <= h.radius + h2.radius + tol {
-                    return Err(KernelError::InvalidParameter {
-                        context: "MakePlateWithHoles::build",
-                        detail: format!("holes {i} and {j} overlap"),
-                    });
+        }
+        // Keep insertion order in the store. Sorting only indices also preserves
+        // stable hole identifiers in validation errors and downstream STEP output.
+        let overlap = |i: usize, j: usize| -> KernelResult<()> {
+            let (a, b) = (self.holes[i], self.holes[j]);
+            let limit = a.radius + b.radius + tol;
+            let dy = (a.cy - b.cy).abs();
+            if dy <= limit && (a.cx - b.cx).hypot(dy) <= limit {
+                return Err(KernelError::InvalidParameter {
+                    context: "MakePlateWithHoles::build",
+                    detail: format!("holes {} and {} overlap", i.min(j), i.max(j)),
+                });
+            }
+            Ok(())
+        };
+        if self.holes.len() < 32 {
+            for i in 0..self.holes.len() {
+                for j in i + 1..self.holes.len() {
+                    overlap(i, j)?;
+                }
+            }
+        } else {
+            let mut order: Vec<_> = (0..self.holes.len()).collect();
+            let coord = |i: usize| {
+                if self.dx >= self.dy {
+                    self.holes[i].cx
+                } else {
+                    self.holes[i].cy
+                }
+            };
+            order.sort_unstable_by(|a, b| coord(*a).total_cmp(&coord(*b)).then(a.cmp(b)));
+            let radius = self.holes.iter().map(|h| h.radius).fold(0.0, f64::max);
+            for (k, &i) in order.iter().enumerate() {
+                let span = self.holes[i].radius + radius + tol;
+                for &j in &order[k + 1..] {
+                    if coord(j) - coord(i) > span {
+                        break;
+                    }
+                    overlap(i, j)?;
                 }
             }
         }
+        Ok(())
+    }
 
+    pub fn build(self, store: &mut BRepStore) -> KernelResult<SolidId> {
+        self.validate()?;
+        let tol = Tolerance::STANDARD.confusion;
         let o = self.origin;
         let pts = [
             Point3::new(o.x, o.y, o.z),
