@@ -230,8 +230,26 @@ Rust 1.95.0 release，基準與本次版本各預熱一次後，交替執行 7 �
 
 ### 後續事項
 
-- [ ] **Wave 16–18 OCP 即時交叉比對**：於安裝 `cadquery-ocp` 7.9.3.1 的環境執行 `scripts/verify_ocp_interop.py` 並擴充驗證端面接觸偏心圓柱、共面旋轉盒、非凸 L 型／連續斜切與斜切圓柱（`ELLIPSE`）。
-- [ ] **不等半徑／異面交叉圓柱之完整精確 B-Rep 構築**：於 `exact/` 延伸曲面裁剪（`B_SPLINE_CURVE` + `PCURVE`）處理不等半徑、異面軸及端面截斷之交叉圓柱。
+- [ ] **Wave 16–19 OCP 即時交叉比對**：[verify_ocp_interop.py](scripts/verify_ocp_interop.py) 已擴充 Wave 16–19 案例（端面接觸偏心圓柱、共面旋轉盒、置中斜切圓柱與不等半徑正交／斜交圓柱）；待於安裝 `cadquery-ocp` 7.9.3.1 的環境實測。
+- [x] **不等半徑交叉圓柱之完整精確 B-Rep 構築** — 已於 [Wave 19](#wave-19) 實作（支援正交與斜交 $R > r$ 圓柱，`B_SPLINE_CURVE_WITH_KNOTS`）並通過 [wave19_tee.rs](crates/occt-rs/tests/wave19_tee.rs)；異面偏移（skew-axis）與端面裁切仍列於 Wave 19 後續事項。
+
+## Wave 19
+
+基準 `0440791`。Windows x86-64 MSVC、Intel Core i7-11800H、rustc 1.95.0（`clippy::incompatible-msrv` 通過 `rust-version = "1.85"` 檢查，靜態稽核確認無 `let` chains）；本機未安裝 `OCP` 與 Rust 1.85.0 toolchain，故即時 OCP 7.9.3.1 交叉比對與 1.85 實機建置仍待外部環境重跑。
+
+| 目標 | 觀察與證據 | 狀態 |
+| --- | --- | --- |
+| 工作區 | `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`、`cargo doc --workspace --no-deps` 全數通過（138 項通過、0 項失敗、8 項手動計時預設略過）；最大 `.rs` 檔 `step_reader.rs` 787 行（`< 800`）、0 `unsafe`、0 `let` chains、9 個套件 / 0 外部依賴。 | PASS |
+| 有界 BVH 查詢（套用外部 patch） | 套用使用者提供之 `occt-rs-0440791-contact14.patch` 至 [bvh.rs](crates/occt-mesh/src/bvh.rs)：新增 `MeshBvh::intersects_ball`、`closest_triangle_within` 與單元測試 `inclusive_cutoff_matches_unbounded`。[section.rs](crates/occt-mesh/src/section.rs) `update_from_vertices` / `update_from_edge_samples` 改用有界距離剪枝（以 `f64::from_bits(r.to_bits() + 1)` 維持 Rust 1.85 相容且避免 `next_up` MSRV 錯誤）。 | PASS |
+| 不等半徑交叉圓柱（`B_SPLINE_CURVE_WITH_KNOTS`） | 新增 [tee.rs](crates/occt-bo/src/exact/tee.rs)（共用 `steinmetz.rs` 之 `Tube`/`tube`/`unit`/`axes`/`solid`）並接線至 [exact.rs](crates/occt-bo/src/exact.rs)，支援正交與斜交不等半徑（`R > r`）交叉圓柱之 `Common`、`Cut(big, small)`（genus 1，`V-E+F = 0`）、`Cut(small, big)`（2 獨立實體）與 `Fuse`（無網格回退，雙圓柱鞍線誤差 `< 1e-5`）。[trimmed_cylinder.rs](crates/occt-rs/src/trimmed_cylinder.rs) 新增 `GeneralStrip` 與 `lib.rs` 邊長傳播 / `custom_fracs`，支援含 `BSplineCurve3d` 與分段直線母線側邊之水密曲面三角化（STEP 往返前後結果一致）。 | PASS |
+| 測試與 OCP 腳本 | [wave19_tee.rs](crates/occt-rs/tests/wave19_tee.rs) 4 項通過（正交／60° 斜交全布林、水密、`B_SPLINE_CURVE_WITH_KNOTS` STEP 往返、體積誤差 `< 1%`、端面碰撞拒絕、球距測試）。[verify_ocp_interop.py](scripts/verify_ocp_interop.py) 新增 Wave 16–19 案例並通過 `py_compile` 與 `--optional` 檢查（本機輸出 `SKIP OCP is not installed`）。 | PASS |
+| 效能量測（Release） | [wave19_timing.rs](crates/occt-rs/tests/wave19_timing.rs)：`MeshBvh::intersects_ball`（4,512 三角形）**`hit=125 ns/query`** / **`miss=4 ns/query`**；`min_distance_between_meshes`（1,472×1,472 三角形）**`1.62 ms`**（`dist=3.5000`）；不等半徑 tee `Common` 解析 **`249 µs/op`** vs 網格聯集 **`27.37 ms`**。 | PASS |
+
+### 後續事項
+
+- [ ] **Wave 16–19 OCP 即時交叉比對**：於安裝 `cadquery-ocp` 7.9.3.1 的環境執行 `scripts/verify_ocp_interop.py` 確認 `B_SPLINE_CURVE_WITH_KNOTS`（無額外 `PCURVE`）與 Wave 16–18 案例是否全數通過 `BRepCheck` 與質量比對。
+- [ ] **異面偏移（skew-axis）交叉圓柱與端面裁切**：延伸 `exact/` 支援軸線不共面或端蓋截斷交線之不等半徑圓柱布林。
+- [ ] **有界 BVH 進一步應用**：視需求將 `MeshBvh::intersects_ball` 接入網格間窄間隙快速剔除或碰撞預篩選。
 
 ## Wave 16
 

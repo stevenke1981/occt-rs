@@ -255,7 +255,7 @@ fn crossing_with_clipped_ends_or_skew_axes_is_not_a_full_steinmetz_solid() -> Ke
         12.,
     )
     .build(&mut s)?;
-    for (start, y, r) in [(-1., 0., 2.), (-6., 0.1, 2.), (-6., 0., 1.)] {
+    for (start, y, r) in [(-1., 0., 2.), (-6., 0.1, 2.)] {
         let b = MakeCylinder::new(
             Ax3::from_origin_and_z(Point3::new(start, y, 0.), Dir3::X),
             r,
@@ -264,5 +264,15 @@ fn crossing_with_clipped_ends_or_skew_axes_is_not_a_full_steinmetz_solid() -> Ke
         .build(&mut s)?;
         assert!(boolean_solids_exact(&mut s, a, b, Common, Tolerance::STANDARD).is_err());
     }
+    // Unequal-radius orthogonal intersections are now handled by exact::tee (Wave 19).
+    let unequal = MakeCylinder::new(
+        Ax3::from_origin_and_z(Point3::new(-6., 0., 0.), Dir3::X),
+        1.,
+        12.,
+    )
+    .build(&mut s)?;
+    let ids = boolean_solids_exact(&mut s, a, unequal, Common, Tolerance::STANDARD)?;
+    assert_eq!(ids.len(), 1);
+    assert!(validate_solid(&s, ids[0])?.is_closed_manifold);
     Ok(())
 }

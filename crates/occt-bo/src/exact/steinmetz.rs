@@ -12,14 +12,14 @@ use std::{
     sync::Arc,
 };
 
-struct Tube {
-    base: Point3,
-    axis: Dir3,
-    radius: f64,
-    height: f64,
+pub(super) struct Tube {
+    pub(super) base: Point3,
+    pub(super) axis: Dir3,
+    pub(super) radius: f64,
+    pub(super) height: f64,
 }
 
-fn tube(s: &BRepStore, id: SolidId, eps: f64) -> KernelResult<Option<Tube>> {
+pub(super) fn tube(s: &BRepStore, id: SolidId, eps: f64) -> KernelResult<Option<Tube>> {
     let solid = s.solid(id)?;
     let faces = &s.shell(solid.outer_shell)?.faces;
     if !solid.inner_shells.is_empty() || faces.len() != 3 {
@@ -82,11 +82,11 @@ fn tube(s: &BRepStore, id: SolidId, eps: f64) -> KernelResult<Option<Tube>> {
     }))
 }
 
-fn unit(v: Vec3) -> KernelResult<Dir3> {
+pub(super) fn unit(v: Vec3) -> KernelResult<Dir3> {
     Dir3::try_from_vec(v).ok_or_else(|| unsupported("ill-conditioned cylinder intersection"))
 }
 
-fn axes(o: Point3, z: Dir3, x: Dir3) -> KernelResult<Ax3> {
+pub(super) fn axes(o: Point3, z: Dir3, x: Dir3) -> KernelResult<Ax3> {
     Ax3::try_from_origin_z_x(o, z, x).ok_or_else(|| unsupported("invalid intersection frame"))
 }
 
@@ -225,7 +225,7 @@ impl Crossing {
     }
 }
 
-fn solid(s: &mut BRepStore, faces: Vec<Oriented<Face>>) -> SolidId {
+pub(super) fn solid(s: &mut BRepStore, faces: Vec<Oriented<Face>>) -> SolidId {
     let shell = s.add_shell(Shell::new(faces, true));
     s.add_solid(Solid::new(shell, vec![]))
 }

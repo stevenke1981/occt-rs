@@ -168,6 +168,7 @@ pub fn tessellate_solid(
     let mut face_subdivs: Vec<Option<(usize, usize)>> = Vec::with_capacity(faces.len());
     let mut edge_segments: HashMap<EdgeId, Sampling> = HashMap::new();
     let mut trimmed = HashMap::new();
+    let mut general_trimmed = HashMap::new();
     let mut trim_segments = [0; 2];
 
     for oriented_face in &faces {
@@ -193,6 +194,8 @@ pub fn tessellate_solid(
             let count = &mut trim_segments[strip.halves - 1];
             *count = (*count).max(strip.segments);
             trimmed.insert(oriented_face.id, strip);
+        } else if let Some(gs) = trimmed_cylinder::GeneralStrip::detect(store, face, params, nu)? {
+            general_trimmed.insert(oriented_face.id, gs);
         }
         record_closed_wire_segments(store, face.outer_wire, nu, &mut edge_segments)?;
         for &iw in &face.inner_wires {
@@ -205,6 +208,46 @@ pub fn tessellate_solid(
     // than the cylindrical walls. Carry that count through to all rims.
     for strip in trimmed.values() {
         strip.record(&mut edge_segments, trim_segments[strip.halves - 1]);
+    }
+    let mut general_counts: HashMap<EdgeId, usize> = HashMap::new();
+    for gs in general_trimmed.values() {
+        for eid in gs.edge_ids() {
+            general_counts
+                .entry(eid)
+                .and_modify(|c| *c = (*c).max(gs.segments))
+                .or_insert(gs.segments);
+        }
+    }
+    loop {
+        let mut changed = false;
+        for gs in general_trimmed.values() {
+            let ids = gs.edge_ids();
+            let hi = ids
+                .iter()
+                .filter_map(|id| general_counts.get(id).copied())
+                .max()
+                .unwrap_or(gs.segments);
+            for id in ids {
+                let entry = general_counts.entry(id).or_insert(hi);
+                if *entry < hi {
+                    *entry = hi;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let mut custom_fracs: HashMap<EdgeId, Vec<f64>> = HashMap::new();
+    for gs in general_trimmed.values() {
+        let count = gs
+            .edge_ids()
+            .iter()
+            .filter_map(|id| general_counts.get(id).copied())
+            .max()
+            .unwrap_or(gs.segments);
+        gs.record(&mut edge_segments, &mut custom_fracs, count);
     }
 
     // Pass 2: tessellate each face using matched seam subdivisions.
@@ -224,6 +267,14 @@ pub fn tessellate_solid(
             }
             if let Some(strip) = trimmed.get(&oriented_face.id) {
                 strip.mesh(flip, trim_segments[strip.halves - 1])?
+            } else if let Some(gs) = general_trimmed.get(&oriented_face.id) {
+                let count = gs
+                    .edge_ids()
+                    .iter()
+                    .filter_map(|id| general_counts.get(id).copied())
+                    .max()
+                    .unwrap_or(gs.segments);
+                gs.mesh(flip, count)?
             } else {
                 SurfaceTessellator::tessellate_surface_with_subdivisions(surf, flip, nu, nv)?
             }
@@ -234,7 +285,10 @@ pub fn tessellate_solid(
                 surf,
                 flip,
                 fallback_segments,
-                &edge_segments,
+                &SeamPlan {
+                    segments: &edge_segments,
+                    custom_fracs: &custom_fracs,
+                },
                 params,
             )?
         };
@@ -296,11 +350,16 @@ fn curved_trim(edge: &occt_topo::Edge) -> Option<&dyn occt_core::Curve3d> {
     })
 }
 
+struct SeamPlan<'a> {
+    segments: &'a HashMap<EdgeId, Sampling>,
+    custom_fracs: &'a HashMap<EdgeId, Vec<f64>>,
+}
+
 fn sample_wire_loop(
     store: &BRepStore,
     wire_id: WireId,
     fallback_segments: usize,
-    edge_segments: &HashMap<EdgeId, Sampling>,
+    seams: &SeamPlan<'_>,
 ) -> KernelResult<Vec<Point3>> {
     let wire = store.wire(wire_id)?;
     let mut pts = Vec::new();
@@ -310,16 +369,28 @@ fn sample_wire_loop(
             continue;
         }
         if let Some(curve) = curved_trim(edge) {
-            let segs = edge_segments
-                .get(&oe.id)
-                .copied()
-                .unwrap_or(Sampling::uniform(fallback_segments));
-            for k in 0..segs.count {
-                let index = match oe.orientation {
-                    Orientation::Forward => k,
-                    Orientation::Reversed => segs.count - k,
-                };
-                pts.push(curve.point(edge.range.lerp(segs.fraction(index))));
+            if let Some(fracs) = seams.custom_fracs.get(&oe.id) {
+                let count = fracs.len().saturating_sub(1);
+                for k in 0..count {
+                    let index = match oe.orientation {
+                        Orientation::Forward => k,
+                        Orientation::Reversed => count - k,
+                    };
+                    pts.push(curve.point(edge.range.lerp(fracs[index])));
+                }
+            } else {
+                let segs = seams
+                    .segments
+                    .get(&oe.id)
+                    .copied()
+                    .unwrap_or(Sampling::uniform(fallback_segments));
+                for k in 0..segs.count {
+                    let index = match oe.orientation {
+                        Orientation::Forward => k,
+                        Orientation::Reversed => segs.count - k,
+                    };
+                    pts.push(curve.point(edge.range.lerp(segs.fraction(index))));
+                }
             }
         } else {
             let vid = edge.oriented_start(oe.orientation);
@@ -335,22 +406,17 @@ fn tessellate_planar_face(
     surf: &dyn occt_core::Surface,
     flip: bool,
     fallback_segments: usize,
-    edge_segments: &HashMap<EdgeId, Sampling>,
+    seams: &SeamPlan<'_>,
     params: TessellationParams,
 ) -> KernelResult<TriangleMesh> {
     let dom = surf.domain();
     let n_opt = surf
         .normal(dom.u.lerp(0.5), dom.v.lerp(0.5))
         .map(|n| if flip { -n } else { n });
-    let outer_pts = sample_wire_loop(store, face.outer_wire, fallback_segments, edge_segments)?;
+    let outer_pts = sample_wire_loop(store, face.outer_wire, fallback_segments, seams)?;
     let mut inner_loops = Vec::with_capacity(face.inner_wires.len());
     for &iw in &face.inner_wires {
-        inner_loops.push(sample_wire_loop(
-            store,
-            iw,
-            fallback_segments,
-            edge_segments,
-        )?);
+        inner_loops.push(sample_wire_loop(store, iw, fallback_segments, seams)?);
     }
 
     if let (Some(n), true) = (n_opt, outer_pts.len() >= 3) {

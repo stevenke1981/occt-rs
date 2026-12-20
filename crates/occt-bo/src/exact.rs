@@ -6,6 +6,7 @@ mod oblique;
 mod orthogonal;
 mod round;
 mod steinmetz;
+mod tee;
 
 use crate::BooleanOp;
 use occt_core::{KernelError, KernelResult};
@@ -26,8 +27,8 @@ fn unsupported(reason: &str) -> KernelError {
 /// `Common`, overlapping `Fuse` and oblique `Cut` (including multiple planes
 /// and cavities), sealed cylinder cavities, stepped unions, parallel eccentric cylinders with
 /// overlapping axial ranges, and drilling a rectangular box including
-/// perimeter/multi-arc cuts. Equal-radius cylinders with intersecting axes
-/// are supported when all end caps clear the full intersection region.
+/// perimeter/multi-arc cuts. Equal-radius and unequal-radius (`R > r`) cylinders
+/// with intersecting axes are supported when all end caps clear the intersection.
 /// Predicates use floating-point coordinates and the supplied spatial tolerance.
 /// Never falls back to tessellation. Unsupported intersections return an error.
 pub fn boolean_solids_exact(
@@ -54,6 +55,8 @@ pub fn boolean_solids_exact(
         });
     }
     let result = if let Some(result) = steinmetz::apply(store, a, b, op, tol)? {
+        result
+    } else if let Some(result) = tee::apply(store, a, b, op, tol)? {
         result
     } else if let Some(result) = miter_cyl::apply(store, a, b, op, tol)? {
         result

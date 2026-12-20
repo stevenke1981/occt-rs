@@ -235,3 +235,349 @@ impl<'a> Strip<'a> {
         Ok(mesh)
     }
 }
+
+struct RimEdge<'a> {
+    id: EdgeId,
+    curve: &'a dyn occt_core::Curve3d,
+    range: ParamRange,
+    forward: bool,
+    circle_frame: Option<Ax3>,
+    circle_radius: Option<f64>,
+}
+
+impl RimEdge<'_> {
+    fn point(&self, t: f64) -> Point3 {
+        self.curve
+            .point(self.range.lerp(if self.forward { t } else { 1. - t }))
+    }
+
+    fn frac_for_angle(&self, frame: &Ax3, p: Point3) -> f64 {
+        let (x, y, _) = frame.to_local_coords(p);
+        let raw = y.atan2(x);
+        let start = self.range.start;
+        let len = self.range.length();
+        // Shift `raw` by multiples of 2*PI to land closest to the range midpoint.
+        let mid = start + 0.5 * len;
+        let k = ((mid - raw) / (2. * PI)).round();
+        let u = raw + k * (2. * PI);
+        let raw_t = ((u - start) / len).clamp(0., 1.);
+        if self.forward { raw_t } else { 1. - raw_t }
+    }
+}
+
+enum RimAlignment {
+    /// Both rims stay on the same generator at matching normalized parameters.
+    GeneratorMatched,
+    /// `rims[spline_idx]` drives sampling; the opposite coaxial circle projects onto it.
+    ProjectToCircle { spline_idx: usize },
+}
+
+/// Ruled cylindrical patch bounded by two opposing curved rims (conic or B-spline)
+/// and optional straight generator side chains (supporting split side vertices).
+pub(super) struct GeneralStrip<'a> {
+    rims: [RimEdge<'a>; 2],
+    side_mids: [Option<Point3>; 2],
+    alignment: RimAlignment,
+    frame: Ax3,
+    eps: f64,
+    pub segments: usize,
+}
+
+impl<'a> GeneralStrip<'a> {
+    pub fn detect(
+        store: &'a BRepStore,
+        face: &Face,
+        params: TessellationParams,
+        base: usize,
+    ) -> KernelResult<Option<Self>> {
+        let Some(SurfaceDescriptor::Cylinder { frame, radius }) = face.surface.descriptor() else {
+            return Ok(None);
+        };
+        if !face.inner_wires.is_empty() {
+            return Ok(None);
+        }
+        let edges = &store.wire(face.outer_wire)?.edges;
+        let mut curved_pos = Vec::new();
+        for (i, oe) in edges.iter().enumerate() {
+            let e = store.edge(oe.id)?;
+            if e.is_degenerated {
+                return Ok(None);
+            }
+            let Some(c) = e.curve.as_deref() else {
+                return Ok(None);
+            };
+            if !matches!(c.descriptor(), Some(CurveDescriptor::Line { .. })) {
+                curved_pos.push(i);
+            }
+        }
+        if curved_pos.len() != 2 {
+            return Ok(None);
+        }
+        let (i0, i1) = (curved_pos[0], curved_pos[1]);
+        let r0 = make_rim(store, edges[i0].id, edges[i0].orientation.is_forward())?;
+        let r1 = make_rim(store, edges[i1].id, !edges[i1].orientation.is_forward())?;
+        let side_hi_edges = &edges[i0 + 1..i1];
+        let mut side_lo_edges = Vec::with_capacity(edges.len() - i1 - 1 + i0);
+        side_lo_edges.extend_from_slice(&edges[i1 + 1..]);
+        side_lo_edges.extend_from_slice(&edges[..i0]);
+        let Some(mid_hi) = line_side_mid(store, side_hi_edges)? else {
+            return Ok(None);
+        };
+        let Some(mid_lo) = line_side_mid(store, &side_lo_edges)? else {
+            return Ok(None);
+        };
+        let has_non_conic = [r0.curve, r1.curve]
+            .iter()
+            .any(|c| c.descriptor().is_none());
+        if !has_non_conic && mid_lo.is_none() && mid_hi.is_none() {
+            return Ok(None);
+        }
+        let eps = Tolerance::STANDARD.confusion.max(face.tolerance).max(1e-4);
+        let z = frame.z_dir.as_vec();
+        let on_cyl = |p: Point3| {
+            let (x, y, _) = frame.to_local_coords(p);
+            (x.hypot(y) - radius).abs() <= eps
+        };
+        let same_gen = |p: Point3, q: Point3| (q - p).cross(z).norm() <= eps;
+        let aligned = (0..=4).all(|k| {
+            let t = k as f64 / 4.;
+            let p = r0.point(t);
+            let q = r1.point(t);
+            on_cyl(p) && on_cyl(q) && same_gen(p, q)
+        });
+        let alignment = if aligned {
+            RimAlignment::GeneratorMatched
+        } else if is_coaxial_circle(&r1, &frame, radius, eps)
+            && (0..=4).all(|k| on_cyl(r0.point(k as f64 / 4.)))
+            && same_gen(r0.point(0.), r1.point(0.))
+            && same_gen(r0.point(1.), r1.point(1.))
+        {
+            RimAlignment::ProjectToCircle { spline_idx: 0 }
+        } else if is_coaxial_circle(&r0, &frame, radius, eps)
+            && (0..=4).all(|k| on_cyl(r1.point(k as f64 / 4.)))
+            && same_gen(r0.point(0.), r1.point(0.))
+            && same_gen(r0.point(1.), r1.point(1.))
+        {
+            RimAlignment::ProjectToCircle { spline_idx: 1 }
+        } else {
+            return Ok(None);
+        };
+        let segments = base
+            .max(16.min(params.max_subdivisions))
+            .max(params.min_subdivisions)
+            .min(params.max_subdivisions);
+        Ok(Some(Self {
+            rims: [r0, r1],
+            side_mids: [mid_lo, mid_hi],
+            alignment,
+            frame,
+            eps,
+            segments,
+        }))
+    }
+
+    pub fn edge_ids(&self) -> [EdgeId; 2] {
+        [self.rims[0].id, self.rims[1].id]
+    }
+
+    pub fn record(
+        &self,
+        segments: &mut HashMap<EdgeId, Sampling>,
+        custom_fracs: &mut HashMap<EdgeId, Vec<f64>>,
+        count: usize,
+    ) {
+        match self.alignment {
+            RimAlignment::GeneratorMatched => {
+                for r in &self.rims {
+                    segments.insert(r.id, Sampling::uniform(count));
+                }
+            }
+            RimAlignment::ProjectToCircle { spline_idx } => {
+                let sp = &self.rims[spline_idx];
+                let ci = &self.rims[1 - spline_idx];
+                segments.insert(sp.id, Sampling::uniform(count));
+                segments.insert(ci.id, Sampling::uniform(count));
+                if let Some(cf) = &ci.circle_frame {
+                    let mut fracs = Vec::with_capacity(count + 1);
+                    for k in 0..=count {
+                        let p = sp.point(k as f64 / count as f64);
+                        let f = if k == 0 {
+                            0.
+                        } else if k == count {
+                            1.
+                        } else {
+                            ci.frac_for_angle(cf, p)
+                        };
+                        let stored = if ci.forward { f } else { 1. - f };
+                        fracs.push(stored);
+                    }
+                    if !ci.forward {
+                        fracs.reverse();
+                    }
+                    custom_fracs.insert(ci.id, fracs);
+                }
+            }
+        }
+    }
+
+    fn pair(&self, t: f64) -> [Point3; 2] {
+        match self.alignment {
+            RimAlignment::GeneratorMatched => [self.rims[0].point(t), self.rims[1].point(t)],
+            RimAlignment::ProjectToCircle { spline_idx } => {
+                let sp = &self.rims[spline_idx];
+                let ci = &self.rims[1 - spline_idx];
+                let p = sp.point(t);
+                let q = match &ci.circle_frame {
+                    Some(cf) => {
+                        let f = if t <= 0. {
+                            0.
+                        } else if t >= 1. {
+                            1.
+                        } else {
+                            ci.frac_for_angle(cf, p)
+                        };
+                        ci.point(f)
+                    }
+                    None => ci.point(t),
+                };
+                if spline_idx == 0 { [p, q] } else { [q, p] }
+            }
+        }
+    }
+
+    pub fn mesh(&self, flip: bool, count: usize) -> KernelResult<TriangleMesh> {
+        let mut mesh = TriangleMesh::new();
+        let z = self.frame.z_dir.as_vec();
+        let push_tri = |m: &mut TriangleMesh, a: u32, b: u32, c: u32| {
+            let at = |i: u32| m.positions[i as usize];
+            if at(a).distance(at(b)) <= self.eps * 0.01
+                || at(b).distance(at(c)) <= self.eps * 0.01
+                || at(c).distance(at(a)) <= self.eps * 0.01
+            {
+                return;
+            }
+            m.indices.push(if flip { [a, c, b] } else { [a, b, c] });
+        };
+        let radial_normal = |p: Point3| -> KernelResult<occt_math::Vec3> {
+            let delta = p - self.frame.origin;
+            let radial = delta - z * delta.dot(z);
+            let n = Dir3::try_from_vec(radial)
+                .ok_or(KernelError::DegenerateGeometry {
+                    context: "cylinder normal",
+                })?
+                .as_vec();
+            Ok(if flip { -n } else { n })
+        };
+        let mut prev = (0u32, 0u32);
+        for k in 0..=count {
+            let [p, q] = self.pair(k as f64 / count as f64);
+            let n = radial_normal(p)?;
+            let p1 = mesh.positions.len() as u32;
+            let q1 = p1 + 1;
+            mesh.positions.extend([p, q]);
+            mesh.normals.extend([n, n]);
+            if k == 0 {
+                prev = (p1, q1);
+                continue;
+            }
+            let (p0, q0) = prev;
+            prev = (p1, q1);
+            let lo_mid = if k == 1 { self.side_mids[0] } else { None };
+            let hi_mid = if k == count { self.side_mids[1] } else { None };
+            match (lo_mid, hi_mid) {
+                (Some(ml), None) => {
+                    let m = mesh.positions.len() as u32;
+                    mesh.positions.push(ml);
+                    mesh.normals.push(radial_normal(ml)?);
+                    push_tri(&mut mesh, p0, p1, m);
+                    push_tri(&mut mesh, m, p1, q1);
+                    push_tri(&mut mesh, m, q1, q0);
+                }
+                (None, Some(mh)) => {
+                    let m = mesh.positions.len() as u32;
+                    mesh.positions.push(mh);
+                    mesh.normals.push(radial_normal(mh)?);
+                    push_tri(&mut mesh, p0, p1, m);
+                    push_tri(&mut mesh, p0, m, q1);
+                    push_tri(&mut mesh, p0, q1, q0);
+                }
+                (Some(ml), Some(mh)) => {
+                    let m0 = mesh.positions.len() as u32;
+                    mesh.positions.extend([ml, mh]);
+                    mesh.normals
+                        .extend([radial_normal(ml)?, radial_normal(mh)?]);
+                    push_tri(&mut mesh, p0, p1, m0);
+                    push_tri(&mut mesh, m0, p1, m0 + 1);
+                    push_tri(&mut mesh, m0, m0 + 1, q1);
+                    push_tri(&mut mesh, m0, q1, q0);
+                }
+                (None, None) => {
+                    push_tri(&mut mesh, p0, p1, q1);
+                    push_tri(&mut mesh, p0, q1, q0);
+                }
+            }
+        }
+        Ok(mesh)
+    }
+}
+
+fn make_rim<'a>(store: &'a BRepStore, id: EdgeId, forward: bool) -> KernelResult<RimEdge<'a>> {
+    let e = store.edge(id)?;
+    let curve = e
+        .curve
+        .as_deref()
+        .ok_or_else(|| KernelError::InvalidTopology {
+            detail: "edge missing curve in GeneralStrip".into(),
+        })?;
+    let (circle_frame, circle_radius) = match curve.descriptor() {
+        Some(CurveDescriptor::Circle { frame, radius }) => (Some(frame), Some(radius)),
+        _ => (None, None),
+    };
+    Ok(RimEdge {
+        id,
+        curve,
+        range: e.range,
+        forward,
+        circle_frame,
+        circle_radius,
+    })
+}
+
+fn is_coaxial_circle(rim: &RimEdge<'_>, frame: &Ax3, radius: f64, eps: f64) -> bool {
+    let (Some(cf), Some(cr)) = (&rim.circle_frame, rim.circle_radius) else {
+        return false;
+    };
+    (cr - radius).abs() <= eps
+        && cf.z_dir.cross(frame.z_dir).norm() <= 1e-12
+        && (cf.origin - frame.origin)
+            .cross(frame.z_dir.as_vec())
+            .norm()
+            <= eps
+}
+
+fn line_side_mid(
+    store: &BRepStore,
+    side: &[occt_topo::Oriented<occt_topo::Edge>],
+) -> KernelResult<Option<Option<Point3>>> {
+    if side.is_empty() {
+        return Ok(Some(None));
+    }
+    if side.len() > 2 {
+        return Ok(None);
+    }
+    for oe in side {
+        let e = store.edge(oe.id)?;
+        if !matches!(
+            e.curve.as_deref().and_then(|c| c.descriptor()),
+            Some(CurveDescriptor::Line { .. })
+        ) {
+            return Ok(None);
+        }
+    }
+    if side.len() == 2 {
+        let e0 = store.edge(side[0].id)?;
+        let mid_v = e0.oriented_end(side[0].orientation);
+        return Ok(Some(Some(store.vertex(mid_v)?.point)));
+    }
+    Ok(Some(None))
+}

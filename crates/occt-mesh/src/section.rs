@@ -297,6 +297,18 @@ fn find_next_segment(
     best.map(|(_, si, is_end)| (si, is_end))
 }
 
+fn cutoff_radius(best_sq: f64) -> f64 {
+    if !best_sq.is_finite() {
+        return f64::INFINITY;
+    }
+    let r = best_sq.sqrt();
+    if r * r < best_sq {
+        f64::from_bits(r.to_bits() + 1)
+    } else {
+        r
+    }
+}
+
 fn update_from_vertices(
     src: &TriangleMesh,
     target_bvh: &MeshBvh<'_>,
@@ -304,7 +316,10 @@ fn update_from_vertices(
     best: &mut (Point3, Point3, f64),
 ) {
     for &p in &src.positions {
-        let Some((q, d2)) = target_bvh.closest_point(p) else {
+        if best.2 == 0.0 {
+            return;
+        }
+        let Some((q, d2, _)) = target_bvh.closest_triangle_within(p, cutoff_radius(best.2)) else {
             continue;
         };
         if d2 < best.2 {
@@ -323,8 +338,14 @@ fn update_from_edge_samples(
     for &(u, v) in edges {
         let (a, b) = (src.positions[u as usize], src.positions[v as usize]);
         for t in [0.25, 0.5, 0.75] {
+            if best.2 == 0.0 {
+                return;
+            }
             let p = a + (b - a) * t;
-            if let Some((q, d2)) = target_bvh.closest_point(p).filter(|(_, d2)| *d2 < best.2) {
+            if let Some((q, d2, _)) = target_bvh
+                .closest_triangle_within(p, cutoff_radius(best.2))
+                .filter(|(_, d2, _)| *d2 < best.2)
+            {
                 *best = if swap { (q, p, d2) } else { (p, q, d2) };
             }
         }

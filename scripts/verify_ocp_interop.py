@@ -418,6 +418,23 @@ def check_booleans(tmp):
     parts["rotated"] = BRepBuilderAPI_Transform(parts["box"], rotation, True).Shape()
     rotation.SetRotation(gp_Ax1(gp_Pnt(5, 5, 5), gp_Dir(1, 2, 3)), 0.41)
     parts["tilted"] = BRepBuilderAPI_Transform(parts["box"], rotation, True).Shape()
+    # Wave 16-19 additions: end-contact eccentric, face-touching rotated boxes,
+    # centered oblique mitered cylinder, and unequal-radius orthogonal/oblique tees.
+    parts["ecc_touch_top"] = BRepPrimAPI_MakeCylinder(
+        gp_Ax2(gp_Pnt(1.5, 0, 5), gp_Dir(0, 0, 1)), 1.0, 4.0
+    ).Shape()
+    parts["rot_touch_a"] = BRepBuilderAPI_Transform(parts["box"], rotation, True).Shape()
+    touch_shift = gp_Trsf()
+    touch_shift.SetTranslationPart(gp_Vec(10, 0, 0))
+    parts["rot_touch_b"] = BRepBuilderAPI_Transform(
+        BRepBuilderAPI_Transform(parts["box"], touch_shift, True).Shape(), rotation, True
+    ).Shape()
+    miter_mid_trsf = gp_Trsf()
+    miter_mid_trsf.SetRotation(gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(0, 1, 0)), -math.pi / 4)
+    miter_mid_trsf.SetTranslationPart(gp_Vec(0, 0, 5))
+    parts["miter_mid"] = BRepBuilderAPI_Transform(
+        BRepPrimAPI_MakeBox(gp_Pnt(0, -15, -15), 30, 30, 30).Shape(), miter_mid_trsf, True
+    ).Shape()
     for name, base, axis, radius, height in [
         ("multi", (5, 5, -1), (0, 0, 1), 6, 12),
         ("vertex", (2, -1, -1), (0, 0, 1), math.sqrt(5), 12),
@@ -431,6 +448,17 @@ def check_booleans(tmp):
         ("vertical", (0, 0, -6), (0, 0, 1), 2, 12),
         ("across", (-6, 0, 0), (1, 0, 0), 2, 12),
         ("diagonal", (-5, -5, -5), (1, 1, 1), 2, 10 * math.sqrt(3)),
+        ("miter_cyl", (0, 0, 0), (0, 0, 1), 2, 12),
+        ("big_z", (0, 0, -7), (0, 0, 1), 3, 14),
+        ("small_x", (-7, 0, 0), (1, 0, 0), 1.5, 14),
+        ("big_z_long", (0, 0, -10), (0, 0, 1), 3, 20),
+        (
+            "small_oblique",
+            (-10 * math.sin(math.pi / 3), 0, -10 * math.cos(math.pi / 3)),
+            (math.sin(math.pi / 3), 0, math.cos(math.pi / 3)),
+            1.5,
+            20,
+        ),
     ]:
         frame = gp_Ax2(gp_Pnt(*base), gp_Dir(*axis))
         parts[name] = BRepPrimAPI_MakeCylinder(frame, radius, height).Shape()
@@ -480,6 +508,12 @@ def check_booleans(tmp):
         ("box", "cavity", "cut"),
         ("vertical", "across", "common cut fuse"),
         ("vertical", "diagonal", "common cut fuse"),
+        ("base", "ecc_touch_top", "cut fuse"),
+        ("rot_touch_a", "rot_touch_b", "fuse"),
+        ("miter_cyl", "miter_mid", "cut common"),
+        ("big_z", "small_x", "common cut fuse"),
+        ("small_x", "big_z", "cut"),
+        ("big_z_long", "small_oblique", "common cut fuse"),
     ]
     for left, right, ops in cases:
         for op in ops.split():

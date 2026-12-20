@@ -264,11 +264,63 @@ impl<'a> MeshBvh<'a> {
     /// Nearest point, distance squared and original source triangle index.
     #[must_use]
     pub fn closest_triangle(&self, query: Point3) -> Option<(Point3, f64, usize)> {
-        if self.nodes.is_empty() {
+        self.closest_triangle_within(query, f64::INFINITY)
+    }
+
+    /// Tests closed-ball contact without finding the closest triangle.
+    /// Stop at the first hit. A negative or NaN radius never hits.
+    #[must_use]
+    pub fn intersects_ball(&self, query: Point3, radius: f64) -> bool {
+        if self.nodes.is_empty() || radius.is_nan() || radius < 0. {
+            return false;
+        }
+        let r2 = radius * radius;
+        if point_bbox_dist_sq(query, &self.nodes[0].bbox) > r2 {
+            return false;
+        }
+        let mut stack = Traversal::root(0usize);
+        while let Some(ni) = stack.pop() {
+            let node = &self.nodes[ni];
+
+            if node.count == 0 {
+                let l = node.left_or_first;
+                let r = l + 1;
+                let dl = point_bbox_dist_sq(query, &self.nodes[l].bbox);
+                let dr = point_bbox_dist_sq(query, &self.nodes[r].bbox);
+                let (near, far) = if dl < dr { (l, r) } else { (r, l) };
+                if dl.max(dr) <= r2 {
+                    stack.push(far)
+                }
+                if dl.min(dr) <= r2 {
+                    stack.push(near)
+                }
+            } else {
+                for &i in &self.tri_indices[node.left_or_first..node.left_or_first + node.count] {
+                    let [a, b, c] = self.mesh.indices[i].map(|v| self.mesh.positions[v as usize]);
+                    let d = crate::props::closest_point_on_triangle(query, a, b, c)
+                        .distance_squared(query);
+                    if d.is_finite() && d <= r2 {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// Like closest_triangle but ignores candidates outside an inclusive radius.
+    /// Negative or NaN radii return None. Positive infinity removes the limit.
+    #[must_use]
+    pub fn closest_triangle_within(
+        &self,
+        query: Point3,
+        radius: f64,
+    ) -> Option<(Point3, f64, usize)> {
+        if self.nodes.is_empty() || radius.is_nan() || radius < 0. {
             return None;
         }
         let mut best = None;
-        let mut best_sq = f64::INFINITY;
+        let mut best_sq = radius * radius;
         let mut stack = Traversal::root((0usize, point_bbox_dist_sq(query, &self.nodes[0].bbox)));
         while let Some((ni, bound_sq)) = stack.pop() {
             if bound_sq > best_sq {
@@ -306,7 +358,7 @@ impl<'a> MeshBvh<'a> {
                         self.mesh.positions[c as usize],
                     );
                     let d2 = cp.distance_squared(query);
-                    if d2 < best_sq {
+                    if d2 < best_sq || (best.is_none() && d2 == best_sq && d2.is_finite()) {
                         best_sq = d2;
                         best = Some((cp, d2, ti));
                     }
@@ -378,4 +430,38 @@ fn ray_hits_bbox(orig: Point3, inv_dir: Vec3, b: &BBox3) -> bool {
         }
     }
     true
+}
+
+#[cfg(test)]
+mod bounded_tests {
+    use super::*;
+    #[test]
+    fn inclusive_cutoff_matches_unbounded() {
+        let mut m = TriangleMesh::new();
+        for n in 0..32 {
+            let i = n * 3;
+            let x = f64::from(n);
+            m.positions.extend([
+                Point3::new(x, 0., 0.),
+                Point3::new(x + 1., 0., 0.),
+                Point3::new(x, 1., 0.),
+            ]);
+            m.indices.push([i, i + 1, i + 2]);
+        }
+        let b = MeshBvh::build(&m);
+        for n in 0..160 {
+            let p = Point3::new(f64::from(n) * 0.25, 0., 0.5);
+            for r in [-1., 0., 0.49, 0.5, 0.6, 1., 2., f64::INFINITY, f64::NAN] {
+                let expected = b
+                    .closest_triangle(p)
+                    .filter(|(_, d, _)| r >= 0. && *d <= r * r);
+                assert_eq!(b.closest_triangle_within(p, r), expected);
+                assert_eq!(b.intersects_ball(p, r), expected.is_some());
+            }
+        }
+        assert!(
+            b.closest_triangle_within(Point3::new(0., 0., 0.), 0.)
+                .is_some()
+        );
+    }
 }
