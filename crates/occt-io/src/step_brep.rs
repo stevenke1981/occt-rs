@@ -12,6 +12,7 @@ use crate::step::{escape_step_string, extract_cartesian_points, parse_step};
 use crate::step_nurbs::{format_nurbs_curve_entity, format_nurbs_surface_entity};
 
 use crate::StepLengthUnit;
+mod pcurve;
 
 #[derive(Clone, Copy)]
 pub(crate) struct StepContext {
@@ -32,6 +33,7 @@ pub(crate) struct StepEmitter {
     pub(crate) data: String,
     vertices: HashMap<VertexId, u64>,
     edges: HashMap<EdgeId, u64>,
+    pcurves: HashMap<EdgeId, Vec<u64>>,
     pub(crate) faces: HashMap<FaceId, u64>,
 }
 
@@ -43,6 +45,7 @@ impl StepEmitter {
             data: String::new(),
             vertices: HashMap::new(),
             edges: HashMap::new(),
+            pcurves: HashMap::new(),
             faces: HashMap::new(),
         }
     }
@@ -261,6 +264,12 @@ impl StepEmitter {
                 }
             }
         };
+        let geom_id = match self.pcurves.remove(&eid).as_deref() {
+            Some([a, b]) => self.emit(&format!(
+                "SURFACE_CURVE('',#{geom_id},(#{a},#{b}),.CURVE_3D.)"
+            )),
+            _ => geom_id,
+        };
         let ec = self.emit(&format!(
             "EDGE_CURVE('',#{v_start},#{v_end},#{geom_id},.T.)"
         ));
@@ -341,6 +350,7 @@ impl StepEmitter {
 
     fn shell(&mut self, store: &BRepStore, shell_id: ShellId) -> KernelResult<u64> {
         let shell = store.shell(shell_id)?;
+        let cylinders = self.ellipse_pcurves(store, shell)?;
         let mut face_refs = Vec::with_capacity(shell.faces.len());
         for of in &shell.faces {
             let face = store.face(of.id)?;
@@ -360,7 +370,9 @@ impl StepEmitter {
                     self.emit(&format!("FACE_BOUND('',#{inner_loop},{same_sense})"))
                 ));
             }
-            let surf_id = if let Some(desc) = face.surface.descriptor() {
+            let surf_id = if let Some(&id) = cylinders.get(&of.id) {
+                id
+            } else if let Some(desc) = face.surface.descriptor() {
                 self.surface(desc)?
             } else if let Some(nurbs) = face.surface.nurbs_surface_data() {
                 let grid_ids: Vec<Vec<u64>> = nurbs
@@ -480,8 +492,11 @@ pub fn read_step_faceted_mesh(input: &str) -> KernelResult<TriangleMesh> {
         if ent.entity_type != "CARTESIAN_POINT" {
             continue;
         }
-        if let (Some(open), Some(close)) = (ent.params.rfind('('), ent.params.rfind(')'))
-            && open < close
+        if let Some((open, close)) = ent
+            .params
+            .rfind('(')
+            .zip(ent.params.rfind(')'))
+            .filter(|(a, b)| a < b)
         {
             let coords: Vec<f64> = ent.params[open + 1..close]
                 .split(',')

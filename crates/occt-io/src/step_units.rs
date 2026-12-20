@@ -221,8 +221,7 @@ impl Contexts {
                         item.entity_type.as_str(),
                         "MANIFOLD_SOLID_BREP" | "BREP_WITH_VOIDS" | "FACETED_BREP"
                     )
-                }) && let Some(old) = out.solids.insert(id, units)
-                    && old != units
+                }) && out.solids.insert(id, units).is_some_and(|old| old != units)
                 {
                     return Err(invalid(format!(
                         "solid #{id} has conflicting unit contexts"

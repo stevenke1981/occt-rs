@@ -1,8 +1,8 @@
 //! Exact half-space clipping for convex planar polyhedra (no tessellation).
 //!
 //! Supports `Common` of any two convex planar polyhedra (arbitrary 3D orientation),
-//! single-plane oblique `Cut` (miter/bevel when exactly one face plane of `b`
-//! slices through `a`'s interior), and disjoint/containment `Fuse` cases.
+//! planar `Cut`, and disjoint/containment `Fuse` cases.
+mod fragments;
 use super::{BooleanOp, blind::linear_edge, disjoint, unsupported};
 use occt_core::{CurveDescriptor, KernelResult, ParamRange, SurfaceDescriptor, UvRange};
 use occt_geom::Plane;
@@ -304,15 +304,13 @@ pub(super) fn apply(
             if contains_all(&poly_b, &poly_a.vertices, snap) {
                 return Ok(vec![]);
             }
-            // Exactly one face plane of `b` slicing through `a` yields a single convex half-space cut.
+            // Keep the established one-plane path; more planes require a concave boundary.
             let cutting: Vec<HalfSpace> = common_faces
                 .iter()
                 .filter_map(|&(h, _)| h.from_b.then_some(h))
                 .collect();
             let [cut_plane] = cutting.as_slice() else {
-                return Err(unsupported(
-                    "oblique cut requires exactly one cutting face plane intersecting the stock",
-                ));
+                return fragments::cut(store, &poly_a, &poly_b, eps, snap);
             };
             let mut cut_planes = poly_a.planes.clone();
             cut_planes.push(HalfSpace {

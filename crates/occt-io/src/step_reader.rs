@@ -15,6 +15,8 @@ use occt_topo::{
 };
 
 mod attrs;
+mod span;
+use span::cylinder_span;
 mod tree;
 use crate::step::{StepDocument, StepEntity, parse_step};
 use crate::step_units::{Contexts, Units, invalid};
@@ -156,8 +158,9 @@ impl<'a> StepLoader<'a> {
         let outer_ref = parse_ref(args.get(1).copied().unwrap_or(""))?;
         let outer_shell = self.load_shell(outer_ref, store)?;
         let mut inner_shells = Vec::new();
-        if solid.entity_type == "BREP_WITH_VOIDS"
-            && let Some(void_list) = args.get(2)
+        if let Some(void_list) = args
+            .get(2)
+            .filter(|_| solid.entity_type == "BREP_WITH_VOIDS")
         {
             for r in parse_ref_list(void_list)? {
                 let ent = self.entity(r)?;
@@ -552,39 +555,6 @@ fn conic_param_range(
     ParamRange::try_new(a0, a1)
 }
 
-// A cylindrical wall bounded by two corresponding circular arcs spans only
-// their sweep. Project the midpoints to avoid ambiguity across the atan2 seam.
-// Split circular rims on full cylinders need the full domain.
-fn cylinder_span(store: &BRepStore, wire: WireId, frame: Ax3) -> KernelResult<ParamRange> {
-    let full = ParamRange::try_new(0.0, TAU)?;
-    let mut arcs = Vec::new();
-    for oe in &store.wire(wire)?.edges {
-        let edge = store.edge(oe.id)?;
-        let Some(curve) = &edge.curve else {
-            continue;
-        };
-        if let Some(CurveDescriptor::Circle { frame: circle, .. }) = curve.descriptor() {
-            if edge.start == edge.end
-                || circle.z_dir.dot(frame.z_dir).abs() < 1.0 - Tolerance::STANDARD.angular
-            {
-                return Ok(full);
-            }
-            let (x, y, z) = frame.to_local_coords(curve.point(edge.range.lerp(0.5)));
-            arcs.push((y.atan2(x), z, edge.range.length()));
-        }
-    }
-    if let [(a, z0, sweep), (b, z1, other)] = arcs.as_slice() {
-        let tol = Tolerance::STANDARD.confusion;
-        if (z0 - z1).abs() > tol
-            && (sweep - other).abs() < tol
-            && (a - b).abs().min(TAU - (a - b).abs()) < tol
-        {
-            return ParamRange::try_new(a - 0.5 * sweep, a + 0.5 * sweep);
-        }
-    }
-    Ok(full)
-}
-
 fn infer_surface_uv(
     store: &BRepStore,
     desc: SurfaceDescriptor,
@@ -616,6 +586,18 @@ fn infer_surface_uv(
             ))
         }
         SurfaceDescriptor::Cylinder { frame, .. } => {
+            // Semi-elliptic Steinmetz trims reach their axial extrema halfway
+            // between their endpoints. At the poles the axial span is zero.
+            for oe in &store.wire(outer_wire)?.edges {
+                let edge = store.edge(oe.id)?;
+                if let Some(curve) = edge
+                    .curve
+                    .as_ref()
+                    .filter(|c| matches!(c.descriptor(), Some(CurveDescriptor::Ellipse { .. })))
+                {
+                    pts.push(curve.point(edge.range.lerp(0.5)));
+                }
+            }
             let (mut v0, mut v1) = (f64::INFINITY, f64::NEG_INFINITY);
             for p in pts {
                 let (_, _, z) = frame.to_local_coords(p);

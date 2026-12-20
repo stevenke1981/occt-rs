@@ -155,7 +155,7 @@ Windows x86-64 MSVC, Intel Core i7-11800H, rustc 1.95.0. OCP and lib3mf were use
 ### 後續事項
 
 - [x] **局部深度偏心圓柱與斜向單平面精確切削** — 已於 [Wave 13](#wave-13) 實作並通過 [wave13_exact.rs](crates/occt-rs/tests/wave13_exact.rs)。
-- [ ] **Wave 12/13 OCP 即時交叉比對**：[scripts/verify_ocp_interop.py](scripts/verify_ocp_interop.py) 已補齊 Wave 12/13 布林案例；待於具備 Python 3.12 + `cadquery-ocp` 7.9.3.1 的環境執行驗證。
+- [x] **Wave 12/13 OCP 即時交叉比對** 已在 [Wave 14](#wave-14) 執行。
 
 ## Wave 13
 
@@ -172,5 +172,26 @@ Windows x86-64 MSVC, Intel Core i7-11800H, rustc 1.95.0. OCP and lib3mf were use
 
 ### 後續事項
 
-- [ ] **Wave 12/13 OCP 即時交叉比對**：於具備 `cadquery-ocp` 7.9.3.1 的環境執行 `python scripts/verify_ocp_interop.py`，涵蓋 Wave 12 屬性往返、側槽／多弧、偏心圓柱與 Wave 13 斜切／盲孔／凸台。
-- [ ] **進階精確布林**：擴充多平面斜切（凹型結果）、非等高橫交偏心圓柱、雙端凸出偏心軸，以及非平行相交圓柱（Steinmetz 曲線）之精確處理或高解析度 B-Rep 擬合。
+- [x] **Wave 12/13 OCP 即時交叉比對** 已在 [Wave 14](#wave-14) 執行。
+- [x] **進階精確布林** 多平面斜切、非等高偏心圓柱、雙端凸出軸與等半徑相交圓柱已在 [Wave 14](#wave-14) 驗證。
+
+## Wave 14
+
+基準 `492c417`。Windows x86-64 MSVC、Intel Core i7-11800H、Rust 1.95.0、Python 3.12、cadquery-ocp 7.9.3.1。
+
+| 目標 | 觀察與證據 | 狀態 |
+| --- | --- | --- |
+| 工作區 | fmt、Clippy（所有目標，警告視為錯誤）、workspace 測試、文件建置皆成功。125 項通過，6 項手動計時預設略過。9 個套件，0 外部依賴，最大 Rust 檔 773 行。 | PASS |
+| OCCT / OCP | [verify_ocp_interop.py](scripts/verify_ocp_interop.py) 實跑 61/61，含 4 組 XCAF 與單位案例、57 組布林。檢查共用零件、材質密度、圖層、面色、逐實例顏色及 STEP 目標面、混合單位、實體數、有效性、體積、面積和質心。 | PASS |
+| 多平面斜切 | [wave14_convex.rs](crates/occt-rs/tests/wave14_convex.rs) 與 OCP 驗證凹形結果、分離實體和封閉內腔，內腔差集 988 mm³。 | PASS |
+| 偏心及交叉圓柱 | [wave14_round.rs](crates/occt-rs/tests/wave14_round.rs) 驗證非等高側壁橫交及雙端凸出軸。[wave14_steinmetz.rs](crates/occt-rs/tests/wave14_steinmetz.rs) 驗證等半徑、軸線相交且端面避開交區的三種布林。三維交線為解析橢圓，STEP 的 UV 曲線使用分段七次 B-Spline 近似。另測 1° 淺角弦誤差、完整斜切圓柱的分段橢圓與水密性。 | PASS |
+| 布林效能 | release，半徑 2 mm、高 12 mm 正交圓柱 Common，預熱後各 21 次中位數。排除輸入建構及輸出驗證，既有網格 unified 32.7169 ms，解析路徑 0.0147 ms。兩者輸出精度不同，數據限這組幾何。 | PASS |
+| 組裝效能 | [wave12_timing.rs](crates/occt-rs/tests/wave12_timing.rs) 同一 420,882 B、256 實例檔，release 交替 7 個程序，各 21 批 × 5 次，取中位數。重用實體索引後程序峰值 working set 中位數 8,032,256 → 7,839,744 B。一般載入 3.283 → 3.927 ms，含屬性 3.274 → 3.915 ms，未觀察到加速。 | PASS |
+| Rust 1.85 | 已移除審查發現的 let chain 語法。此機只有 1.95.0，尚未以最低版本執行。 | NOT_RUN |
+
+### 後續事項
+
+- [ ] 以 Rust 1.85 執行全工作區測試，確認最低版本相容性。追蹤組裝載入耗時增加的原因。
+- [ ] 擴充重疊斜向凸多面體 Fuse、偏心封閉內腔及相切退化情形。
+- [ ] 處理不等半徑、異面軸及端面截斷交區的交叉圓柱，擴充一般曲面裁切與 OCP 比對。
+- [ ] 修正完整圓周配對裁切在細分上下限同為奇數時少一段的邊界案例，加入 min=max=9 的測試。

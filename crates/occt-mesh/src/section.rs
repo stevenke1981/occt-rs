@@ -324,9 +324,7 @@ fn update_from_edge_samples(
         let (a, b) = (src.positions[u as usize], src.positions[v as usize]);
         for t in [0.25, 0.5, 0.75] {
             let p = a + (b - a) * t;
-            if let Some((q, d2)) = target_bvh.closest_point(p)
-                && d2 < best.2
-            {
+            if let Some((q, d2)) = target_bvh.closest_point(p).filter(|(_, d2)| *d2 < best.2) {
                 *best = if swap { (q, p, d2) } else { (p, q, d2) };
             }
         }

@@ -2,7 +2,7 @@
 //! the exact orthogonal/coaxial kernel subset (Wave 10 Item 5).
 use occt_rs::{
     BooleanOp, boolean_solids_exact, boolean_solids_unified,
-    core::{KernelError, KernelResult, ParamRange, TessellationParams, UvRange},
+    core::{KernelResult, ParamRange, TessellationParams, UvRange},
     geom::{
         Cylinder, CylinderPlaneIntersection, Plane, intersect_cylinder_plane,
         intersect_surfaces_march,
@@ -46,13 +46,15 @@ fn oblique_plane_intersection_ellipse_and_watertight_split() -> KernelResult<()>
         other => panic!("expected ellipse, got {other:?}"),
     }
 
-    // Exact boolean rejects oblique tilted boxes cleanly.
+    // The two clipping planes meet inside the stock.
     let box_a = MakeBox::new(Point3::ORIGIN, 10., 10., 10.).build(&mut s)?;
     let box_b = transform_solid(&mut s, box_a, &Trsf::rotation(Ax1::OY, FRAC_PI_4))?;
-    assert!(matches!(
-        boolean_solids_exact(&mut s, box_a, box_b, BooleanOp::Cut, TOL),
-        Err(KernelError::UnsupportedOperation { .. })
-    ));
+    let cut = boolean_solids_exact(&mut s, box_a, box_b, BooleanOp::Cut, TOL)?;
+    assert_eq!(cut.len(), 1);
+    assert!(validate_solid(&s, cut[0])?.is_closed_manifold);
+    let mesh = tessellate_solid(&s, cut[0], Default::default())?;
+    let volume = analyze_mesh_quality(&mesh, TOL).signed_volume;
+    assert!((volume - 1000. * (2. - 2_f64.sqrt())).abs() < 1e-6);
 
     // Half-space split on cylinder with oblique plane produces two watertight halves summing to pi*r^2*h.
     let (neg, pos) = split_solid_by_plane(
@@ -184,8 +186,7 @@ fn non_coaxial_cylinders_march_intersection_and_faceted_boolean() -> KernelResul
     assert!(fused_qa.is_watertight);
     assert!((fused_qa.signed_volume - expected_fuse).abs() / expected_fuse < 0.02);
 
-    // Orthogonal crossing cylinders (exact boolean rejects non-parallel axes;
-    // mesh-backed Steinmetz solid common volume = 16/3 * r^3).
+    // Orthogonal crossing cylinders have a Steinmetz volume of 16/3 * r^3.
     let c1 = MakeCylinder::new(
         Ax3 {
             origin: Point3::new(0., 0., -5.),
@@ -196,10 +197,9 @@ fn non_coaxial_cylinders_march_intersection_and_faceted_boolean() -> KernelResul
     )
     .build(&mut s)?;
     let c2 = transform_solid(&mut s, c1, &Trsf::rotation(Ax1::OY, FRAC_PI_2))?;
-    assert!(matches!(
-        boolean_solids_exact(&mut s, c1, c2, BooleanOp::Common, TOL),
-        Err(KernelError::UnsupportedOperation { .. })
-    ));
+    let intersection = boolean_solids_exact(&mut s, c1, c2, BooleanOp::Common, TOL)?;
+    assert_eq!(intersection.len(), 1);
+    assert!(validate_solid(&s, intersection[0])?.is_closed_manifold);
     let common = boolean_solids_unified(
         &mut s,
         c1,

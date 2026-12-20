@@ -74,9 +74,10 @@ impl StyleIndex {
                     let args = split_top_level_args(&e.params);
                     let item = parse_ref(field(&args, 2)?)?;
                     let contexts = parse_ref_list(field(&args, 4)?)?;
-                    if contexts.len() == 1
-                        && let Some(rgb) = first_color(loader, field(&args, 1)?)?
-                    {
+                    if contexts.len() != 1 {
+                        continue;
+                    }
+                    if let Some(rgb) = first_color(loader, field(&args, 1)?)? {
                         overrides.insert((contexts[0], item), rgb);
                     }
                 }
@@ -207,7 +208,9 @@ pub(super) fn unquote(raw: &str) -> String {
         .replace("''", "'")
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn collect_attributes(
+    by_id: &HashMap<u64, &StepEntity>,
     entities: &[StepEntity],
     styles: &StyleIndex,
     solids: &HashMap<u64, SolidId>,
@@ -244,8 +247,8 @@ pub(super) fn collect_attributes(
         }
     }
     let layers = collect_layers(entities, solids, faces);
-    let material_details = collect_material_details(entities, product_solids, strict)?;
-    let mut solid_materials = collect_materials(entities, product_solids);
+    let material_details = collect_material_details(by_id, entities, product_solids, strict)?;
+    let mut solid_materials = collect_materials(by_id, entities, product_solids);
     for (&solid, details) in &material_details {
         let names = solid_materials.entry(solid).or_default();
         for material in details {
@@ -285,14 +288,10 @@ fn collect_layers(
         };
         let entry = layers.entry(unquote(name_raw)).or_default();
         for id in refs {
-            if let Some(&sid) = solids.get(&id)
-                && !entry.solids.contains(&sid)
-            {
+            if let Some(&sid) = solids.get(&id).filter(|sid| !entry.solids.contains(sid)) {
                 entry.solids.push(sid);
             }
-            if let Some(&fid) = faces.get(&id)
-                && !entry.faces.contains(&fid)
-            {
+            if let Some(&fid) = faces.get(&id).filter(|fid| !entry.faces.contains(fid)) {
                 entry.faces.push(fid);
             }
         }
@@ -301,10 +300,10 @@ fn collect_layers(
 }
 
 fn collect_materials(
+    by_id: &HashMap<u64, &StepEntity>,
     entities: &[StepEntity],
     product_solids: &HashMap<u64, Vec<SolidId>>,
 ) -> HashMap<SolidId, Vec<String>> {
-    let by_id: HashMap<u64, &StepEntity> = entities.iter().map(|e| (e.id, e)).collect();
     let mut mats: HashMap<SolidId, BTreeSet<String>> = HashMap::new();
     for e in entities {
         if e.entity_type != "MATERIAL_DESIGNATION" {
@@ -319,7 +318,7 @@ fn collect_materials(
             continue;
         };
         for target_id in refs {
-            let Some(def_id) = resolve_product_definition(&by_id, target_id) else {
+            let Some(def_id) = resolve_product_definition(by_id, target_id) else {
                 continue;
             };
             if let Some(sids) = product_solids.get(&def_id) {
@@ -359,11 +358,11 @@ fn resolve_product_definition_inner(
 }
 
 fn collect_material_details(
+    by_id: &HashMap<u64, &StepEntity>,
     entities: &[StepEntity],
     product_solids: &HashMap<u64, Vec<SolidId>>,
     strict: bool,
 ) -> KernelResult<HashMap<SolidId, Vec<StepMaterial>>> {
-    let by_id: HashMap<u64, &StepEntity> = entities.iter().map(|e| (e.id, e)).collect();
     let mut by_product: HashMap<u64, StepMaterial> = HashMap::new();
     for e in entities
         .iter()
@@ -377,7 +376,7 @@ fn collect_material_details(
         else {
             continue;
         };
-        let Some(def) = resolve_product_definition(&by_id, property) else {
+        let Some(def) = resolve_product_definition(by_id, property) else {
             continue;
         };
         let Some(rep) = by_id.get(&rep) else {
@@ -403,7 +402,7 @@ fn collect_material_details(
             } else if kind == "density" && item.entity_type == "MEASURE_REPRESENTATION_ITEM" {
                 let density = parse_f64(field(&args, 1)?, "density")?;
                 let unit = parse_ref(field(&args, 2)?)?;
-                match density_factor(&by_id, unit) {
+                match density_factor(by_id, unit) {
                     Some(factor) => {
                         by_product.entry(def).or_default().density_g_cm3 = Some(density * factor)
                     }

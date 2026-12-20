@@ -238,6 +238,7 @@ impl StepDocument {
             .map(|(&pid, p)| (pid, p.solids.iter().map(|&(_, sid, _)| sid).collect()))
             .collect();
         let attrs = collect_attributes(
+            &loader.entities,
             &self.entities,
             &styles,
             &solids,

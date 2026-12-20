@@ -4,6 +4,7 @@ mod notch;
 mod oblique;
 mod orthogonal;
 mod round;
+mod steinmetz;
 
 use crate::BooleanOp;
 use occt_core::{KernelError, KernelResult};
@@ -21,10 +22,11 @@ fn unsupported(reason: &str) -> KernelError {
 /// input handle. Touching faces, edges and points alone have no common volume.
 ///
 /// Supports axis-aligned orthogonal polyhedra, convex planar polyhedron
-/// `Common` and single-plane oblique `Cut`, plus selected vertical cylinder
-/// operations (coaxial cuts, blind holes, stepped coaxial unions, equal-height
-/// parallel eccentric cylinders, partial-depth eccentric blind holes/bosses,
-/// and drilling a rectangular box including perimeter/multi-arc cuts).
+/// `Common` and oblique `Cut` (including multiple planes and cavities),
+/// coaxial cuts and stepped unions, parallel eccentric cylinders with
+/// overlapping axial ranges, and drilling a rectangular box including
+/// perimeter/multi-arc cuts. Equal-radius cylinders with intersecting axes
+/// are supported when all end caps clear the full intersection region.
 /// Predicates use floating-point coordinates and the supplied spatial tolerance.
 /// Never falls back to tessellation. Unsupported intersections return an error.
 pub fn boolean_solids_exact(
@@ -50,7 +52,9 @@ pub fn boolean_solids_exact(
             vec![a]
         });
     }
-    let result = if let Some(result) = round::apply(store, a, b, op, tol)? {
+    let result = if let Some(result) = steinmetz::apply(store, a, b, op, tol)? {
+        result
+    } else if let Some(result) = round::apply(store, a, b, op, tol)? {
         result
     } else {
         match orthogonal::apply(store, a, b, op, tol) {

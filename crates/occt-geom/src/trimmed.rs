@@ -171,9 +171,7 @@ fn intersection_tangent(
     let n1 = eval_surface_normal(s1, u1, v1)?;
     let n2 = eval_surface_normal(s2, u2, v2)?;
     let mut t = Dir3::try_from_vec(n1.cross(n2))?.as_vec();
-    if let Some(prev) = prev_dir
-        && t.dot(prev) < 0.0
-    {
+    if prev_dir.is_some_and(|prev| t.dot(prev) < 0.0) {
         t = -t;
     }
     Some(t)

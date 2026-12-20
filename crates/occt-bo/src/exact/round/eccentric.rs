@@ -48,6 +48,12 @@ pub(super) fn apply(
             BooleanOp::Fuse if !a_inner && a.lo <= b.lo + eps && a.hi >= b.hi - eps => {
                 Ok(vec![a.id])
             }
+            BooleanOp::Fuse if !a_inner && b.lo < a.lo - eps && b.hi > a.hi + eps => {
+                double_boss(s, a, b, eps).map(|id| vec![id])
+            }
+            BooleanOp::Fuse if a_inner && a.lo < b.lo - eps && a.hi > b.hi + eps => {
+                double_boss(s, b, a, eps).map(|id| vec![id])
+            }
             BooleanOp::Fuse
                 if !a_inner && b.lo >= a.lo - eps && b.lo < a.hi - eps && b.hi > a.hi + eps =>
             {
@@ -71,10 +77,18 @@ pub(super) fn apply(
             _ => Err(unsupported("enclosed eccentric cylindrical cavity")),
         };
     }
+    let (a, b) = if op == BooleanOp::Common {
+        let lo = a.lo.max(b.lo);
+        let hi = a.hi.min(b.hi);
+        if hi <= lo + eps {
+            return Ok(vec![]);
+        }
+        (Cylinder { lo, hi, ..a }, Cylinder { lo, hi, ..b })
+    } else {
+        (a, b)
+    };
     if (a.lo - b.lo).abs() > eps || (a.hi - b.hi).abs() > eps {
-        return Err(unsupported(
-            "eccentric cylinders require equal axial extents",
-        ));
+        return super::layered::apply(s, a, b, op, eps);
     }
     let dx = b.x - a.x;
     let dy = b.y - a.y;
@@ -445,5 +459,59 @@ fn protruding_boss(
         )
     };
     let shell = s.add_shell(Shell::new(vec![f_base, f_boss, bot, shoulder, top], true));
+    Ok(s.add_solid(Solid::new(shell, vec![])))
+}
+
+fn double_boss(
+    s: &mut BRepStore,
+    base: Cylinder,
+    boss: Cylinder,
+    eps: f64,
+) -> KernelResult<SolidId> {
+    let (wall, o_lo, o_hi) = cyl_wall(s, base, base.lo, base.hi, Orientation::Forward, eps)?;
+    let (lower, l_lo, l_hi) = cyl_wall(s, boss, boss.lo, base.lo, Orientation::Forward, eps)?;
+    let (upper, u_lo, u_hi) = cyl_wall(s, boss, base.hi, boss.hi, Orientation::Forward, eps)?;
+    let faces = vec![
+        wall,
+        lower,
+        upper,
+        cap_face(
+            s,
+            boss,
+            boss.lo,
+            Dir3::NEG_Z,
+            Oriented::reversed(l_lo),
+            None,
+            eps,
+        )?,
+        cap_face(
+            s,
+            base,
+            base.lo,
+            Dir3::NEG_Z,
+            Oriented::reversed(o_lo),
+            Some(Oriented::forward(l_hi)),
+            eps,
+        )?,
+        cap_face(
+            s,
+            base,
+            base.hi,
+            Dir3::Z,
+            Oriented::forward(o_hi),
+            Some(Oriented::reversed(u_lo)),
+            eps,
+        )?,
+        cap_face(
+            s,
+            boss,
+            boss.hi,
+            Dir3::Z,
+            Oriented::forward(u_hi),
+            None,
+            eps,
+        )?,
+    ];
+    let shell = s.add_shell(Shell::new(faces, true));
     Ok(s.add_solid(Solid::new(shell, vec![])))
 }

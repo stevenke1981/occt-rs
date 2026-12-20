@@ -55,8 +55,21 @@ def read_shape(path):
 
     reader = STEPControl_Reader()
     require(reader.ReadFile(str(path)) == IFSelect_RetDone, f"read failed {path}")
-    require(reader.TransferRoots() == 1, f"expected one transferred root in {path}")
+    count = reader.NbRootsForTransfer()
+    require(count > 0 and reader.TransferRoots() == count, f"incomplete STEP transfer {path}")
     return reader.OneShape()
+
+
+def solid_count(shape):
+    from OCP.TopAbs import TopAbs_SOLID
+    from OCP.TopExp import TopExp_Explorer
+
+    explorer = TopExp_Explorer(shape, TopAbs_SOLID)
+    count = 0
+    while explorer.More():
+        count += 1
+        explorer.Next()
+    return count
 
 
 def check_units(path, expected):
@@ -81,7 +94,7 @@ def document():
     return doc, XDoc.ShapeTool_s(doc.Main()), XDoc.ColorTool_s(doc.Main())
 
 
-def write_assembly(path, shape, instances):
+def write_assembly(path, shape, instances, attributes=False):
     from OCP.IFSelect import IFSelect_RetDone
     from OCP.Quantity import Quantity_Color, Quantity_TOC_sRGB
     from OCP.STEPCAFControl import STEPCAFControl_Writer
@@ -95,6 +108,8 @@ def write_assembly(path, shape, instances):
     doc, shapes, colors = document()
     root = shapes.NewShape()
     part = shapes.AddShape(shape, False)
+    if attributes:
+        add_test_attributes(doc, shapes, colors, part, shape)
     for name, (xyz, radians, rgb) in instances.items():
         pose = gp_Trsf()
         pose.SetRotation(gp_Ax1(gp_Pnt(), gp_Dir(0, 0, 1)), radians)
@@ -105,11 +120,13 @@ def write_assembly(path, shape, instances):
             colors.SetColor(label, Quantity_Color(*rgb, Quantity_TOC_sRGB), XCAFDoc_ColorSurf)
     shapes.UpdateAssemblies()
     writer = STEPCAFControl_Writer()
+    writer.SetMaterialMode(True)
+    writer.SetLayerMode(True)
     require(writer.Transfer(doc, STEPControl_AsIs), f"export transfer failed {path}")
     require(writer.Write(str(path)) == IFSelect_RetDone, f"export failed {path}")
 
 
-def check_assembly(path, expected):
+def check_assembly(path, expected, attributes=False):
     from OCP.IFSelect import IFSelect_RetDone
     from OCP.Quantity import Quantity_Color, Quantity_TOC_sRGB
     from OCP.STEPCAFControl import STEPCAFControl_Reader
@@ -119,6 +136,8 @@ def check_assembly(path, expected):
 
     doc, shapes, colors = document()
     reader = STEPCAFControl_Reader()
+    reader.SetMatMode(True)
+    reader.SetLayerMode(True)
     require(reader.ReadFile(str(path)) == IFSelect_RetDone, f"XCAF read failed {path}")
     require(reader.Transfer(doc), f"XCAF transfer failed {path}")
     roots, children = TDF_LabelSequence(), TDF_LabelSequence()
@@ -151,7 +170,81 @@ def check_assembly(path, expected):
             close(name, color.Values(Quantity_TOC_sRGB), rgb)
         for kind in (XCAFDoc_ColorSurf, XCAFDoc_ColorGen):
             require(not colors.GetColor_s(ref, kind, color), f"color leaked to definition {path}")
+    if attributes:
+        check_test_attributes(doc, colors, definition, path)
     return properties(ST.GetShape_s(roots.Value(1)), path.name)
+
+
+def add_test_attributes(doc, shapes, colors, part, shape):
+    from OCP.Quantity import Quantity_Color, Quantity_TOC_sRGB
+    from OCP.TCollection import TCollection_ExtendedString, TCollection_HAsciiString
+    from OCP.TopAbs import TopAbs_FACE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.XCAFDoc import XCAFDoc_ColorSurf, XCAFDoc_DocumentTool
+
+    layers = XCAFDoc_DocumentTool.LayerTool_s(doc.Main())
+    explorer = TopExp_Explorer(shape, TopAbs_FACE)
+    for name, rgb in (("copper", (0.9, 0.2, 0.1)), ("paint", (0.1, 0.3, 0.8))):
+        require(explorer.More(), "box has too few faces")
+        label = shapes.AddSubShape(part, explorer.Current())
+        colors.SetColor(label, Quantity_Color(*rgb, Quantity_TOC_sRGB), XCAFDoc_ColorSurf)
+        layers.SetLayer(label, TCollection_ExtendedString(name))
+        explorer.Next()
+    layers.SetLayer(part, TCollection_ExtendedString("Stock"))
+    string = TCollection_HAsciiString
+    XCAFDoc_DocumentTool.MaterialTool_s(doc.Main()).SetMaterial(
+        part, string("6061-T6"), string("aluminium"), 2.7,
+        string("density"), string("g/cm3"),
+    )
+
+
+def check_test_attributes(doc, colors, definition, path):
+    from OCP.BRepGProp import BRepGProp
+    from OCP.GProp import GProp_GProps
+    from OCP.Quantity import Quantity_Color, Quantity_TOC_sRGB
+    from OCP.TCollection import TCollection_ExtendedString
+    from OCP.TDataStd import TDataStd_TreeNode
+    from OCP.TDF import TDF_LabelSequence
+    from OCP.XCAFDoc import (XCAFDoc, XCAFDoc_ColorSurf, XCAFDoc_DocumentTool,
+                             XCAFDoc_Material, XCAFDoc_ShapeTool)
+
+    link, material = TDataStd_TreeNode(), XCAFDoc_Material()
+    require(definition.FindAttribute(XCAFDoc.MaterialRefGUID_s(), link) and link.HasFather(),
+            f"missing material reference {path}")
+    require(link.Father().Label().FindAttribute(XCAFDoc_Material.GetID_s(), material),
+            f"missing material {path}")
+    require(material.GetName().ToCString() == "6061-T6", f"wrong material name {path}")
+    require(material.GetDescription().ToCString() == "aluminium", f"wrong material description {path}")
+    close("material density", (material.GetDensity(),), (2.7,))
+
+    layers = XCAFDoc_DocumentTool.LayerTool_s(doc.Main())
+    labels = TDF_LabelSequence()
+    layers.GetLayerLabels(labels)
+    expected = {"copper": ((0, 10, 2.5), (0.9, 0.2, 0.1)),
+                "paint": ((10, 10, 2.5), (0.1, 0.3, 0.8)), "Stock": None}
+    for i in range(1, labels.Length() + 1):
+        layer = labels.Value(i)
+        title = TCollection_ExtendedString()
+        require(layers.GetLayer(layer, title), f"invalid layer {path}")
+        name = title.ToExtString()
+        require(name in expected, f"unexpected layer {name} in {path}")
+        target = expected.pop(name)
+        items = TDF_LabelSequence()
+        layers.GetShapesOfLayer_s(layer, items)
+        require(items.Length() == 1, f"wrong shape count on layer {name} in {path}")
+        label = items.Value(1)
+        if target is None:
+            require(label.IsEqual(definition), f"Stock layer is not on definition {path}")
+        else:
+            centre, rgb = target
+            props = GProp_GProps()
+            BRepGProp.SurfaceProperties_s(XCAFDoc_ShapeTool.GetShape_s(label), props)
+            close(f"{name} face centre", props.CentreOfMass().Coord(), centre)
+            color = Quantity_Color()
+            require(colors.GetColor_s(label, XCAFDoc_ColorSurf, color),
+                    f"missing {name} face color in {path}")
+            close(f"{name} face color", color.Values(Quantity_TOC_sRGB), rgb)
+    require(not expected, f"missing layers {list(expected)} in {path}")
 
 
 def inch_parent(path):
@@ -176,8 +269,38 @@ def inch_parent(path):
     path.write_text(text, encoding="ascii")
 
 
+def check_box_face(path, target, scale):
+    """Identify the plane of a styled box face independently of face order."""
+    from OCP.IFSelect import IFSelect_RetDone
+    from OCP.STEPControl import STEPControl_Reader
+    from OCP.StepShape import StepShape_AdvancedFace
+
+    reader = STEPControl_Reader()
+    require(reader.ReadFile(str(path)) == IFSelect_RetDone, f"read failed {path}")
+    # The two fixture writers emit contiguous STEP record numbers.
+    records = re.findall(r"#(\d+)\s*=", path.read_text(encoding="ascii"))
+    require(records == [str(i) for i in range(1, len(records) + 1)], "unexpected STEP numbering")
+    face = reader.StepModel().Value(int(target))
+    require(isinstance(face, StepShape_AdvancedFace), f"style does not target a face {path}")
+    frame = face.FaceGeometry().Position()
+    normal = [frame.Axis().DirectionRatiosValue(i) for i in range(1, 4)]
+    origin = [frame.Location().CoordinatesValue(i) * scale for i in range(1, 4)]
+    # Only the left face of this box lies in the x=0 plane.
+    close("face plane", (abs(normal[0]), normal[1], normal[2], origin[0]), (1, 0, 0, 0))
+
+
 def check_exchange(tmp):
     from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
+
+    attribute_parts = {"left": ((0, 0, 0), 0, None), "right": ((30, 0, 0), 0, None)}
+    attribute_source, attribute_out = tmp / "attributes.step", tmp / "attributes_out.step"
+    write_assembly(attribute_source, BRepPrimAPI_MakeBox(10, 20, 5).Shape(),
+                   attribute_parts, attributes=True)
+    baseline = check_assembly(attribute_source, attribute_parts, attributes=True)
+    cli("convert", attribute_source, attribute_out, "--unit", "in")
+    check_units(attribute_out, {"inch"})
+    close("attributes", check_assembly(attribute_out, attribute_parts, attributes=True), baseline)
+    print("PASS shared part material, three layers, and two colored faces")
 
     parts = {
         "red_part": ((0, 0, 0), 0, (0.9, 0.1, 0.1)),
@@ -191,6 +314,32 @@ def check_exchange(tmp):
     check_units(out, {"inch"})
     close("parts", check_assembly(out, parts), baseline)
     print("PASS shared definition, red/blue/uncolored placements and names")
+
+    # Redirect the generated occurrence styles from the solid to a single
+    # shared face. OCP exposes these colors on occurrences, so check the
+    # underlying STEP target independently as well.
+    source_text = source.read_text(encoding="ascii")
+    solid, = re.findall(r"#(\d+)\s*=\s*MANIFOLD_SOLID_BREP\(", source_text)
+    face = re.findall(r"#(\d+)\s*=\s*ADVANCED_FACE\(", source_text)[0]
+    scoped, replacements = re.subn(
+        rf"(STYLED_ITEM\([^;]*?,\s*)#{solid}(\s*\);)",
+        rf"\g<1>#{face}\g<2>", source_text,
+    )
+    require(replacements >= 2, "missing occurrence style targets")
+    face_source, face_out = tmp / "face.step", tmp / "face_out.step"
+    face_source.write_text(scoped, encoding="ascii")
+    check_box_face(face_source, face, 1)
+    close("face source", check_assembly(face_source, parts), baseline)
+    cli("convert", face_source, face_out, "--unit", "in")
+    check_units(face_out, {"inch"})
+    close("face output", check_assembly(face_out, parts), baseline)
+    output = face_out.read_text(encoding="ascii")
+    overrides = re.findall(
+        r"CONTEXT_DEPENDENT_OVER_RIDING_STYLED_ITEM\('',\([^)]*\),#(\d+),", output
+    )
+    require(len(overrides) == 2 and len(set(overrides)) == 1, "lost scoped face targets")
+    check_box_face(face_out, overrides[0], 25.4)
+    print("PASS per-occurrence colors with shared face targets")
 
     pin, converted = tmp / "mixed.step", tmp / "pin_mm.step"
     write_assembly(pin, BRepPrimAPI_MakeCylinder(5, 20).Shape(),
@@ -250,6 +399,33 @@ def check_booleans(tmp):
     parts["miter"] = BRepBuilderAPI_Transform(
         BRepPrimAPI_MakeBox(gp_Pnt(0, -20, -20), 40, 60, 40).Shape(), miter_trsf, True
     ).Shape()
+    notch = gp_Trsf()
+    notch.SetRotation(gp_Ax1(gp_Pnt(), gp_Dir(0, 0, 1)), math.pi / 4)
+    notch.SetTranslationPart(gp_Vec(5, -2, 0))
+    parts["notch"] = BRepBuilderAPI_Transform(
+        BRepPrimAPI_MakeBox(gp_Pnt(0, 0, -1), 5, 5, 12).Shape(), notch, True
+    ).Shape()
+    parts["split"] = BRepBuilderAPI_Transform(
+        BRepPrimAPI_MakeBox(gp_Pnt(0, 0, -1), 8, 8, 12).Shape(), notch, True
+    ).Shape()
+    notch.SetTranslationPart(gp_Vec(5, 3, 0))
+    parts["cavity"] = BRepBuilderAPI_Transform(
+        BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 2), 2, 2, 3).Shape(), notch, True
+    ).Shape()
+    for name, base, axis, radius, height in [
+        ("multi", (5, 5, -1), (0, 0, 1), 6, 12),
+        ("vertex", (2, -1, -1), (0, 0, 1), math.sqrt(5), 12),
+        ("side_top", (10, 5, 3), (0, 0, 1), 2, 12),
+        ("base", (0, 0, 0), (0, 0, 1), 3, 5),
+        ("protrusion", (1, 0, -2), (0, 0, 1), 1, 9),
+        ("partial", (3, 0, 2), (0, 0, 1), 2, 5),
+        ("recess", (3, 0, 1), (0, 0, 1), 2, 3),
+        ("vertical", (0, 0, -6), (0, 0, 1), 2, 12),
+        ("across", (-6, 0, 0), (1, 0, 0), 2, 12),
+        ("diagonal", (-5, -5, -5), (1, 1, 1), 2, 10 * math.sqrt(3)),
+    ]:
+        frame = gp_Ax2(gp_Pnt(*base), gp_Dir(*axis))
+        parts[name] = BRepPrimAPI_MakeCylinder(frame, radius, height).Shape()
     files = {key: tmp / f"{key}.step" for key in parts}
     for name, shape in parts.items():
         writer = STEPControl_Writer()
@@ -277,6 +453,18 @@ def check_booleans(tmp):
         ("ecc_outer", "ecc_blind", "cut"),
         ("ecc_outer", "ecc_boss", "fuse"),
         ("box", "miter", "cut common"),
+        ("box", "multi", "cut common"),
+        ("box", "vertex", "cut common fuse"),
+        ("box", "side_top", "cut common fuse"),
+        ("base", "protrusion", "cut common fuse"),
+        ("base", "partial", "common cut fuse"),
+        ("base", "recess", "common cut fuse"),
+        ("recess", "base", "cut"),
+        ("box", "notch", "cut common"),
+        ("box", "split", "cut"),
+        ("box", "cavity", "cut"),
+        ("vertical", "across", "common cut fuse"),
+        ("vertical", "diagonal", "common cut fuse"),
     ]
     for left, right, ops in cases:
         for op in ops.split():
@@ -286,8 +474,16 @@ def check_booleans(tmp):
             require(reference.IsDone(), f"OCCT operation failed {label}")
             expected = properties(reference.Shape(), label)
             cli("boolean", op, files[left], files[right], result)
-            actual = properties(read_shape(result), label)
+            restored = read_shape(result)
+            actual = properties(restored, label)
+            require(solid_count(restored) == solid_count(reference.Shape()),
+                    f"wrong solid count {label}")
             close(label, actual, expected)
+            if left == "vertical" and op == "common":
+                inches = tmp / f"{label}_in.step"
+                cli("convert", result, inches, "--unit", "in")
+                check_units(inches, {"inch"})
+                close(f"{label} in inches", properties(read_shape(inches), label), expected)
             print(f"PASS {label} volume={actual[0]:.6f} area={actual[1]:.6f}")
 
 

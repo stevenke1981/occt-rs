@@ -72,8 +72,10 @@ pub fn encode_knot_multiplicities(knots: &[f64]) -> (Vec<f64>, Vec<usize>) {
     let mut unique: Vec<f64> = Vec::new();
     let mut mults: Vec<usize> = Vec::new();
     for &k in knots {
-        if let Some((&last_k, last_m)) = unique.last().zip(mults.last_mut())
-            && (k - last_k).abs() <= 1e-12
+        if let Some((_, last_m)) = unique
+            .last()
+            .zip(mults.last_mut())
+            .filter(|(last_k, _)| (k - **last_k).abs() <= 1e-12)
         {
             *last_m += 1;
             continue;

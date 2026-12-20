@@ -97,8 +97,7 @@ fn collect_solid_colors(
         states
             .entry(solid)
             .and_modify(|state| {
-                if let SolidColorState::Uniform(prev) = *state
-                    && color_bits(prev) != color_bits(color)
+                if matches!(*state, SolidColorState::Uniform(prev) if color_bits(prev) != color_bits(color))
                 {
                     *state = SolidColorState::Mixed;
                 }

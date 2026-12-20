@@ -103,8 +103,9 @@ pub fn mesh_to_brep_solid(
                     let k = [base_key[0] + dx, base_key[1] + dy, base_key[2] + dz];
                     if let Some(bucket) = grid.get(&k) {
                         for &vid in bucket {
-                            if let Some(&vp) = vert_points.get(&vid)
-                                && vp.distance_squared(p) <= cell_sq
+                            if vert_points
+                                .get(&vid)
+                                .is_some_and(|vp| vp.distance_squared(p) <= cell_sq)
                             {
                                 found = Some(vid);
                                 break 'search;

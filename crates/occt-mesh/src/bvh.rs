@@ -209,7 +209,7 @@ impl<'a> MeshBvh<'a> {
                         self.mesh.positions[c as usize],
                     );
                     if let Some(t) = crate::props::ray_hit_distance(origin, dvec, pa, pb, pc)
-                        && best.is_none_or(|b| t < b.distance)
+                        .filter(|t| best.is_none_or(|b| *t < b.distance))
                     {
                         let n = Dir3::try_from_vec((pb - pa).cross(pc - pa))
                             .map_or(Vec3::Z, Dir3::as_vec);

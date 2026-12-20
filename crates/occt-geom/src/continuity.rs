@@ -28,8 +28,9 @@ pub fn check_curve_continuity(a: &dyn Curve3d, b: &dyn Curve3d, tol: Tolerance) 
     if (da - db).norm() <= tol.confusion.max(1e-6) {
         return Continuity::C1;
     }
-    if let (Some(ua), Some(ub)) = (Dir3::try_from_vec(da), Dir3::try_from_vec(db))
-        && ua.dot(ub) >= 1.0 - tol.angular.max(1e-6)
+    if Dir3::try_from_vec(da)
+        .zip(Dir3::try_from_vec(db))
+        .is_some_and(|(ua, ub)| ua.dot(ub) >= 1.0 - tol.angular.max(1e-6))
     {
         return Continuity::G1;
     }

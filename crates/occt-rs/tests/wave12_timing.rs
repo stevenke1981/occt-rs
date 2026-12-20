@@ -141,14 +141,23 @@ fn large_assembly_parse_and_build_timing() -> KernelResult<()> {
         instances
     );
     median_ns("parse_step", 21, 5, || parse_step(&text))?;
-    median_ns("load_assembly (topology only)", 21, 5, || {
-        doc.load_assembly(&mut BRepStore::new())
-    })?;
+    median_ns(
+        "load_assembly (attributes collected and discarded)",
+        21,
+        5,
+        || doc.load_assembly(&mut BRepStore::new()),
+    )?;
     median_ns("load_assembly_with_attributes", 21, 5, || {
         doc.load_assembly_with_attributes(&mut BRepStore::new())
     })?;
     let (asm, attrs) = doc.load_assembly_with_attributes(&mut BRepStore::new())?;
+    let plain = doc.load_assembly(&mut BRepStore::new())?;
+    assert_eq!(plain, asm);
     assert_eq!(asm.flatten().len(), instances);
+    assert_eq!(attrs.face_colors.len(), 1);
+    assert_eq!(attrs.instance_face_colors.len(), 32);
+    assert_eq!(attrs.layers.len(), 2);
+    assert_eq!(attrs.material_details.len(), 2);
     println!(
         "loaded attrs: face_colors={} instance_face_colors={} layers={} materials={}",
         attrs.face_colors.len(),

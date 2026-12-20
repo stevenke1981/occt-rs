@@ -9,6 +9,7 @@ use occt_topo::{BRepStore, Orientation, SolidId, transform_solid};
 use std::f64::consts::TAU;
 
 mod eccentric;
+mod layered;
 
 #[derive(Clone, Copy)]
 struct Cylinder {
@@ -387,9 +388,7 @@ fn coaxial_fuse(
         if r <= eps {
             continue;
         }
-        if let Some(last) = slabs.last_mut()
-            && (last.2 - r).abs() <= eps
-        {
+        if let Some(last) = slabs.last_mut().filter(|last| (last.2 - r).abs() <= eps) {
             last.1 = z1;
         } else {
             slabs.push((z0, z1, r));

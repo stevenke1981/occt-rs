@@ -276,10 +276,9 @@ fn simplify_collinear(ring: Vec<VertexId>, v_points: &HashMap<VertexId, Point3>)
             let p_prev = v_points[&out[(i + n - 1) % n]];
             let p_curr = v_points[&out[i]];
             let p_next = v_points[&out[(i + 1) % n]];
-            if let (Some(d1), Some(d2)) = (
-                Dir3::try_from_vec(p_curr - p_prev),
-                Dir3::try_from_vec(p_next - p_curr),
-            ) && d1.dot(d2) > 1.0 - 1e-8
+            if Dir3::try_from_vec(p_curr - p_prev)
+                .zip(Dir3::try_from_vec(p_next - p_curr))
+                .is_some_and(|(d1, d2)| d1.dot(d2) > 1.0 - 1e-8)
             {
                 out.remove(i);
                 removed = true;

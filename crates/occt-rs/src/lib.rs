@@ -18,6 +18,7 @@ pub use occt_topo as topo;
 pub mod draft;
 pub use draft::{analyze_solid_draft, face_draft_angle};
 pub mod gprop;
+mod trimmed_cylinder;
 pub use gprop::{PrincipalProperties, principal_properties, solid_analytic_properties};
 
 use std::collections::HashMap;
@@ -158,6 +159,8 @@ pub fn tessellate_solid(
     // Pass 1: estimate curved surface subdivisions and propagate U counts to shared closed seam edges.
     let mut face_subdivs: Vec<Option<(usize, usize)>> = Vec::with_capacity(faces.len());
     let mut edge_segments: HashMap<EdgeId, usize> = HashMap::new();
+    let mut trimmed = HashMap::new();
+    let mut trim_segments = 0;
 
     for oriented_face in &faces {
         let face = store.face(oriented_face.id)?;
@@ -169,11 +172,21 @@ pub fn tessellate_solid(
             continue;
         }
         let (nu, nv) = SurfaceTessellator::estimate_surface_subdivisions(surf, params)?;
+        if let Some(strip) = trimmed_cylinder::Strip::detect(store, face, params, nu)? {
+            trim_segments = trim_segments.max(strip.half_segments);
+            trimmed.insert(oriented_face.id, strip);
+        }
         record_closed_wire_segments(store, face.outer_wire, nu, &mut edge_segments)?;
         for &iw in &face.inner_wires {
             record_closed_wire_segments(store, iw, nu, &mut edge_segments)?;
         }
         face_subdivs.push(Some((nu, nv)));
+    }
+
+    // At shallow crossings the long ellipse can need many more segments
+    // than the cylindrical walls. Carry that count through to all rims.
+    for strip in trimmed.values() {
+        strip.record(&mut edge_segments, trim_segments);
     }
 
     // Pass 2: tessellate each face using matched seam subdivisions.
@@ -191,7 +204,11 @@ pub fn tessellate_solid(
                     nu = nu.max(s);
                 }
             }
-            SurfaceTessellator::tessellate_surface_with_subdivisions(surf, flip, nu, nv)?
+            if let Some(strip) = trimmed.get(&oriented_face.id) {
+                strip.mesh(flip, trim_segments)?
+            } else {
+                SurfaceTessellator::tessellate_surface_with_subdivisions(surf, flip, nu, nv)?
+            }
         } else {
             tessellate_planar_face(
                 store,
@@ -242,13 +259,7 @@ fn record_closed_wire_segments(
         let edge = store.edge(oe.id)?;
         // Straight generators do not constrain either rim's angular sampling.
         // Adjacent cylindrical patches may legitimately have different sweeps.
-        if !edge.is_degenerated
-            && let Some(curve) = &edge.curve
-            && !matches!(
-                curve.descriptor(),
-                Some(occt_core::CurveDescriptor::Line { .. })
-            )
-        {
+        if !edge.is_degenerated && curved_trim(edge).is_some() {
             edge_segments
                 .entry(oe.id)
                 .and_modify(|cur| *cur = (*cur).max(nu))
@@ -256,6 +267,15 @@ fn record_closed_wire_segments(
         }
     }
     Ok(())
+}
+
+fn curved_trim(edge: &occt_topo::Edge) -> Option<&dyn occt_core::Curve3d> {
+    edge.curve.as_deref().filter(|c| {
+        !matches!(
+            c.descriptor(),
+            Some(occt_core::CurveDescriptor::Line { .. })
+        )
+    })
 }
 
 fn sample_wire_loop(
@@ -271,12 +291,7 @@ fn sample_wire_loop(
         if edge.is_degenerated {
             continue;
         }
-        if let Some(curve) = &edge.curve
-            && !matches!(
-                curve.descriptor(),
-                Some(occt_core::CurveDescriptor::Line { .. })
-            )
-        {
+        if let Some(curve) = curved_trim(edge) {
             let segs = edge_segments
                 .get(&oe.id)
                 .copied()

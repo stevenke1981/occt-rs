@@ -232,9 +232,7 @@ impl BspNode {
                     result.extend(front);
                 }
             }
-            if !back.is_empty()
-                && let Some(b) = node.back.as_deref()
-            {
+            if let Some(b) = node.back.as_deref().filter(|_| !back.is_empty()) {
                 stack.push((b, back));
             }
         }
