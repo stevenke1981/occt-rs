@@ -1,7 +1,7 @@
 //! Exact half-space clipping for convex planar polyhedra (no tessellation).
 //!
 //! Supports `Common` of any two convex planar polyhedra (arbitrary 3D orientation),
-//! planar `Cut`, and overlapping, disjoint and contained `Fuse` cases.
+//! planar `Cut`, and overlapping, face-touching, disjoint and contained `Fuse` cases.
 mod fragments;
 use super::{BooleanOp, blind::linear_edge, disjoint, unsupported};
 use occt_core::{CurveDescriptor, KernelResult, ParamRange, SurfaceDescriptor, UvRange};
@@ -327,6 +327,12 @@ pub(super) fn apply(
         }
         BooleanOp::Fuse => {
             if common_faces.len() < 4 {
+                // A positive-area intersection of opposite boundary planes is a
+                // shared face, even though the intersection has zero volume.
+                // Edge and point contact produce no positive-area common face.
+                if !common_faces.is_empty() {
+                    return fragments::fuse(store, &poly_a, &poly_b, snap);
+                }
                 return Ok(disjoint(a, b, op));
             }
             if contains_all(&poly_a, &poly_b.vertices, snap) {

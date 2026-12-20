@@ -28,7 +28,11 @@ pub(super) fn apply(
     eps: f64,
 ) -> KernelResult<Vec<SolidId>> {
     if a.hi.min(b.hi) <= a.lo.max(b.lo) + eps {
-        return Err(unsupported("touching eccentric cylinders"));
+        match op {
+            BooleanOp::Cut => return Ok(vec![a.id]),
+            BooleanOp::Common => return Ok(vec![]),
+            BooleanOp::Fuse => {}
+        }
     }
     let dx = b.x - a.x;
     let dy = b.y - a.y;

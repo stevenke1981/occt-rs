@@ -212,6 +212,16 @@ Rust 1.95.0 release，基準與本次版本各預熱一次後，交替執行 7 �
 
 ### 後續事項
 
-- [ ] 處理不等半徑、異面軸及端面截斷交區的交叉圓柱，擴充一般曲面裁切與 OCP 比對。
-- [ ] 補齊內切圓柱部分凸出聯集與端面接觸，區分正則化體積與非流形邊界。
-- [ ] 擴充斜向多面體僅共面接觸的聯集及非凸輸入，驗證連續布林操作。
+- [x] **內切／偏心圓柱端面接觸與斜向共面接觸聯集** — 已於 [Wave 16](#wave-16) 實作並通過 [wave16_contact.rs](crates/occt-rs/tests/wave16_contact.rs) 與 [wave16_poly.rs](crates/occt-rs/tests/wave16_poly.rs)。
+- [ ] **非凸多面體與連續斜向布林**（Wave 17）。
+- [ ] **斜向平面截切圓柱與不等半徑交叉圓柱交線／最佳化**（Wave 18）。
+
+## Wave 16
+
+基準 [9f2f3e9](https://github.com/stevenke1981/occt-rs/commit/9f2f3e9)。Windows x86-64 MSVC、Intel Core i7-11800H、rustc 1.95.0（遵守 Rust 1.85 語法，不使用 `let` chains）。
+
+| 目標 | 觀察與證據 | 狀態 |
+| --- | --- | --- |
+| 工作區 | `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`、`cargo doc --workspace --no-deps` 全數通過（128 項通過、0 項失敗、6 項手動計時預設略過）。9 個套件、0 外部依賴、0 `unsafe`。 | PASS |
+| 偏心與端面接觸圓柱 | [eccentric.rs](crates/occt-bo/src/exact/round/eccentric.rs) 修正垂直間隙防衛條件（`hi >= lo - eps`），[layered.rs](crates/occt-bo/src/exact/round/layered.rs) 支援橫交端面接觸之正則化 `Cut`（回傳 `a`）、`Common`（空）與 `Fuse`（層狀封閉實體）。[wave16_contact.rs](crates/occt-rs/tests/wave16_contact.rs) 驗證頂／底／雙向順序端面接觸 `Fuse` STEP 往返與水密性，浮空偏心圓柱保持分離，內相切凸出維持明確拒絕。 | PASS |
+| 斜向多面體共面／邊／點接觸 | [oblique.rs](crates/occt-bo/src/exact/oblique.rs) 在 `common_faces` 非空且 `< 4` 時（正向面積共面接觸）轉交 `fragments::fuse` 合併；邊與點接觸維持兩獨立實體。[wave16_poly.rs](crates/occt-rs/tests/wave16_poly.rs) 驗證旋轉盒共面（1 實體）、邊／點接觸（2 實體）與 STEP 往返體積 16 mm³。 | PASS |

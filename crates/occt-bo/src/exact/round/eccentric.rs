@@ -46,6 +46,11 @@ pub(super) fn apply(
         let lo = a.lo.max(b.lo);
         let hi = a.hi.min(b.hi);
         if hi <= lo + eps {
+            if op == BooleanOp::Fuse && hi >= lo - eps {
+                let (outer, inner) = if d + a.r < b.r { (b, a) } else { (a, b) };
+                let from_top = inner.lo >= outer.hi - eps;
+                return protruding_boss(s, outer, inner, from_top, eps).map(|id| vec![id]);
+            }
             return Ok(super::disjoint(a.id, b.id, op));
         }
         let a_inner = d + a.r <= b.r - eps;
