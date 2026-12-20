@@ -344,22 +344,28 @@ impl<'a> MeshBvh<'a> {
             return false;
         }
         let mut stack = Traversal::root(0usize);
-        while let Some(ni) = stack.pop() {
-            let node = &self.nodes[ni];
-
-            if node.count == 0 {
-                let l = node.left_or_first;
-                let r = l + 1;
-                let dl = point_bbox_dist_sq(query, &self.nodes[l].bbox);
-                let dr = point_bbox_dist_sq(query, &self.nodes[r].bbox);
-                let (near, far) = if dl < dr { (l, r) } else { (r, l) };
-                if dl.max(dr) <= r2 {
-                    stack.push(far)
+        // Descend directly to the nearer child. Only the other intersecting
+        // sibling needs stack space, and a missed pair skips the whole branch.
+        'next: while let Some(mut ni) = stack.pop() {
+            loop {
+                let node = &self.nodes[ni];
+                if node.count == 0 {
+                    let l = node.left_or_first;
+                    let r = l + 1;
+                    let dl = point_bbox_dist_sq(query, &self.nodes[l].bbox);
+                    let dr = point_bbox_dist_sq(query, &self.nodes[r].bbox);
+                    match (dl <= r2, dr <= r2) {
+                        (false, false) => continue 'next,
+                        (true, false) => ni = l,
+                        (false, true) => ni = r,
+                        (true, true) => {
+                            let (near, far) = if dl < dr { (l, r) } else { (r, l) };
+                            stack.push(far);
+                            ni = near;
+                        }
+                    }
+                    continue;
                 }
-                if dl.min(dr) <= r2 {
-                    stack.push(near)
-                }
-            } else {
                 for &i in &self.tri_indices[node.left_or_first..node.left_or_first + node.count] {
                     let [a, b, c] = self.mesh.indices[i].map(|v| self.mesh.positions[v as usize]);
                     let d = crate::props::closest_point_on_triangle(query, a, b, c)
@@ -368,6 +374,7 @@ impl<'a> MeshBvh<'a> {
                         return true;
                     }
                 }
+                break;
             }
         }
         false

@@ -194,3 +194,57 @@ fn deferred_entries_match_unordered_traversal() {
         }
     }
 }
+
+#[test]
+fn sphere_queries_match_nearest() {
+    for count in [0, 1, 7, 9, 41, 512] {
+        let mesh = layers(count);
+        let tree = MeshBvh::build(&mesh);
+        for k in 0..512 {
+            let q = Point3::new(
+                f64::from(k % 17) / 13.,
+                f64::from(k % 23) / 19.,
+                f64::from(k) + 0.5,
+            );
+            let d = tree.min_distance_squared(q);
+            for r in [-1., 0., 0.5, 0.7, 1., f64::INFINITY, f64::NAN] {
+                assert_eq!(
+                    tree.intersects_ball(q, r),
+                    r >= 0. && d.is_finite() && d <= r * r
+                );
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "local throughput comparison"]
+fn sphere_timing() {
+    use std::{hint::black_box, time::Instant};
+    let mesh = layers(8192);
+    let tree = MeshBvh::build(&mesh);
+    let qs: Vec<_> = (0..32768)
+        .map(|i| Point3::new(0.2, 0.2, f64::from(i * 73 % 8192) + 0.125))
+        .collect();
+    for radius in [0.01, 0.25, 3.5] {
+        let mut times = Vec::new();
+        for _ in 0..11 {
+            let t = Instant::now();
+            let hits = qs
+                .iter()
+                .filter(|&&p| tree.intersects_ball(black_box(p), radius))
+                .count();
+            times.push(t.elapsed().as_micros());
+            assert_eq!(
+                hits,
+                if radius < 0.125 {
+                    0
+                } else {
+                    32764 + 4 * usize::from(radius >= 1.)
+                }
+            );
+        }
+        times.sort_unstable();
+        println!("radius {radius} median_us {}", times[5]);
+    }
+}
