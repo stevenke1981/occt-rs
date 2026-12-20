@@ -1,0 +1,79 @@
+use occt_math::{BBox2, Point2};
+fn layout(n: usize) -> Vec<BBox2> {
+    (0..n)
+        .map(|k| {
+            let x = ((k * 29) % 73) as f64;
+            let y = ((k * 47) % 127) as f64;
+            BBox2 {
+                min: Point2::new(x, y),
+                max: Point2::new(x + 2., y + (k % 6) as f64),
+            }
+        })
+        .collect()
+}
+fn baseline(v: &[BBox2], t: f64) -> Vec<(usize, usize)> {
+    let mut hits = vec![];
+    for (i, b) in v.iter().enumerate() {
+        for (j, c) in v.iter().enumerate().skip(i + 1) {
+            if b.overlaps(c, t) {
+                hits.push((i, j));
+            }
+        }
+    }
+    hits
+}
+fn fast(v: &[BBox2], t: f64) -> Vec<(usize, usize)> {
+    let mut hits = vec![];
+    BBox2::for_each_overlap(v, t, |i, j| hits.push((i, j)));
+    hits
+}
+#[test]
+fn check_bounds() {
+    for count in [0, 1, 31, 32, 91, 224] {
+        let mut v = layout(count);
+        for _ in 0..2 {
+            for t in [-0.5, 0., 0.001, 1., f64::NAN] {
+                let mut pairs = fast(&v, t);
+                pairs.sort_unstable();
+                assert_eq!(pairs, baseline(&v, t));
+            }
+            for b in &mut v {
+                std::mem::swap(&mut b.min.x, &mut b.min.y);
+                std::mem::swap(&mut b.max.x, &mut b.max.y);
+            }
+        }
+    }
+    let mut v = layout(80);
+    v[4] = v[0];
+    v[1].max.x = f64::NAN;
+    assert_eq!(fast(&v, 1.), baseline(&v, 1.));
+}
+#[test]
+#[ignore = "release timing"]
+fn bench_bounds() {
+    use std::{hint::black_box, time::Instant};
+    let v = layout(4096);
+    let mut samples = [vec![], vec![]];
+    let expected = baseline(&v, 0.).len();
+    for k in 0..12 {
+        for j in [k % 2, 1 - k % 2] {
+            let start = Instant::now();
+            let p = if j == 0 {
+                baseline(black_box(&v), 0.)
+            } else {
+                fast(black_box(&v), 0.)
+            };
+            assert_eq!(black_box(p).len(), expected);
+            if k > 0 {
+                samples[j].push(start.elapsed().as_micros());
+            }
+        }
+    }
+    for s in &mut samples {
+        s.sort_unstable()
+    }
+    println!(
+        "4096 rectangles, {expected} pairs, n=11 alternating median us brute={} sweep={}",
+        samples[0][5], samples[1][5]
+    );
+}

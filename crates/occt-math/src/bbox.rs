@@ -54,6 +54,47 @@ impl BBox2 {
             && self.max.y + tol >= other.min.y
     }
 
+    /// Visit each overlapping pair once as (lower input index, higher input index).
+    /// Sweeps the longer axis without allocating a list of all hits. The
+    /// callback order is unspecified. Invalid bounds or non-finite tolerance
+    /// fall back to the same pairwise predicate as `overlaps`.
+    pub fn for_each_overlap(boxes: &[Self], tol: f64, mut visit: impl FnMut(usize, usize)) {
+        if boxes.len() < 32
+            || !tol.is_finite()
+            || boxes.iter().any(|b| {
+                !b.min.is_finite() || !b.max.is_finite() || b.max.x < b.min.x || b.max.y < b.min.y
+            })
+        {
+            for (i, b) in boxes.iter().enumerate() {
+                for (j, other) in boxes.iter().enumerate().skip(i + 1) {
+                    if b.overlaps(other, tol) {
+                        visit(i, j);
+                    }
+                }
+            }
+            return;
+        }
+        let mut bounds = boxes[0];
+        for b in &boxes[1..] {
+            bounds.expand_box(*b)
+        }
+        let x = bounds.size().x >= bounds.size().y;
+        let lo = |i: usize| if x { boxes[i].min.x } else { boxes[i].min.y };
+        let mut order: Vec<_> = (0..boxes.len()).collect();
+        order.sort_unstable_by(|a, b| lo(*a).total_cmp(&lo(*b)).then(a.cmp(b)));
+        for (k, &i) in order.iter().enumerate() {
+            let b = &boxes[i];
+            let limit = if x { b.max.x } else { b.max.y } + tol;
+            for &j in &order[k + 1..] {
+                if lo(j) > limit {
+                    break;
+                }
+                if b.overlaps(&boxes[j], tol) {
+                    visit(i.min(j), i.max(j));
+                }
+            }
+        }
+    }
     #[must_use]
     pub fn size(&self) -> Vec2 {
         self.max - self.min
