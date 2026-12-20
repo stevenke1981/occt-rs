@@ -2,6 +2,7 @@
 //!
 //! Supports `Common` of any two convex planar polyhedra (arbitrary 3D orientation),
 //! planar `Cut`, and overlapping, face-touching, disjoint and contained `Fuse` cases.
+mod bsp;
 mod fragments;
 use super::{BooleanOp, blind::linear_edge, disjoint, unsupported};
 use occt_core::{CurveDescriptor, KernelResult, ParamRange, SurfaceDescriptor, UvRange};
@@ -277,8 +278,13 @@ pub(super) fn apply(
     tol: Tolerance,
 ) -> KernelResult<Vec<SolidId>> {
     let eps = tol.confusion.max(1e-7);
-    let poly_a = extract_convex(store, a, eps, false)?;
-    let poly_b = extract_convex(store, b, eps, true)?;
+    let (poly_a, poly_b) = match (
+        extract_convex(store, a, eps, false),
+        extract_convex(store, b, eps, true),
+    ) {
+        (Ok(pa), Ok(pb)) => (pa, pb),
+        (Err(_), _) | (_, Err(_)) => return bsp::apply(store, a, b, op, tol),
+    };
     let snap = eps * 16.0;
     let mut combined = poly_a.planes.clone();
     for hb in &poly_b.planes {

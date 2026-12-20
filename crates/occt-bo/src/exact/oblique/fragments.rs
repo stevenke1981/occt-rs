@@ -41,6 +41,13 @@ fn subtract(
     out
 }
 
+pub(super) fn conform_faces(
+    faces: &mut [(HalfSpace, Vec<Point3>)],
+    eps: f64,
+) -> KernelResult<Vec<Vec<usize>>> {
+    conform(faces, eps)
+}
+
 /// Split all edges at collinear vertices and group faces by shared edges.
 fn conform(faces: &mut [(HalfSpace, Vec<Point3>)], eps: f64) -> KernelResult<Vec<Vec<usize>>> {
     let points: Vec<Point3> = faces.iter().flat_map(|(_, p)| p.iter().copied()).collect();
@@ -99,6 +106,12 @@ fn conform(faces: &mut [(HalfSpace, Vec<Point3>)], eps: f64) -> KernelResult<Vec
     if edges.values().any(|e| e.len() != 2 || e[0].1 == e[1].1) {
         return Err(unsupported("cut boundary is not a closed manifold"));
     }
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); faces.len()];
+    for e in edges.values() {
+        let (f0, f1) = (e[0].0, e[1].0);
+        adj[f0].push(f1);
+        adj[f1].push(f0);
+    }
     let mut reached = vec![false; faces.len()];
     let mut groups = Vec::new();
     for start in 0..faces.len() {
@@ -110,15 +123,8 @@ fn conform(faces: &mut [(HalfSpace, Vec<Point3>)], eps: f64) -> KernelResult<Vec
         let mut cursor = 0;
         while cursor < group.len() {
             let current = group[cursor];
-            for e in edges.values() {
-                let other = if e[0].0 == current {
-                    Some(e[1].0)
-                } else if e[1].0 == current {
-                    Some(e[0].0)
-                } else {
-                    None
-                };
-                if let Some(next) = other.filter(|&next| !reached[next]) {
+            for &next in &adj[current] {
+                if !reached[next] {
                     reached[next] = true;
                     group.push(next);
                 }
