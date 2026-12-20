@@ -394,32 +394,35 @@ impl<'a> MeshBvh<'a> {
         let mut best = None;
         let mut best_sq = radius * radius;
         let mut stack = Traversal::root((0usize, point_bbox_dist_sq(query, &self.nodes[0].bbox)));
-        while let Some((ni, bound_sq)) = stack.pop() {
+        // Preserve the previous right-first tie order. Descend straight into
+        // the near child, storing only siblings whose bounds still qualify.
+        'next: while let Some((mut ni, bound_sq)) = stack.pop() {
             if bound_sq > best_sq {
                 continue;
             }
-            let node = &self.nodes[ni];
-            if node.count == 0 {
-                let li = node.left_or_first;
-                let ri = li + 1;
-                let ld = point_bbox_dist_sq(query, &self.nodes[li].bbox);
-                let rd = point_bbox_dist_sq(query, &self.nodes[ri].bbox);
-                if ld < rd {
-                    if rd <= best_sq {
-                        stack.push((ri, rd));
+            loop {
+                let node = &self.nodes[ni];
+                if node.count == 0 {
+                    let li = node.left_or_first;
+                    let ri = li + 1;
+                    let ld = point_bbox_dist_sq(query, &self.nodes[li].bbox);
+                    let rd = point_bbox_dist_sq(query, &self.nodes[ri].bbox);
+                    match (ld <= best_sq, rd <= best_sq) {
+                        (false, false) => continue 'next,
+                        (true, false) => ni = li,
+                        (false, true) => ni = ri,
+                        (true, true) => {
+                            let (near, far) = if ld < rd {
+                                (li, (ri, rd))
+                            } else {
+                                (ri, (li, ld))
+                            };
+                            stack.push(far);
+                            ni = near;
+                        }
                     }
-                    if ld <= best_sq {
-                        stack.push((li, ld));
-                    }
-                } else {
-                    if ld <= best_sq {
-                        stack.push((li, ld));
-                    }
-                    if rd <= best_sq {
-                        stack.push((ri, rd));
-                    }
+                    continue;
                 }
-            } else {
                 let end = node.left_or_first + node.count;
                 for &ti in &self.tri_indices[node.left_or_first..end] {
                     let [a, b, c] = self.mesh.indices[ti];
@@ -435,6 +438,7 @@ impl<'a> MeshBvh<'a> {
                         best = Some((cp, d2, ti));
                     }
                 }
+                break;
             }
         }
         best

@@ -248,3 +248,58 @@ fn sphere_timing() {
         println!("radius {radius} median_us {}", times[5]);
     }
 }
+
+#[test]
+fn nearest_layers_match_analytic_distance() {
+    for count in [0, 1, 8, 31, 512] {
+        let mesh = layers(count);
+        let tree = MeshBvh::build(&mesh);
+        for i in 0..1024 {
+            let z = f64::from(i) * 0.5;
+            let q = Point3::new(0.25, 0.25, z);
+            let d = (z.round().min(f64::from(count)).max(1.) - z).powi(2);
+            for radius in [0., 0.49, 0.5, 5., f64::INFINITY] {
+                let actual = tree.closest_triangle_within(q, radius);
+                let expected = (count != 0 && d <= radius * radius).then_some(d);
+                assert_eq!(actual.map(|(_, d, _)| d), expected);
+                if let Some((p, _, ix)) = actual {
+                    assert_eq!(p, Point3::new(q.x, q.y, (ix + 1) as f64));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "local throughput comparison"]
+fn nearest_timing() {
+    use std::{hint::black_box, time::Instant};
+    let mesh = layers(8192);
+    let tree = MeshBvh::build(&mesh);
+    let qs: Vec<_> = (0..32768)
+        .map(|i| Point3::new(0.2, 0.2, f64::from(i * 73 % 8192) + 0.125))
+        .collect();
+    for radius in [0.01, 0.25, f64::INFINITY] {
+        let mut times = Vec::new();
+        for _ in 0..7 {
+            let t = Instant::now();
+            let hits = qs
+                .iter()
+                .filter(|&&p| tree.closest_triangle_within(black_box(p), radius).is_some())
+                .count();
+            times.push(t.elapsed().as_micros());
+            assert_eq!(
+                hits,
+                if radius < 0.125 {
+                    0
+                } else if radius.is_finite() {
+                    32764
+                } else {
+                    32768
+                }
+            );
+        }
+        times.sort_unstable();
+        println!("radius {radius} median_us {}", times[3]);
+    }
+}
