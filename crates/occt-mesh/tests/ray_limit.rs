@@ -1,0 +1,105 @@
+use occt_core::TriangleMesh;
+use occt_math::{Dir3, Point3};
+use occt_mesh::MeshBvh;
+
+fn layers(count: u32) -> TriangleMesh {
+    let mut m = TriangleMesh::new();
+    for i in 0..count {
+        let z = f64::from(i + 1);
+        m.positions.extend([
+            Point3::new(0., 0., z),
+            Point3::new(1., 0., z),
+            Point3::new(0., 1., z),
+        ]);
+        m.indices.push([3 * i, 3 * i + 1, 3 * i + 2]);
+    }
+    m
+}
+#[test]
+fn bounded_hits_agree_with_filtered_rays() {
+    for count in [0, 1, 32, 57] {
+        let m = layers(count);
+        let tree = MeshBvh::build(&m);
+        for x in [-1., 0., 0.2, 1.] {
+            for z in [0., 1., 1.75, 40.] {
+                let p = Point3::new(x, 0., z);
+                for d in [Dir3::Z, Dir3::NEG_Z, Dir3::X] {
+                    let reference = tree.raycast_closest(p, d);
+                    for r in [f64::NAN, -1., 0., 0.25, 0.99, 1., 1.01, 20., f64::INFINITY] {
+                        assert_eq!(
+                            tree.raycast_closest_within(p, d, r),
+                            reference.filter(|h| h.distance <= r)
+                        );
+                    }
+                }
+            }
+        }
+    }
+    let m = layers(32);
+    let tree = MeshBvh::build(&m);
+    let o = Point3::new(0.2, 0.1, 0.);
+    let hit = tree
+        .raycast_closest_within(o, Dir3::Z, 1.)
+        .expect("inclusive endpoint");
+    assert_eq!(hit.triangle_index, 0);
+    assert_eq!(hit.distance, 1.);
+    assert!(tree.raycast_closest_within(o, Dir3::Z, 0.999).is_none());
+}
+
+#[test]
+#[ignore = "manual timing of bounded versus post-filtered depth queries"]
+fn ray_timing() {
+    let m = layers(512);
+    let tree = MeshBvh::build(&m);
+    let mut samples = [Vec::new(), Vec::new()];
+    for i in 0..12 {
+        for k in [i % 2, 1 - i % 2] {
+            let t = std::time::Instant::now();
+            let mut hits = 0;
+            for n in 0..2000 {
+                let p = Point3::new(f64::from(n) * 0.0003, 0.1, 0.);
+                let limit = if n % 2 == 0 { 0.5 } else { 2. };
+                let result = if k == 0 {
+                    tree.raycast_closest(p, Dir3::Z)
+                        .filter(|h| h.distance <= limit)
+                } else {
+                    tree.raycast_closest_within(p, Dir3::Z, limit)
+                };
+                if std::hint::black_box(result).is_some() {
+                    hits += 1
+                }
+            }
+            assert_eq!(hits, 1000);
+            if i != 0 {
+                samples[k].push(t.elapsed().as_micros())
+            }
+        }
+    }
+    for data in &mut samples {
+        data.sort_unstable();
+    }
+    println!(
+        "2000 rays, 512 layers, 11 samples, median us filtered {} bounded {}",
+        samples[0][5], samples[1][5]
+    );
+}
+
+#[test]
+fn oblique_skinny_and_tied_faces() {
+    let mut mesh = TriangleMesh::new();
+    mesh.positions.extend([
+        Point3::new(0., 0., 1.),
+        Point3::new(1., 0., 1.),
+        Point3::new(0., 1e-5, 1.),
+    ]);
+    mesh.indices = vec![[0, 1, 2]; 18];
+    let b = MeshBvh::build(&mesh);
+    let p = Point3::new(-0.75, 1e-6, 0.);
+    let d = Dir3::try_from_vec(occt_math::Vec3::new(1., 0., 1.)).expect("direction");
+    let hit = b.raycast_closest(p, d).expect("skinny hit");
+    assert_eq!(b.raycast_closest_within(p, d, hit.distance), Some(hit));
+    assert!(
+        b.raycast_closest_within(p, d, hit.distance - 1e-7)
+            .is_none()
+    );
+}

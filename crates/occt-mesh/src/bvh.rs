@@ -162,7 +162,7 @@ impl<'a> MeshBvh<'a> {
         let mut stack = Traversal::root(0usize);
         while let Some(ni) = stack.pop() {
             let node = &self.nodes[ni];
-            if !ray_hits_bbox(origin, inv_dir, &node.bbox) {
+            if !ray_hits_bbox(origin, inv_dir, &node.bbox, f64::INFINITY) {
                 continue;
             }
             if node.count == 0 {
@@ -190,7 +190,15 @@ impl<'a> MeshBvh<'a> {
     /// Returns the closest forward ray-mesh hit (`t > 1e-12`) along unit direction `dir`.
     #[must_use]
     pub fn raycast_closest(&self, origin: Point3, dir: Dir3) -> Option<RayHit> {
-        if self.nodes.is_empty() {
+        self.raycast_closest_within(origin, dir, f64::INFINITY)
+    }
+
+    /// Closest forward hit up to and including a world-space distance.
+    /// NaN or negative limits miss. Positive infinity retains the traversal
+    /// order and tie behaviour of [Self::raycast_closest].
+    #[must_use]
+    pub fn raycast_closest_within(&self, origin: Point3, dir: Dir3, limit: f64) -> Option<RayHit> {
+        if self.nodes.is_empty() || limit.is_nan() || limit <= 1e-12 {
             return None;
         }
         let dvec = dir.as_vec();
@@ -215,7 +223,7 @@ impl<'a> MeshBvh<'a> {
         let mut stack = Traversal::root(0usize);
         while let Some(ni) = stack.pop() {
             let node = &self.nodes[ni];
-            if !ray_hits_bbox(origin, inv_dir, &node.bbox) {
+            if !ray_hits_bbox(origin, inv_dir, &node.bbox, limit) {
                 continue;
             }
             if node.count == 0 {
@@ -231,7 +239,7 @@ impl<'a> MeshBvh<'a> {
                         self.mesh.positions[c as usize],
                     );
                     if let Some(t) = crate::props::ray_hit_distance(origin, dvec, pa, pb, pc)
-                        .filter(|t| best.is_none_or(|b| *t < b.distance))
+                        .filter(|t| *t <= limit && best.is_none_or(|b| *t < b.distance))
                     {
                         let n = Dir3::try_from_vec((pb - pa).cross(pc - pa))
                             .map_or(Vec3::Z, Dir3::as_vec);
@@ -405,8 +413,9 @@ fn point_bbox_dist_sq(p: Point3, b: &BBox3) -> f64 {
     dx * dx + dy * dy + dz * dz
 }
 
-fn ray_hits_bbox(orig: Point3, inv_dir: Vec3, b: &BBox3) -> bool {
-    let (mut tmin, mut tmax) = (0.0_f64, f64::INFINITY);
+fn ray_hits_bbox(orig: Point3, inv_dir: Vec3, b: &BBox3, limit: f64) -> bool {
+    // Expand only the box test for endpoint roundoff. The hit test is exact.
+    let (mut tmin, mut tmax) = (0.0_f64, limit * (1. + 8. * f64::EPSILON));
     for (o, inv, lo, hi) in [
         (orig.x, inv_dir.x, b.min.x, b.max.x),
         (orig.y, inv_dir.y, b.min.y, b.max.y),
