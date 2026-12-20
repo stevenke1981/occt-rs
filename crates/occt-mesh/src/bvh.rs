@@ -237,8 +237,11 @@ impl<'a> MeshBvh<'a> {
             },
         );
         let mut best: Option<RayHit> = None;
-        let mut stack = Traversal::root(0usize);
-        while let Some(ni) = stack.pop() {
+        // In the ordered traversal, both children have already passed the slab
+        // test. Keep their entry distances so a closer hit can prune a
+        // deferred sibling without intersecting its box a second time.
+        let mut stack = Traversal::root((0usize, 0.0));
+        while let Some((ni, entry_t)) = stack.pop() {
             let node = &self.nodes[ni];
             let bound = if ORDERED {
                 // Skinny triangles can round t below the entry of an equal sibling.
@@ -248,7 +251,11 @@ impl<'a> MeshBvh<'a> {
             } else {
                 limit
             };
-            if !ray_hits_bbox(origin, inv_dir, &node.bbox, bound) {
+            if ORDERED && ni != 0 {
+                if entry_t > slab_limit(bound) {
+                    continue;
+                }
+            } else if !ray_hits_bbox(origin, inv_dir, &node.bbox, bound) {
                 continue;
             }
             if node.count == 0 {
@@ -258,20 +265,20 @@ impl<'a> MeshBvh<'a> {
                     let entry = |i: usize| ray_entry(origin, inv_dir, &self.nodes[i].bbox, bound);
                     match (entry(left), entry(right)) {
                         (Some(a), Some(b)) if a < b => {
-                            stack.push(right);
-                            stack.push(left);
+                            stack.push((right, b));
+                            stack.push((left, a));
                         }
-                        (Some(_), Some(_)) => {
-                            stack.push(left);
-                            stack.push(right);
+                        (Some(a), Some(b)) => {
+                            stack.push((left, a));
+                            stack.push((right, b));
                         }
-                        (Some(_), None) => stack.push(left),
-                        (None, Some(_)) => stack.push(right),
+                        (Some(a), None) => stack.push((left, a)),
+                        (None, Some(b)) => stack.push((right, b)),
                         _ => {}
                     }
                 } else {
-                    stack.push(left);
-                    stack.push(right);
+                    stack.push((left, 0.));
+                    stack.push((right, 0.));
                 }
             } else {
                 let end = node.left_or_first + node.count;
@@ -466,9 +473,12 @@ fn point_bbox_dist_sq(p: Point3, b: &BBox3) -> f64 {
 fn ray_hits_bbox(orig: Point3, inv_dir: Vec3, b: &BBox3, limit: f64) -> bool {
     ray_entry(orig, inv_dir, b, limit).is_some()
 }
+fn slab_limit(limit: f64) -> f64 {
+    limit * (1. + 8. * f64::EPSILON)
+}
 fn ray_entry(orig: Point3, inv_dir: Vec3, b: &BBox3, limit: f64) -> Option<f64> {
     // Expand only the box test for endpoint roundoff. The hit test is exact.
-    let (mut tmin, mut tmax) = (0.0_f64, limit * (1. + 8. * f64::EPSILON));
+    let (mut tmin, mut tmax) = (0.0_f64, slab_limit(limit));
     for (o, inv, lo, hi) in [
         (orig.x, inv_dir.x, b.min.x, b.max.x),
         (orig.y, inv_dir.y, b.min.y, b.max.y),

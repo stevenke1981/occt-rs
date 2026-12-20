@@ -171,3 +171,26 @@ fn rounded_hit_must_not_cull_equal_sibling() {
         Some(hit)
     );
 }
+
+#[test]
+fn deferred_entries_match_unordered_traversal() {
+    let mesh = layers(257);
+    let b = MeshBvh::build(&mesh);
+    for i in 0..1024 {
+        let origin = Point3::new(
+            f64::from(i % 19) * 0.08 - 0.25,
+            0.125,
+            f64::from(i % 271) - 4.25,
+        );
+        for z in [1., -1.] {
+            let d = Dir3::try_from_vec(occt_math::Vec3::new(0.012, -0.0001, z)).expect("direction");
+            let reference = b.raycast_closest(origin, d);
+            for r in [0.1, 1., 9., reference.map_or(f64::INFINITY, |h| h.distance)] {
+                assert_eq!(
+                    b.raycast_nearest_within(origin, d, r),
+                    reference.filter(|h| h.distance <= r)
+                );
+            }
+        }
+    }
+}
