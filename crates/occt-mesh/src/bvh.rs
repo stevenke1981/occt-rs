@@ -198,6 +198,23 @@ impl<'a> MeshBvh<'a> {
     /// order and tie behaviour of [Self::raycast_closest].
     #[must_use]
     pub fn raycast_closest_within(&self, origin: Point3, dir: Dir3, limit: f64) -> Option<RayHit> {
+        self.closest::<false>(origin, dir, limit)
+    }
+
+    /// Closest forward hit within an inclusive radius, visiting nearer boxes first.
+    /// Exact distance ties prefer the smallest original triangle index.
+    /// Invalid limits have the same semantics as [Self::raycast_closest_within].
+    #[must_use]
+    pub fn raycast_nearest_within(&self, origin: Point3, dir: Dir3, limit: f64) -> Option<RayHit> {
+        self.closest::<true>(origin, dir, limit)
+    }
+
+    fn closest<const ORDERED: bool>(
+        &self,
+        origin: Point3,
+        dir: Dir3,
+        limit: f64,
+    ) -> Option<RayHit> {
         if self.nodes.is_empty() || limit.is_nan() || limit <= 1e-12 {
             return None;
         }
@@ -223,12 +240,39 @@ impl<'a> MeshBvh<'a> {
         let mut stack = Traversal::root(0usize);
         while let Some(ni) = stack.pop() {
             let node = &self.nodes[ni];
-            if !ray_hits_bbox(origin, inv_dir, &node.bbox, limit) {
+            let bound = if ORDERED {
+                // Skinny triangles can round t below the entry of an equal sibling.
+                // Pad the broad phase only. Exact t comparisons still enforce limit.
+                let r = best.map_or(limit, |h| h.distance);
+                r + r.max(1.) * 1e-9
+            } else {
+                limit
+            };
+            if !ray_hits_bbox(origin, inv_dir, &node.bbox, bound) {
                 continue;
             }
             if node.count == 0 {
-                stack.push(node.left_or_first);
-                stack.push(node.left_or_first + 1);
+                let left = node.left_or_first;
+                let right = left + 1;
+                if ORDERED {
+                    let entry = |i: usize| ray_entry(origin, inv_dir, &self.nodes[i].bbox, bound);
+                    match (entry(left), entry(right)) {
+                        (Some(a), Some(b)) if a < b => {
+                            stack.push(right);
+                            stack.push(left);
+                        }
+                        (Some(_), Some(_)) => {
+                            stack.push(left);
+                            stack.push(right);
+                        }
+                        (Some(_), None) => stack.push(left),
+                        (None, Some(_)) => stack.push(right),
+                        _ => {}
+                    }
+                } else {
+                    stack.push(left);
+                    stack.push(right);
+                }
             } else {
                 let end = node.left_or_first + node.count;
                 for &ti in &self.tri_indices[node.left_or_first..end] {
@@ -239,7 +283,13 @@ impl<'a> MeshBvh<'a> {
                         self.mesh.positions[c as usize],
                     );
                     if let Some(t) = crate::props::ray_hit_distance(origin, dvec, pa, pb, pc)
-                        .filter(|t| *t <= limit && best.is_none_or(|b| *t < b.distance))
+                        .filter(|t| {
+                            *t <= limit
+                                && best.is_none_or(|b| {
+                                    *t < b.distance
+                                        || (ORDERED && *t == b.distance && ti < b.triangle_index)
+                                })
+                        })
                     {
                         let n = Dir3::try_from_vec((pb - pa).cross(pc - pa))
                             .map_or(Vec3::Z, Dir3::as_vec);
@@ -414,6 +464,9 @@ fn point_bbox_dist_sq(p: Point3, b: &BBox3) -> f64 {
 }
 
 fn ray_hits_bbox(orig: Point3, inv_dir: Vec3, b: &BBox3, limit: f64) -> bool {
+    ray_entry(orig, inv_dir, b, limit).is_some()
+}
+fn ray_entry(orig: Point3, inv_dir: Vec3, b: &BBox3, limit: f64) -> Option<f64> {
     // Expand only the box test for endpoint roundoff. The hit test is exact.
     let (mut tmin, mut tmax) = (0.0_f64, limit * (1. + 8. * f64::EPSILON));
     for (o, inv, lo, hi) in [
@@ -423,7 +476,7 @@ fn ray_hits_bbox(orig: Point3, inv_dir: Vec3, b: &BBox3, limit: f64) -> bool {
     ] {
         if !inv.is_finite() {
             if o < lo || o > hi {
-                return false;
+                return None;
             }
             continue;
         }
@@ -435,10 +488,10 @@ fn ray_hits_bbox(orig: Point3, inv_dir: Vec3, b: &BBox3, limit: f64) -> bool {
         tmin = tmin.max(t1);
         tmax = tmax.min(t2);
         if tmax < tmin {
-            return false;
+            return None;
         }
     }
-    true
+    Some(tmin)
 }
 
 #[cfg(test)]
