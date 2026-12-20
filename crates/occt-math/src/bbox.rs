@@ -93,6 +93,24 @@ impl BBox2 {
         let lo = |i: usize| if x { boxes[i].min.x } else { boxes[i].min.y };
         let mut order: Vec<_> = (0..boxes.len()).collect();
         order.sort_unstable_by(|a, b| lo(*a).total_cmp(&lo(*b)).then(a.cmp(b)));
+        // On dense drawings a whole row of short edges often shares one
+        // sweep coordinate. Cull groups on the other axis before testing
+        // individual pairs. Sparse strips still use the simple scan.
+        let (total, extent) = if x {
+            (widths, span.x)
+        } else {
+            (heights, span.y)
+        };
+        if boxes.len() >= 256 && total > extent * 16. {
+            let secondary = |i: usize| if x { boxes[i].min.y } else { boxes[i].min.x };
+            for row in order.chunk_by_mut(|&i, &j| lo(i) == lo(j)) {
+                if row.len() >= 12 {
+                    row.sort_unstable_by(|&i, &j| secondary(i).total_cmp(&secondary(j)));
+                }
+            }
+            Self::scan_groups(boxes, tol, x, &order, &mut visit);
+            return;
+        }
         for (k, &i) in order.iter().enumerate() {
             let b = &boxes[i];
             let limit = if x { b.max.x } else { b.max.y } + tol;
@@ -102,6 +120,42 @@ impl BBox2 {
                 }
                 if b.overlaps(&boxes[j], tol) {
                     visit(i.min(j), i.max(j));
+                }
+            }
+        }
+    }
+    fn scan_groups(
+        boxes: &[Self],
+        tol: f64,
+        x: bool,
+        order: &[usize],
+        visit: &mut impl FnMut(usize, usize),
+    ) {
+        const N: usize = 12;
+        let groups: Vec<_> = order
+            .chunks(N)
+            .map(|group| {
+                let mut bounds = boxes[group[0]];
+                for &i in &group[1..] {
+                    bounds.expand_box(boxes[i]);
+                }
+                bounds
+            })
+            .collect();
+        for (k, &i) in order.iter().enumerate() {
+            let b = &boxes[i];
+            let limit = if x { b.max.x } else { b.max.y } + tol;
+            for (g, bounds) in groups.iter().enumerate().skip((k + 1) / N) {
+                if (if x { bounds.min.x } else { bounds.min.y }) > limit {
+                    break;
+                }
+                if !b.overlaps(bounds, tol) {
+                    continue;
+                }
+                for &j in &order[(k + 1).max(g * N)..order.len().min((g + 1) * N)] {
+                    if b.overlaps(&boxes[j], tol) {
+                        visit(i.min(j), i.max(j));
+                    }
                 }
             }
         }

@@ -102,3 +102,23 @@ fn strips_on_either_axis() {
         }
     }
 }
+
+#[test]
+fn dense_rows_and_partial_groups() {
+    let mut v = layout(907);
+    for b in &mut v {
+        b.max.x += 3.;
+        b.max.y += 4.;
+    }
+    for _ in 0..2 {
+        for t in [-1., 0., 0.125, 3.] {
+            let mut hits = fast(&v, t);
+            hits.sort_unstable();
+            assert_eq!(hits, baseline(&v, t));
+        }
+        for b in &mut v {
+            std::mem::swap(&mut b.min.x, &mut b.min.y);
+            std::mem::swap(&mut b.max.x, &mut b.max.y);
+        }
+    }
+}
