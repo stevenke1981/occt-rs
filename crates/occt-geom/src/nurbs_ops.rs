@@ -8,6 +8,8 @@ use occt_math::{Ax3, Point3, Vec3};
 
 use crate::nurbs::{BSplineCurve3d, BSplineSurface};
 
+mod trim;
+
 impl BSplineCurve3d {
     /// Constructs an exact rational quadratic NURBS circular arc over `[start_angle, end_angle]`.
     pub fn circular_arc(
