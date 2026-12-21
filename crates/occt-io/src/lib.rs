@@ -14,6 +14,7 @@ pub mod step_asm;
 pub mod step_brep;
 pub mod step_nurbs;
 pub mod step_reader;
+mod step_trim;
 mod step_units;
 pub use step_units::StepLengthUnit;
 pub mod stl;
@@ -47,5 +48,6 @@ pub use step_reader::{
     LayerItems, StepAssemblyAttributes, StepMaterial, read_step_assembly,
     read_step_assembly_with_attributes, read_step_solid, read_step_solids,
 };
+pub use step_trim::{StepNurbsFace, write_step_trimmed_nurbs};
 pub use stl::{read_stl_ascii, read_stl_binary, write_stl_ascii, write_stl_binary};
 pub use svg::{SvgOptions, ViewDir, render_contours_svg, render_mesh_svg};

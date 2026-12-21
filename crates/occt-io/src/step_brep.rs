@@ -50,7 +50,7 @@ impl StepEmitter {
         }
     }
 
-    fn emit_args(&mut self, args: std::fmt::Arguments<'_>) -> u64 {
+    pub(crate) fn emit_args(&mut self, args: std::fmt::Arguments<'_>) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
         let _ = writeln!(self.data, "#{id} = {args};");
@@ -115,6 +115,25 @@ impl StepEmitter {
         items: &str,
         part: bool,
     ) -> Product {
+        let kind = if part {
+            "ADVANCED_BREP_SHAPE_REPRESENTATION"
+        } else {
+            "SHAPE_REPRESENTATION"
+        };
+        self.product_with_representation(ctx, name, items, kind)
+    }
+
+    pub(crate) fn surface_product(&mut self, ctx: StepContext, name: &str, items: &str) {
+        self.product_with_representation(ctx, name, items, "MANIFOLD_SURFACE_SHAPE_REPRESENTATION");
+    }
+
+    fn product_with_representation(
+        &mut self,
+        ctx: StepContext,
+        name: &str,
+        items: &str,
+        kind: &str,
+    ) -> Product {
         let StepContext {
             product_ctx,
             def_ctx,
@@ -129,11 +148,6 @@ impl StepEmitter {
             "PRODUCT_DEFINITION('design','',#{formation},#{def_ctx})"
         ));
         let shape = self.emit(&format!("PRODUCT_DEFINITION_SHAPE('','',#{definition})"));
-        let kind = if part {
-            "ADVANCED_BREP_SHAPE_REPRESENTATION"
-        } else {
-            "SHAPE_REPRESENTATION"
-        };
         let rep = self.emit(&format!("{kind}('',({items}),#{context})"));
         self.emit(&format!("SHAPE_DEFINITION_REPRESENTATION(#{shape},#{rep})"));
         self.emit(&format!(
@@ -168,7 +182,7 @@ impl StepEmitter {
         }
     }
 
-    fn cartesian_point(&mut self, p: Point3) -> u64 {
+    pub(crate) fn cartesian_point(&mut self, p: Point3) -> u64 {
         let mm = self.unit.millimetres();
         self.emit_args(format_args!(
             "CARTESIAN_POINT('',({:.16E},{:.16E},{:.16E}))",

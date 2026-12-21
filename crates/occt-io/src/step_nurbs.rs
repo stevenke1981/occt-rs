@@ -29,14 +29,14 @@ pub(crate) fn format_nurbs_curve_entity(data: &NurbsCurveData, cp_ids: &[u64]) -
         .join(",");
     let knot_str = knots
         .iter()
-        .map(|k| format!("{k:.10}"))
+        .map(|k| format!("{k:.16E}"))
         .collect::<Vec<_>>()
         .join(",");
-    if data.is_rational() {
+    if data.weights.windows(2).any(|w| w[0] != w[1]) {
         let w_str = data
             .weights
             .iter()
-            .map(|w| format!("{w:.10}"))
+            .map(|w| format!("{w:.16E}"))
             .collect::<Vec<_>>()
             .join(",");
         format!(
@@ -82,22 +82,26 @@ pub(crate) fn format_nurbs_surface_entity(
         .join(",");
     let ku_s = ku
         .iter()
-        .map(|k| format!("{k:.10}"))
+        .map(|k| format!("{k:.16E}"))
         .collect::<Vec<_>>()
         .join(",");
     let kv_s = kv
         .iter()
-        .map(|k| format!("{k:.10}"))
+        .map(|k| format!("{k:.16E}"))
         .collect::<Vec<_>>()
         .join(",");
-    if data.is_rational() {
+    let mut weights = data.weights.iter().flatten();
+    if weights
+        .next()
+        .is_some_and(|first| weights.any(|w| w != first))
+    {
         let w_grid = data
             .weights
             .iter()
             .map(|row| {
                 let items = row
                     .iter()
-                    .map(|w| format!("{w:.10}"))
+                    .map(|w| format!("{w:.16E}"))
                     .collect::<Vec<_>>()
                     .join(",");
                 format!("({items})")
@@ -126,7 +130,7 @@ pub fn write_step_nurbs_curve(data: &NurbsCurveData, name: &str) -> KernelResult
         next_id += 1;
         let _ = writeln!(
             out,
-            "#{id} = CARTESIAN_POINT('',({:.10},{:.10},{:.10}));",
+            "#{id} = CARTESIAN_POINT('',({:.16E},{:.16E},{:.16E}));",
             p.x, p.y, p.z
         );
         cp_ids.push(id);
@@ -149,7 +153,7 @@ pub fn write_step_nurbs_surface(data: &NurbsSurfaceData, name: &str) -> KernelRe
             next_id += 1;
             let _ = writeln!(
                 out,
-                "#{id} = CARTESIAN_POINT('',({:.10},{:.10},{:.10}));",
+                "#{id} = CARTESIAN_POINT('',({:.16E},{:.16E},{:.16E}));",
                 p.x, p.y, p.z
             );
             r_ids.push(id);
