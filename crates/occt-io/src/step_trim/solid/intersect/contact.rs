@@ -67,12 +67,13 @@ fn collect_ranges(
 /// Keep distinct crossings of the same seam as separate parameter intervals.
 /// Either UV curve may be reversed or use a different knot partition.
 pub(super) fn edge_contacts(domain: &FaceDomain, uv: &BBox2) -> Vec<EdgeContact> {
+    let margin = domain.margin(uv);
     domain
         .segs
         .iter()
-        .filter(|seg| domain.margin.overlaps(&seg.bbox, uv))
+        .filter(|seg| margin.overlaps(&seg.bbox, uv))
         .filter_map(|seg| {
-            let ranges = contact_ranges(seg, uv, domain.margin);
+            let ranges = contact_ranges(seg, uv, margin);
             (!ranges.is_empty()).then_some(EdgeContact {
                 edge: seg.edge,
                 ranges,

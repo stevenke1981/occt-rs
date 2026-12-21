@@ -31,8 +31,11 @@ fn rectangle_edges(curves: &[NurbsCurveData; 4]) -> Vec<TrimEdgeRef<'_>> {
 
 #[test]
 fn rejects_overlapping_strip_with_small_uv_knot_spans() -> KernelResult<()> {
-    let strip = |path: &[(f64, f64)]| -> KernelResult<SurfaceBezierGrid> {
-        let knots: Vec<_> = (0..path.len()).map(|i| i as f64 * 1e-10).collect();
+    let strip = |path: &[(f64, f64)], end: f64| -> KernelResult<SurfaceBezierGrid> {
+        let knots: Vec<_> = (0..path.len() - 1)
+            .map(|i| i as f64 * 1e-10)
+            .chain(std::iter::once(end))
+            .collect();
         SurfaceBezierGrid::from_nurbs(&NurbsSurfaceData {
             degree_u: 1,
             degree_v: 1,
@@ -53,7 +56,7 @@ fn rejects_overlapping_strip_with_small_uv_knot_spans() -> KernelResult<()> {
         (1.0, 0.0),
         (0.0, 1.0),
     ];
-    let valid = strip(&path[..4])?;
+    let valid = strip(&path[..4], 3e-10)?;
     let curves = rectangle_curves(valid.u_domain()[1]);
     validate(
         &[valid],
@@ -62,20 +65,22 @@ fn rejects_overlapping_strip_with_small_uv_knot_spans() -> KernelResult<()> {
         1e-9,
     )?;
 
-    let wound_twice = strip(&path)?;
     let clipped_curves = rectangle_curves(2.5e-10);
-    validate(
-        std::slice::from_ref(&wound_twice),
-        &[rectangle_edges(&clipped_curves)],
-        &[HashSet::new()],
-        1e-9,
-    )?;
-    let curves = rectangle_curves(wound_twice.u_domain()[1]);
-    assert!(check_whole_surface_normals(&wound_twice).is_ok());
-    assert!(matches!(
-        validate(&[wound_twice], &[rectangle_edges(&curves)], &[HashSet::new()], 1e-9),
-        Err(KernelError::InvalidTopology { detail }) if detail.contains("self-intersect")
-    ));
+    for end in [5e-10, 1.0] {
+        let overlapping_strip = strip(&path, end)?;
+        validate(
+            std::slice::from_ref(&overlapping_strip),
+            &[rectangle_edges(&clipped_curves)],
+            &[HashSet::new()],
+            1e-9,
+        )?;
+        let curves = rectangle_curves(end);
+        assert!(check_whole_surface_normals(&overlapping_strip).is_ok());
+        assert!(matches!(
+            validate(&[overlapping_strip], &[rectangle_edges(&curves)], &[HashSet::new()], 1e-9),
+            Err(KernelError::InvalidTopology { detail }) if detail.contains("self-intersect")
+        ));
+    }
     Ok(())
 }
 

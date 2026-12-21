@@ -29,14 +29,11 @@ struct UvMargin {
 }
 
 impl UvMargin {
-    fn for_grid(grid: &SurfaceBezierGrid) -> Self {
-        let [u0, u1] = grid.u_domain();
-        let [v0, v1] = grid.v_domain();
-        // Keep the existing tolerance on ordinary spans and make it relative
-        // on narrow axes so inactive regions stay outside the trim collar.
+    fn for_box(bbox: &BBox2) -> Self {
+        let size = bbox.size();
         Self {
-            u: UV_MARGIN * (u1 - u0).min(1.0),
-            v: UV_MARGIN * (v1 - v0).min(1.0),
+            u: UV_MARGIN * size.x.min(1.0),
+            v: UV_MARGIN * size.y.min(1.0),
         }
     }
 
@@ -83,11 +80,11 @@ struct UvSeg {
 struct FaceDomain {
     segs: Vec<UvSeg>,
     vertex_uv: HashMap<VertexId, Vec<Point2>>,
-    margin: UvMargin,
+    trim_margin: UvMargin,
 }
 
 impl FaceDomain {
-    fn build(edges: &[TrimEdgeRef<'_>], grid: &SurfaceBezierGrid) -> KernelResult<Self> {
+    fn build(edges: &[TrimEdgeRef<'_>]) -> KernelResult<Self> {
         let mut segs = Vec::new();
         let mut vertex_uv: HashMap<VertexId, Vec<Point2>> = HashMap::new();
         for item in edges {
@@ -138,20 +135,31 @@ impl FaceDomain {
                 });
             }
         }
+        let trim_bounds =
+            BBox2::from_points(segs.iter().flat_map(|seg| [seg.bbox.min, seg.bbox.max]));
         Ok(Self {
             segs,
             vertex_uv,
-            margin: UvMargin::for_grid(grid),
+            trim_margin: trim_bounds
+                .map_or(UvMargin { u: 0.0, v: 0.0 }, |bbox| UvMargin::for_box(&bbox)),
         })
     }
 
+    fn margin(&self, uv_box: &BBox2) -> UvMargin {
+        // An inactive span may be much wider than the entire trimmed domain.
+        // Limit the collar by both the active extent and the local patch size.
+        let local = UvMargin::for_box(uv_box);
+        UvMargin {
+            u: self.trim_margin.u.min(local.u),
+            v: self.trim_margin.v.min(local.v),
+        }
+    }
+
     fn classify(&self, uv_box: &BBox2) -> ActiveState {
+        let margin = self.margin(uv_box);
         for seg in &self.segs {
-            if self.margin.overlaps(&seg.bbox, uv_box)
-                && seg
-                    .micro_boxes
-                    .iter()
-                    .any(|mb| self.margin.overlaps(mb, uv_box))
+            if margin.overlaps(&seg.bbox, uv_box)
+                && seg.micro_boxes.iter().any(|mb| margin.overlaps(mb, uv_box))
             {
                 return ActiveState::Boundary;
             }
@@ -169,9 +177,10 @@ impl FaceDomain {
     }
 
     fn witnesses_vertex(&self, vertex: VertexId, uv: &BBox2) -> bool {
-        self.vertex_uv
-            .get(&vertex)
-            .is_some_and(|points| points.iter().any(|&pt| self.margin.contains(uv, pt)))
+        self.vertex_uv.get(&vertex).is_some_and(|points| {
+            let margin = self.margin(uv);
+            points.iter().any(|&pt| margin.contains(uv, pt))
+        })
     }
 }
 
@@ -424,7 +433,7 @@ pub(super) fn validate(
     let mut trees = Vec::with_capacity(grids.len());
     for (grid, edges) in grids.iter().zip(face_edges) {
         let reference = check_whole_surface_normals(grid)?;
-        let domain = FaceDomain::build(edges, grid)?;
+        let domain = FaceDomain::build(edges)?;
         let tree = PatchTree::build(grid, &domain, reference)?;
         domains.push(domain);
         trees.push(tree);
