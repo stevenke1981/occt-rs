@@ -62,6 +62,10 @@ impl StepEmitter {
     }
 
     pub(crate) fn context(&mut self) -> StepContext {
+        self.context_with_accuracy(1e-7)
+    }
+
+    pub(crate) fn context_with_accuracy(&mut self, accuracy_mm: f64) -> StepContext {
         let app = self
             .emit("APPLICATION_CONTEXT('core data for automotive mechanical design processes')");
         self.emit(&format!("APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,#{app})"));
@@ -95,7 +99,7 @@ impl StepEmitter {
                 ))
             }
         };
-        let accuracy = 1e-7 / self.unit.millimetres();
+        let accuracy = accuracy_mm / self.unit.millimetres();
         let angle = self.emit("(NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.))");
         let solid_angle = self.emit("(NAMED_UNIT(*) SI_UNIT($,.STERADIAN.) SOLID_ANGLE_UNIT())");
         let uncertainty = self.emit(&format!("UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE({accuracy:.16E}),#{length},'distance_accuracy_value','')"));

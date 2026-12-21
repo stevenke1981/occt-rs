@@ -10,18 +10,99 @@ pub(super) fn curve(
     uv_data: &NurbsCurveData,
     uv: &impl Curve3d,
 ) -> KernelResult<NurbsCurveData> {
-    let degree = (data.degree_u + data.degree_v) * uv_data.degree;
-    let exact = data.control_grid.len() == data.degree_u + 1
-        && data.control_grid[0].len() == data.degree_v + 1
-        && uv_data.control_points.len() == uv_data.degree + 1
-        && degree <= MAX_DEGREE;
-    if let Some(spatial) = exact
-        .then(|| compose(surface, data, uv_data, degree))
-        .flatten()
-    {
+    if let Some(spatial) = exact_curve(data, surface, uv_data) {
         return Ok(spatial);
     }
     approximate(surface, uv, &breaks::parameters(data, uv_data)?)
+}
+
+/// Exact on a single-span surface and parameter curve.
+pub(super) fn exact_curve(
+    data: &NurbsSurfaceData,
+    surface: &impl Surface,
+    uv_data: &NurbsCurveData,
+) -> Option<NurbsCurveData> {
+    if data.control_grid.len() != data.degree_u + 1
+        || data.control_grid[0].len() != data.degree_v + 1
+        || uv_data.control_points.len() != uv_data.degree + 1
+    {
+        return None;
+    }
+    if let Some(border) = full_border(data, surface, uv_data) {
+        return Some(border);
+    }
+    let degree = (data.degree_u + data.degree_v) * uv_data.degree;
+    (degree <= MAX_DEGREE)
+        .then(|| compose(surface, data, uv_data, degree))
+        .flatten()
+}
+
+// A degree-one pcurve that traverses a complete clamped patch border is
+// already a reparameterization of one row or column of the control net.
+fn full_border(
+    data: &NurbsSurfaceData,
+    surface: &impl Surface,
+    uv: &NurbsCurveData,
+) -> Option<NurbsCurveData> {
+    if uv.degree != 1 || uv.weights[0] != uv.weights[1] {
+        return None;
+    }
+    let (p, q) = (uv.control_points[0], uv.control_points[1]);
+    let domain = surface.domain();
+    let direction = |a: f64, b: f64, range: occt_core::ParamRange| {
+        if (a, b) == (range.start, range.end) {
+            Some(false)
+        } else if (b, a) == (range.start, range.end) {
+            Some(true)
+        } else {
+            None
+        }
+    };
+    let side = |a: f64, b: f64, range: occt_core::ParamRange, last: usize| {
+        if a != b {
+            None
+        } else if a == range.start {
+            Some(0)
+        } else if a == range.end {
+            Some(last)
+        } else {
+            None
+        }
+    };
+    let (degree, reverse, mut poles, mut weights) = if let (Some(reverse), Some(v)) = (
+        direction(p.x, q.x, domain.u),
+        side(p.y, q.y, domain.v, data.degree_v),
+    ) {
+        (
+            data.degree_u,
+            reverse,
+            data.control_grid.iter().map(|row| row[v]).collect(),
+            data.weights.iter().map(|row| row[v]).collect(),
+        )
+    } else {
+        let reverse = direction(p.y, q.y, domain.v)?;
+        let u = side(p.x, q.x, domain.u, data.degree_u)?;
+        (
+            data.degree_v,
+            reverse,
+            data.control_grid[u].clone(),
+            data.weights[u].clone(),
+        )
+    };
+    if reverse {
+        poles.reverse();
+        weights.reverse();
+    }
+    let knots = [uv.knots[0], uv.knots[3]]
+        .into_iter()
+        .flat_map(|t| std::iter::repeat_n(t, degree + 1))
+        .collect();
+    Some(NurbsCurveData {
+        degree,
+        knots,
+        control_points: poles,
+        weights,
+    })
 }
 
 const BINOMIAL: [[f64; MAX_DEGREE + 1]; MAX_DEGREE + 1] = {
@@ -39,6 +120,10 @@ const BINOMIAL: [[f64; MAX_DEGREE + 1]; MAX_DEGREE + 1] = {
     }
     table
 };
+
+pub(super) fn binomial(degree: usize, index: usize) -> f64 {
+    BINOMIAL[degree][index]
+}
 
 // The product of Bernstein coefficients of degree M and N is again in
 // Bernstein form, with degree M+N. Working in this basis keeps all factors

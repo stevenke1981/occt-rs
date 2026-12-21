@@ -1,6 +1,9 @@
 //! STEP AP214 exchange for independent trimmed NURBS faces.
 
 mod lift;
+mod solid;
+
+pub use solid::{SewnNurbsSolid, sew_trimmed_nurbs_solid};
 
 use crate::StepLengthUnit;
 use crate::step::escape_step_string;
@@ -82,7 +85,7 @@ pub fn write_step_trimmed_nurbs(faces: &[StepNurbsFace], name: &str) -> KernelRe
     Ok(finish(out, &name))
 }
 
-fn emit_face(out: &mut StepEmitter, face: &StepNurbsFace, uv_context: u64) -> KernelResult<u64> {
+fn checked_surface(face: &StepNurbsFace) -> KernelResult<RawNurbsSurface> {
     if face.holes.len() > 32
         || face.outer.len() + face.holes.iter().map(Vec::len).sum::<usize>() > 256
     {
@@ -104,13 +107,22 @@ fn emit_face(out: &mut StepEmitter, face: &StepNurbsFace, uv_context: u64) -> Ke
             "surface coordinates must be finite and weights positive",
         ));
     }
-    let surface = RawNurbsSurface::try_new(data.clone())?;
+    RawNurbsSurface::try_new(data.clone())
+}
+
+fn emit_surface(out: &mut StepEmitter, data: &NurbsSurfaceData) -> u64 {
     let grid: Vec<Vec<u64>> = data
         .control_grid
         .iter()
         .map(|row| row.iter().map(|&p| out.cartesian_point(p)).collect())
         .collect();
-    let surface_id = out.emit(&format_nurbs_surface_entity(data, &grid));
+    out.emit(&format_nurbs_surface_entity(data, &grid))
+}
+
+fn emit_face(out: &mut StepEmitter, face: &StepNurbsFace, uv_context: u64) -> KernelResult<u64> {
+    let data = &face.surface;
+    let surface = checked_surface(face)?;
+    let surface_id = emit_surface(out, data);
     let mut bounds = Vec::new();
     for (i, ring) in std::iter::once(&face.outer).chain(&face.holes).enumerate() {
         let edge_loop = emit_ring(out, ring, data, &surface, surface_id, uv_context)?;
@@ -138,6 +150,53 @@ fn valid_weight(weight: f64) -> bool {
     weight.is_finite() && weight > 0.0
 }
 
+fn checked_ring(
+    ring: &[NurbsCurveData],
+    surface: &RawNurbsSurface,
+) -> KernelResult<Vec<RawNurbsCurve3d>> {
+    if ring.is_empty() || ring.len() > 256 {
+        return Err(invalid("each trim ring requires 1–256 curves"));
+    }
+    let domain = surface.domain();
+    ring.iter()
+        .enumerate()
+        .map(|(i, uv)| {
+            validate_axis(&uv.knots, uv.degree, uv.control_points.len())?;
+            if uv.control_points.last() != ring[(i + 1) % ring.len()].control_points.first() {
+                return Err(invalid("trim ring is disconnected"));
+            }
+            if uv.control_points.iter().any(|p| {
+                !(domain.u.start..=domain.u.end).contains(&p.x)
+                    || !(domain.v.start..=domain.v.end).contains(&p.y)
+                    || p.z != 0.0
+            }) {
+                return Err(invalid(
+                    "UV controls must lie in the surface domain and have zero Z",
+                ));
+            }
+            RawNurbsCurve3d::try_new(uv.clone())
+        })
+        .collect()
+}
+
+fn emit_pcurve(out: &mut StepEmitter, uv: &NurbsCurveData, surface: u64, context: u64) -> u64 {
+    let poles: Vec<_> = uv
+        .control_points
+        .iter()
+        .map(|p| {
+            out.emit_args(format_args!(
+                "CARTESIAN_POINT('',({:.16E},{:.16E}))",
+                p.x, p.y
+            ))
+        })
+        .collect();
+    let uv_id = out.emit(&format_nurbs_curve_entity(uv, &poles));
+    let rep = out.emit_args(format_args!(
+        "DEFINITIONAL_REPRESENTATION('',(#{uv_id}),#{context})"
+    ));
+    out.emit_args(format_args!("PCURVE('',#{surface},#{rep})"))
+}
+
 fn emit_ring(
     out: &mut StepEmitter,
     ring: &[NurbsCurveData],
@@ -146,28 +205,10 @@ fn emit_ring(
     surface_id: u64,
     uv_context: u64,
 ) -> KernelResult<u64> {
-    if ring.is_empty() || ring.len() > 256 {
-        return Err(invalid("each trim ring requires 1–256 curves"));
-    }
-    let domain = surface.domain();
-    let mut curves = Vec::with_capacity(ring.len());
+    let curves = checked_ring(ring, surface)?;
     let mut vertices = Vec::with_capacity(ring.len());
-    for (i, uv) in ring.iter().enumerate() {
-        validate_axis(&uv.knots, uv.degree, uv.control_points.len())?;
+    for uv in ring {
         let start = uv.control_points[0];
-        if uv.control_points.last() != ring[(i + 1) % ring.len()].control_points.first() {
-            return Err(invalid("trim ring is disconnected"));
-        }
-        if uv.control_points.iter().any(|p| {
-            !(domain.u.start..=domain.u.end).contains(&p.x)
-                || !(domain.v.start..=domain.v.end).contains(&p.y)
-                || p.z != 0.0
-        }) {
-            return Err(invalid(
-                "UV controls must lie in the surface domain and have zero Z",
-            ));
-        }
-        curves.push(RawNurbsCurve3d::try_new(uv.clone())?);
         let p = surface.point(start.x, start.y);
         if !finite(p) {
             return Err(invalid("cannot evaluate trim vertex"));
@@ -184,21 +225,7 @@ fn emit_ring(
             .map(|&p| out.cartesian_point(p))
             .collect();
         let spatial_id = out.emit(&format_nurbs_curve_entity(&spatial, &spatial_poles));
-        let uv_poles: Vec<_> = uv
-            .control_points
-            .iter()
-            .map(|p| {
-                out.emit_args(format_args!(
-                    "CARTESIAN_POINT('',({:.16E},{:.16E}))",
-                    p.x, p.y
-                ))
-            })
-            .collect();
-        let uv_id = out.emit(&format_nurbs_curve_entity(uv, &uv_poles));
-        let rep = out.emit_args(format_args!(
-            "DEFINITIONAL_REPRESENTATION('',(#{uv_id}),#{uv_context})"
-        ));
-        let pcurve = out.emit_args(format_args!("PCURVE('',#{surface_id},#{rep})"));
+        let pcurve = emit_pcurve(out, uv, surface_id, uv_context);
         let geom = out.emit_args(format_args!(
             "SURFACE_CURVE('',#{spatial_id},(#{pcurve}),.PCURVE_S1.)"
         ));
