@@ -430,6 +430,8 @@ fn adjacent_crossing_without_fold_is_rejected() {
     check_crossing(1.04, 0.52);
     // Second intersection at ~0.0099, inside the old 2% seam collar on both faces.
     check_crossing(1.01, 0.505);
+    // A near-tangent seam with a second crossing at less than half a percent.
+    check_crossing(1.005, 0.5025);
 }
 
 fn check_crossing(drop_z: f64, drop_x: f64) {

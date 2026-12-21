@@ -642,30 +642,37 @@ fn check_adjacent(
     }
     let da = node_a.depth;
     let db = node_b.depth;
-    if da >= SEAM_DEPTH && db >= SEAM_DEPTH {
-        if shared_verts.iter().any(|&vertex| {
-            dom_a.witnesses_vertex(vertex, &node_a.uv) && dom_b.witnesses_vertex(vertex, &node_b.uv)
-        }) {
-            return Ok(());
-        }
-        if contact::same_edge_contact(node_a.edge_contacts(dom_a), node_b.edge_contacts(dom_b))
-            || hulls_separated(node_a, node_b, eps)
-        {
-            return Ok(());
-        }
-        return Err(KernelError::InvalidTopology {
-            detail: format!(
-                "adjacent trimmed faces {} and {} intersect away from their shared seam",
-                i + 1,
-                j + 1
-            ),
-        });
-    }
     if da >= MAX_DEPTH && db >= MAX_DEPTH && hulls_separated(node_a, node_b, eps) {
         return Ok(());
     }
-    let split_a = db >= SEAM_DEPTH
-        || (da < SEAM_DEPTH && node_a.bbox3.size().norm() >= node_b.bbox3.size().norm());
+    // Tangent planes close to parallel can hide a second crossing in the
+    // last boundary cell. Refine those pairs only, not every regular seam.
+    let mut limit = SEAM_DEPTH;
+    if da >= SEAM_DEPTH && db >= SEAM_DEPTH {
+        let shared = shared_verts.iter().any(|&vertex| {
+            dom_a.witnesses_vertex(vertex, &node_a.uv) && dom_b.witnesses_vertex(vertex, &node_b.uv)
+        }) || contact::same_edge_contact(
+            node_a.edge_contacts(dom_a),
+            node_b.edge_contacts(dom_b),
+        );
+        if !shared {
+            return Err(KernelError::InvalidTopology {
+                detail: format!(
+                    "adjacent trimmed faces {} and {} intersect away from their shared seam",
+                    i + 1,
+                    j + 1
+                ),
+            });
+        }
+        let na = node_a.hull().normal;
+        let nb = node_b.hull().normal;
+        limit += 3;
+        if (da >= limit && db >= limit) || na.cross(nb).norm() > 0.04 * na.norm() * nb.norm() {
+            return Ok(());
+        }
+    }
+    let split_a =
+        db >= limit || (da < limit && node_a.bbox3.size().norm() >= node_b.bbox3.size().norm());
     if split_a {
         tree_a.ensure_children(a, dom_a)?;
         let count = tree_a.nodes[a].children.as_ref().map_or(0, Vec::len);
