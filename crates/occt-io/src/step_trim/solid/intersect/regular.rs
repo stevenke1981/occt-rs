@@ -77,11 +77,12 @@ fn derivative_bounds(patch: &BezierPatch, origin: Point3, axes: [Vec3; 2]) -> [[
 /// A positive lower bound certifies every Jacobian in the projected patch.
 /// An inconclusive bound requires subdivision because there may be a fold
 /// between the sampled corners and center.
-pub(super) fn positive_jacobian(patch: &BezierPatch, reference: Vec3) -> bool {
-    let (origin, du, _) = patch.eval_point_and_d1(
-        patch.u[0].midpoint(patch.u[1]),
-        patch.v[0].midpoint(patch.v[1]),
-    );
+pub(super) fn positive_jacobian(
+    patch: &BezierPatch,
+    reference: Vec3,
+    origin: Point3,
+    du: Vec3,
+) -> bool {
     let normal = reference * reference.norm().recip();
     let x = du - normal * du.dot(normal);
     let x = x * x.norm().recip();

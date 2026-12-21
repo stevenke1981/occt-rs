@@ -354,8 +354,12 @@ impl PatchTree {
         let depth = self.nodes[idx].depth;
         if depth >= INITIAL_DEPTH {
             let patch = &self.nodes[idx].patch;
-            check_patch_normal_cone(patch, reference)?;
-            if regular::positive_jacobian(patch, reference) {
+            let (center, du, dv) = patch.eval_point_and_d1(
+                patch.u[0].midpoint(patch.u[1]),
+                patch.v[0].midpoint(patch.v[1]),
+            );
+            check_patch_normal_cone(patch, du.cross(dv), reference)?;
+            if regular::positive_jacobian(patch, reference, center, du) {
                 return Ok(());
             }
             if depth >= SEAM_DEPTH {
@@ -397,22 +401,16 @@ fn check_whole_surface_normals(grid: &SurfaceBezierGrid) -> KernelResult<Vec3> {
     Ok(reference)
 }
 
-fn check_patch_normal_cone(patch: &BezierPatch, reference: Vec3) -> KernelResult<()> {
-    let [u0, u1] = patch.u;
-    let [v0, v1] = patch.v;
-    let normal = |u: f64, v: f64| {
-        let (_, du, dv) = patch.eval_point_and_d1(u, v);
-        du.cross(dv)
-    };
-    let center = normal(u0.midpoint(u1), v0.midpoint(v1));
-    if !center.is_finite() || center.dot(reference) <= 0.0 {
+fn check_patch_normal_cone(patch: &BezierPatch, center: Vec3, reference: Vec3) -> KernelResult<()> {
+    let valid = |normal: Vec3| normal.is_finite() && normal.dot(reference) > 0.0;
+    if !valid(center) {
         return Err(invalid(
             "a trimmed surface has a sampled fold or singular normal",
         ));
     }
-    for (u, v) in [(u0, v0), (u1, v0), (u0, v1), (u1, v1)] {
-        let corner = normal(u, v);
-        if !corner.is_finite() || corner.dot(reference) <= 0.0 {
+    for (u, v) in [(false, false), (true, false), (false, true), (true, true)] {
+        let (du, dv) = patch.corner_d1(u, v);
+        if !valid(du.cross(dv)) {
             return Err(invalid(
                 "a trimmed surface has a sampled fold or singular normal",
             ));

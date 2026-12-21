@@ -293,6 +293,35 @@ impl BezierPatch {
         let sv = (a01 - p * w01) * (inv_w / dv_len);
         (Point3::new(p.x, p.y, p.z), su, sv)
     }
+
+    /// Evaluates the corner derivatives from the three nonzero Bernstein terms.
+    pub(super) fn corner_d1(&self, end_u: bool, end_v: bool) -> (Vec3, Vec3) {
+        let row = self.deg_v + 1;
+        let i = if end_u { self.deg_u } else { 0 };
+        let j = if end_v { self.deg_v } else { 0 };
+        let index = i * row + j;
+        let corner = self.poles[index];
+        let inv_w = corner.w.recip();
+        let point = corner.v * inv_w;
+        let derivative = |stride, degree, at_end, [lo, hi]: [f64; 2]| {
+            if degree == 0 {
+                return Vec3::ZERO;
+            }
+            let (before, after) = if at_end {
+                (self.poles[index - stride], corner)
+            } else {
+                (corner, self.poles[index + stride])
+            };
+            let degree = degree as f64;
+            let delta = after.v * degree - before.v * degree;
+            let dw = after.w * degree - before.w * degree;
+            (delta - point * dw) * (inv_w / (hi - lo))
+        };
+        (
+            derivative(row, self.deg_u, end_u, self.u),
+            derivative(1, self.deg_v, end_v, self.v),
+        )
+    }
 }
 
 /// Cached Bézier patch decomposition of a clamped rational NURBS surface.

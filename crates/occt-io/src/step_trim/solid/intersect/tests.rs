@@ -132,3 +132,95 @@ fn rejects_fold_between_normal_samples_in_small_knot_span() -> KernelResult<()> 
     ));
     Ok(())
 }
+
+const CORNERS: [(bool, bool); 4] = [(false, false), (true, false), (false, true), (true, true)];
+
+fn weighted_patch(degree_u: usize, degree_v: usize) -> KernelResult<BezierPatch> {
+    let clamped_knots = |degree, lo, hi| [vec![lo; degree + 1], vec![hi; degree + 1]].concat();
+    let surface = SurfaceBezierGrid::from_nurbs(&NurbsSurfaceData {
+        degree_u,
+        degree_v,
+        knots_u: clamped_knots(degree_u, 0.1, 0.9),
+        knots_v: clamped_knots(degree_v, 0.3, 0.3001),
+        control_grid: (0..=degree_u)
+            .map(|i| {
+                (0..=degree_v)
+                    .map(|j| Point3::new(i as f64, j as f64, (1 + i * j) as f64 * 0.1))
+                    .collect()
+            })
+            .collect(),
+        weights: (0..=degree_u)
+            .map(|i| {
+                (0..=degree_v)
+                    .map(|j| 1.0 + (i + 2 * j) as f64 * 0.2)
+                    .collect()
+            })
+            .collect(),
+    })?;
+    surface
+        .patches
+        .into_iter()
+        .next()
+        .ok_or_else(|| invalid("missing test patch"))
+}
+
+#[test]
+fn rational_corner_derivatives_match_the_full_bernstein_evaluation() -> KernelResult<()> {
+    for (degree_u, degree_v) in [(1, 1), (3, 5), (18, 18)] {
+        for patch in weighted_patch(degree_u, degree_v)?.split_quad() {
+            for (u, v) in CORNERS {
+                let (_, du, dv) =
+                    patch.eval_point_and_d1(patch.u[usize::from(u)], patch.v[usize::from(v)]);
+                let (fast_du, fast_dv) = patch.corner_d1(u, v);
+                assert!((fast_du - du).norm() <= 1e-12 * du.norm());
+                assert!((fast_dv - dv).norm() <= 1e-12 * dv.norm());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "local release timing"]
+fn bench_rational_patch_corners() -> KernelResult<()> {
+    use std::{hint::black_box, time::Instant};
+
+    let patches = weighted_patch(18, 18)?.split_quad();
+    const BATCH: usize = 4_000;
+    let time = |specialized: bool| {
+        let start = Instant::now();
+        for _ in 0..BATCH {
+            for patch in black_box(&patches) {
+                for (u, v) in CORNERS {
+                    let (du, dv) = if specialized {
+                        patch.corner_d1(u, v)
+                    } else {
+                        let (_, du, dv) = patch
+                            .eval_point_and_d1(patch.u[usize::from(u)], patch.v[usize::from(v)]);
+                        (du, dv)
+                    };
+                    black_box(du.cross(dv));
+                }
+            }
+        }
+        start.elapsed().as_secs_f64() * 1e9 / (BATCH * patches.len() * CORNERS.len()) as f64
+    };
+    let mut full = Vec::new();
+    let mut corner = Vec::new();
+    for i in 0..9 {
+        if i % 2 == 0 {
+            full.push(time(false));
+            corner.push(time(true));
+        } else {
+            corner.push(time(true));
+            full.push(time(false));
+        }
+    }
+    full.sort_by(f64::total_cmp);
+    corner.sort_by(f64::total_cmp);
+    println!(
+        "degree-18 rational normal (ns/corner), full {:.2} {full:?}, corner {:.2} {corner:?}",
+        full[4], corner[4]
+    );
+    Ok(())
+}
