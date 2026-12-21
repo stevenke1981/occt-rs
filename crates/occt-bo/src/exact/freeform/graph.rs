@@ -36,6 +36,13 @@ impl HeightField {
         if faces.len() != 6 || !store.solid(solid)?.inner_shells.is_empty() {
             return Ok(None);
         }
+        if faces.iter().all(|of| {
+            store
+                .face(of.id)
+                .is_ok_and(|f| f.surface.descriptor().is_some())
+        }) {
+            return Ok(None);
+        }
         let vertices = store.solid_vertices(solid)?;
         if vertices.len() != 8 || store.solid_edges(solid)?.len() != 12 {
             return Ok(None);

@@ -1,6 +1,6 @@
 use occt_rs::{
     BooleanOp, boolean_solids_exact,
-    core::{NurbsCurveData, NurbsSurfaceData},
+    core::{NurbsCurveData, NurbsSurfaceData, TessellationParams},
     io::{StepNurbsFace, read_step_solids, sew_trimmed_nurbs_solid, write_step_solids},
     math::{Point3, Tolerance},
     prim::MakeBox,
@@ -139,6 +139,13 @@ fn intersects_and_cuts_a_step_height_field_without_tessellation() {
     assert_eq!(reopened_ids.len(), 2);
     assert_roof(&reopened, reopened_ids[0], 0., 1., 0., 2.);
     assert_roof(&reopened, reopened_ids[1], 3., 4., 0., 2.);
+    for id in reopened_ids.iter().copied() {
+        let mesh = occt_rs::tessellate_solid(&reopened, id, TessellationParams::default())
+            .expect("tessellate STEP with matching seams");
+        let quality = occt_rs::mesh::analyze_mesh_quality(&mesh, Tolerance::STANDARD);
+        assert!(quality.is_watertight, "{quality:?}");
+        assert!(quality.signed_volume > 0.0, "{quality:?}");
+    }
 
     let tool = box_at(&mut reopened, -1., 0.5, -1., [3., 1., 7.]);
     let common = boolean_solids_exact(

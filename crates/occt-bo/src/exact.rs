@@ -8,6 +8,7 @@ mod orthogonal;
 mod round;
 mod steinmetz;
 mod tee;
+pub use freeform::tessellate_height_field;
 
 use crate::BooleanOp;
 use occt_core::{KernelError, KernelResult};

@@ -158,6 +158,9 @@ pub fn tessellate_solid(
             detail: "require 1 <= min_subdivisions <= max_subdivisions".into(),
         });
     }
+    if let Some(mesh) = occt_bo::tessellate_height_field(store, solid_id, params)? {
+        return Ok(mesh);
+    }
     let faces = store.solid_faces(solid_id)?;
     let fallback_segments = ((TAU / params.angular_deflection.max(1e-3)).ceil() as usize)
         .next_power_of_two()

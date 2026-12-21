@@ -1,5 +1,7 @@
 //! Exact clipping of a rectangular spline height field by an axis-aligned box.
 mod graph;
+mod mesh;
+pub use mesh::tessellate_height_field;
 
 use super::{BooleanOp, disjoint, round, unsupported};
 use graph::HeightField;
