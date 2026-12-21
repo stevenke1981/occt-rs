@@ -457,10 +457,10 @@ mod tests {
 
         let inv = sym.try_inverse().expect("inv");
         let id = sym.mul(&inv);
-        for i in 0..3 {
-            for j in 0..3 {
+        for (i, row) in id.m.iter().enumerate() {
+            for (j, &val) in row.iter().enumerate() {
                 let target = if i == j { 1.0 } else { 0.0 };
-                assert!((id.m[i][j] - target).abs() < 1e-10);
+                assert!((val - target).abs() < 1e-10);
             }
         }
     }

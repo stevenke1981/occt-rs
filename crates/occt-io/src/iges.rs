@@ -290,13 +290,13 @@ fn encode_nurbs_surface(data: &NurbsSurfaceData) -> KernelResult<Vec<String>> {
         tok.push(fmt_f64(t));
     }
     for j in 0..nv {
-        for i in 0..nu {
-            tok.push(fmt_f64(data.weights[i][j]));
+        for row in data.weights.iter().take(nu) {
+            tok.push(fmt_f64(row[j]));
         }
     }
     for j in 0..nv {
-        for i in 0..nu {
-            let p = data.control_grid[i][j];
+        for row in data.control_grid.iter().take(nu) {
+            let p = row[j];
             tok.push(fmt_f64(p.x));
             tok.push(fmt_f64(p.y));
             tok.push(fmt_f64(p.z));

@@ -1,23 +1,29 @@
 //! Locate every surface knot crossed by a UV spline using Bernstein control bounds.
+use super::super::bezier::KNOT_TOL;
 use super::{MAX_DEGREE, invalid};
 use occt_core::{KernelResult, NurbsCurveData, NurbsSurfaceData};
 
-pub(super) fn parameters(
+pub(in crate::step_trim) fn parameters(
     surface: &NurbsSurfaceData,
     uv: &NurbsCurveData,
 ) -> KernelResult<Vec<f64>> {
     let p = uv.degree;
-    let mut cuts = vec![uv.knots[p]];
+    let start = uv.knots[p];
+    let end = uv.knots[uv.control_points.len()];
+    let mut cuts = vec![start];
+    let mut uv_knots = vec![start];
     for span in p..uv.control_points.len() {
         let a = uv.knots[span];
         let b = uv.knots[span + 1];
         if a == b {
             continue;
         }
+        uv_knots.push(b);
         for (axis, knots) in [&surface.knots_u, &surface.knots_v].into_iter().enumerate() {
+            let last = knots[knots.len() - 1];
             let mut previous = knots[0];
             for &value in knots {
-                if value == previous || value == knots[knots.len() - 1] {
+                if (value - previous).abs() <= KNOT_TOL || (value - last).abs() <= KNOT_TOL {
                     continue;
                 }
                 previous = value;
@@ -63,9 +69,45 @@ pub(super) fn parameters(
         }
         cuts.push(b);
     }
+    Ok(dedup_cuts(cuts, &uv_knots, start, end))
+}
+
+fn dedup_cuts(mut cuts: Vec<f64>, protected: &[f64], start: f64, end: f64) -> Vec<f64> {
     cuts.sort_by(f64::total_cmp);
     cuts.dedup();
-    Ok(cuts)
+    // Snap near-knot cuts onto existing UV knots and drop slivers <= KNOT_TOL
+    // so downstream knot assembly always satisfies validate_axis separation.
+    let mut out = Vec::with_capacity(cuts.len());
+    for raw in cuts {
+        let t = protected
+            .iter()
+            .copied()
+            .find(|&k| (k - raw).abs() <= KNOT_TOL)
+            .unwrap_or(raw)
+            .clamp(start, end);
+        if let Some(&prev) = out.last() {
+            if t - prev <= KNOT_TOL {
+                // Prefer preserving an exact UV knot over a nearby crossing estimate.
+                if t != prev && protected.binary_search_by(|k| k.total_cmp(&t)).is_ok() {
+                    if let Some(slot) = out.last_mut() {
+                        *slot = t;
+                    }
+                }
+                continue;
+            }
+        }
+        out.push(t);
+    }
+    if out.last().copied() != Some(end) {
+        if out.len() >= 2 && end - out[out.len() - 1] <= KNOT_TOL {
+            if let Some(slot) = out.last_mut() {
+                *slot = end;
+            }
+        } else {
+            out.push(end);
+        }
+    }
+    out
 }
 
 fn isolate(bernstein: &[f64], a: f64, b: f64, cuts: &mut Vec<f64>, depth: u8) -> KernelResult<()> {
@@ -73,7 +115,7 @@ fn isolate(bernstein: &[f64], a: f64, b: f64, cuts: &mut Vec<f64>, depth: u8) ->
         return Ok(());
     }
     let middle = a.midpoint(b);
-    if middle == a || middle == b {
+    if middle == a || middle == b || b - a <= KNOT_TOL {
         cuts.push(middle);
         return Ok(());
     }

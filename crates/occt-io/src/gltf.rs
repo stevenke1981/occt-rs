@@ -74,14 +74,14 @@ pub fn write_gltf_assembly(
         // 2. Normals buffer view & accessor
         let nrm_off = bin.len();
         for i in 0..n_verts {
-            let nv = if has_valid_normals && mesh.normals[i].is_finite() {
-                let l = mesh.normals[i].norm();
-                if l > 1e-12 {
-                    [
-                        (mesh.normals[i].x / l) as f32,
-                        (mesh.normals[i].y / l) as f32,
-                        (mesh.normals[i].z / l) as f32,
-                    ]
+            let nv = if has_valid_normals {
+                if let Some(n) = mesh.normals.get(i).filter(|n| n.is_finite()) {
+                    let l = n.norm();
+                    if l > 1e-12 {
+                        [(n.x / l) as f32, (n.y / l) as f32, (n.z / l) as f32]
+                    } else {
+                        [0.0, 0.0, 1.0]
+                    }
                 } else {
                     [0.0, 0.0, 1.0]
                 }

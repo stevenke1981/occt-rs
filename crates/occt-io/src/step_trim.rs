@@ -1,5 +1,6 @@
 //! STEP AP214 exchange for independent trimmed NURBS faces.
 
+mod bezier;
 mod lift;
 mod solid;
 
