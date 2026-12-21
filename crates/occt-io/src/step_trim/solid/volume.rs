@@ -1,10 +1,11 @@
 //! Piecewise Green's theorem volume flux over multi-span trimmed NURBS faces.
 
-use super::super::bezier::SurfaceBezierGrid;
+use super::super::MAX_DEGREE;
+use super::super::bezier::{BezierPatch, HPoint, SurfaceBezierGrid, bernstein_and_d1};
 use super::super::lift::breaks;
 use super::{StepNurbsFace, invalid, rings};
 use occt_core::{Curve3d, KernelResult, RawNurbsCurve3d};
-use occt_math::Point3;
+use occt_math::{Point3, Vec3};
 
 const GAUSS: [(f64, f64); 8] = [
     (-0.960_289_856_497_536_3, 0.101_228_536_290_376_3),
@@ -113,9 +114,17 @@ fn integrate_u_span(
     origin: Point3,
     panels: u32,
 ) -> KernelResult<f64> {
+    let (su, sv) = grid.span_for(ua, v);
+    let patch = grid.patch(su, sv);
+    let section = FixedV::new(patch, v);
     let mut sum = 0.0;
     for (u, wu) in samples(ua, ub, panels) {
-        let (pt, first, second) = grid.point_and_d1(u, v);
+        // Rounding can put a quadrature node on the next span's left knot.
+        let (pt, first, second) = if u < patch.u[1] {
+            section.point_and_d1(u)
+        } else {
+            grid.point_and_d1(u, v)
+        };
         let normal = first.cross(second);
         if !normal.is_finite() || normal.norm_squared() == 0.0 {
             return Err(invalid("a trimmed surface has a singular sampled normal"));
@@ -123,4 +132,56 @@ fn integrate_u_span(
         sum += (pt - origin).dot(normal) * wu;
     }
     Ok(sum)
+}
+
+/// Collapses the tensor product along V once for all U samples in a panel.
+struct FixedV<'a> {
+    patch: &'a BezierPatch,
+    value: [HPoint; MAX_DEGREE + 1],
+    derivative: [HPoint; MAX_DEGREE + 1],
+}
+
+impl<'a> FixedV<'a> {
+    fn new(patch: &'a BezierPatch, v: f64) -> Self {
+        let v_length = patch.v[1] - patch.v[0];
+        let (basis, d1) =
+            bernstein_and_d1(patch.deg_v, ((v - patch.v[0]) / v_length).clamp(0.0, 1.0));
+        let mut section = Self {
+            patch,
+            value: [HPoint::default(); MAX_DEGREE + 1],
+            derivative: [HPoint::default(); MAX_DEGREE + 1],
+        };
+        for (i, row) in patch.poles.chunks_exact(patch.deg_v + 1).enumerate() {
+            for (j, pole) in row.iter().enumerate() {
+                section.value[i].v = section.value[i].v + pole.v * basis[j];
+                section.value[i].w += pole.w * basis[j];
+                section.derivative[i].v = section.derivative[i].v + pole.v * d1[j];
+                section.derivative[i].w += pole.w * d1[j];
+            }
+        }
+        section
+    }
+
+    fn point_and_d1(&self, u: f64) -> (Point3, Vec3, Vec3) {
+        let p = self.patch;
+        let u_length = p.u[1] - p.u[0];
+        let v_length = p.v[1] - p.v[0];
+        let (basis, d1) = bernstein_and_d1(p.deg_u, ((u - p.u[0]) / u_length).clamp(0.0, 1.0));
+        let (mut value, mut du, mut dv) = (HPoint::default(), HPoint::default(), HPoint::default());
+        for i in 0..=p.deg_u {
+            value.v = value.v + self.value[i].v * basis[i];
+            value.w += self.value[i].w * basis[i];
+            du.v = du.v + self.value[i].v * d1[i];
+            du.w += self.value[i].w * d1[i];
+            dv.v = dv.v + self.derivative[i].v * basis[i];
+            dv.w += self.derivative[i].w * basis[i];
+        }
+        let inv_w = value.w.recip();
+        let pt = value.v * inv_w;
+        (
+            Point3::new(pt.x, pt.y, pt.z),
+            (du.v - pt * du.w) * (inv_w / u_length),
+            (dv.v - pt * dv.w) * (inv_w / v_length),
+        )
+    }
 }

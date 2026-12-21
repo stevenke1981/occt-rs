@@ -8,6 +8,7 @@ use occt_math::{BBox2, BBox3, Point2, Point3, Vec3};
 use occt_topo::{EdgeId, VertexId};
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
 mod contact;
 mod regular;
@@ -20,6 +21,39 @@ const MAX_DEPTH: u8 = 4;
 const SEAM_DEPTH: u8 = 7;
 const MICRO_DEPTH: u8 = 3;
 const UV_MARGIN: f64 = 1e-9;
+
+#[derive(Debug, Clone, Copy)]
+struct UvMargin {
+    u: f64,
+    v: f64,
+}
+
+impl UvMargin {
+    fn for_grid(grid: &SurfaceBezierGrid) -> Self {
+        let [u0, u1] = grid.u_domain();
+        let [v0, v1] = grid.v_domain();
+        // Keep the existing tolerance on ordinary spans and make it relative
+        // on narrow axes so inactive regions stay outside the trim collar.
+        Self {
+            u: UV_MARGIN * (u1 - u0).min(1.0),
+            v: UV_MARGIN * (v1 - v0).min(1.0),
+        }
+    }
+
+    fn overlaps(self, a: &BBox2, b: &BBox2) -> bool {
+        a.min.x <= b.max.x + self.u
+            && a.max.x + self.u >= b.min.x
+            && a.min.y <= b.max.y + self.v
+            && a.max.y + self.v >= b.min.y
+    }
+
+    fn contains(self, bbox: &BBox2, point: Point2) -> bool {
+        point.x >= bbox.min.x - self.u
+            && point.x <= bbox.max.x + self.u
+            && point.y >= bbox.min.y - self.v
+            && point.y <= bbox.max.y + self.v
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ActiveState {
@@ -49,10 +83,11 @@ struct UvSeg {
 struct FaceDomain {
     segs: Vec<UvSeg>,
     vertex_uv: HashMap<VertexId, Vec<Point2>>,
+    margin: UvMargin,
 }
 
 impl FaceDomain {
-    fn build(edges: &[TrimEdgeRef<'_>]) -> KernelResult<Self> {
+    fn build(edges: &[TrimEdgeRef<'_>], grid: &SurfaceBezierGrid) -> KernelResult<Self> {
         let mut segs = Vec::new();
         let mut vertex_uv: HashMap<VertexId, Vec<Point2>> = HashMap::new();
         for item in edges {
@@ -103,16 +138,20 @@ impl FaceDomain {
                 });
             }
         }
-        Ok(Self { segs, vertex_uv })
+        Ok(Self {
+            segs,
+            vertex_uv,
+            margin: UvMargin::for_grid(grid),
+        })
     }
 
     fn classify(&self, uv_box: &BBox2) -> ActiveState {
         for seg in &self.segs {
-            if seg.bbox.overlaps(uv_box, UV_MARGIN)
+            if self.margin.overlaps(&seg.bbox, uv_box)
                 && seg
                     .micro_boxes
                     .iter()
-                    .any(|mb| mb.overlaps(uv_box, UV_MARGIN))
+                    .any(|mb| self.margin.overlaps(mb, uv_box))
             {
                 return ActiveState::Boundary;
             }
@@ -132,7 +171,7 @@ impl FaceDomain {
     fn witnesses_vertex(&self, vertex: VertexId, uv: &BBox2) -> bool {
         self.vertex_uv
             .get(&vertex)
-            .is_some_and(|points| points.iter().any(|&pt| uv.contains_point(pt, UV_MARGIN)))
+            .is_some_and(|points| points.iter().any(|&pt| self.margin.contains(uv, pt)))
     }
 }
 
@@ -184,7 +223,7 @@ struct PatchNode {
     bbox3: BBox3,
     state: ActiveState,
     depth: u8,
-    children: Option<Vec<usize>>,
+    children: Option<Range<usize>>,
     hull: OnceCell<HullFrame>,
     contacts: OnceCell<Vec<contact::EdgeContact>>,
 }
@@ -264,13 +303,13 @@ impl PatchTree {
         Ok(tree)
     }
 
-    fn ensure_children(&mut self, idx: usize, domain: &FaceDomain) -> KernelResult<()> {
-        if self.nodes[idx].children.is_some() {
-            return Ok(());
+    fn children(&mut self, idx: usize, domain: &FaceDomain) -> KernelResult<Range<usize>> {
+        if let Some(children) = &self.nodes[idx].children {
+            return Ok(children.clone());
         }
         let next_depth = self.nodes[idx].depth + 1;
         let quads = self.nodes[idx].patch.split_quad();
-        let mut kids = Vec::with_capacity(4);
+        let first = self.nodes.len();
         for child in quads {
             let uv = BBox2 {
                 min: Point2::new(child.u[0], child.v[0]),
@@ -281,7 +320,6 @@ impl PatchTree {
                 continue;
             }
             let bbox3 = child.bbox3()?;
-            let child_idx = self.nodes.len();
             self.nodes.push(PatchNode {
                 patch: child,
                 uv,
@@ -292,10 +330,10 @@ impl PatchTree {
                 hull: OnceCell::new(),
                 contacts: OnceCell::new(),
             });
-            kids.push(child_idx);
         }
-        self.nodes[idx].children = Some(kids);
-        Ok(())
+        let children = first..self.nodes.len();
+        self.nodes[idx].children = Some(children.clone());
+        Ok(children)
     }
 
     fn pre_refine_and_check_normals(
@@ -317,13 +355,8 @@ impl PatchTree {
                 ));
             }
         }
-        self.ensure_children(idx, domain)?;
-        let count = self.nodes[idx].children.as_ref().map_or(0, Vec::len);
-        for k in 0..count {
-            let child = self.nodes[idx].children.as_ref().map(|c| c[k]);
-            if let Some(child_idx) = child {
-                self.pre_refine_and_check_normals(child_idx, domain, reference)?;
-            }
+        for child in self.children(idx, domain)? {
+            self.pre_refine_and_check_normals(child, domain, reference)?;
         }
         Ok(())
     }
@@ -391,7 +424,7 @@ pub(super) fn validate(
     let mut trees = Vec::with_capacity(grids.len());
     for (grid, edges) in grids.iter().zip(face_edges) {
         let reference = check_whole_surface_normals(grid)?;
-        let domain = FaceDomain::build(edges)?;
+        let domain = FaceDomain::build(edges, grid)?;
         let tree = PatchTree::build(grid, &domain, reference)?;
         domains.push(domain);
         trees.push(tree);
@@ -487,24 +520,40 @@ fn hulls_separated(a: &PatchNode, b: &PatchNode, eps: f64) -> bool {
         dua.cross(dvb),
         dva.cross(dub),
     ];
-    let project_range = |hull: &HullFrame, axis: Vec3| -> (f64, f64) {
+    let (short, long) = if a.poles.len() <= b.poles.len() {
+        (&a.poles, &b.poles)
+    } else {
+        (&b.poles, &a.poles)
+    };
+    let project = |p: Point3, axis: Vec3| p.x * axis.x + p.y * axis.y + p.z * axis.z;
+    let project_range = |poles: &[Point3], axis: Vec3| -> (f64, f64) {
         let mut lo = f64::INFINITY;
         let mut hi = f64::NEG_INFINITY;
-        for p in &hull.poles {
-            let d = p.x * axis.x + p.y * axis.y + p.z * axis.z;
+        for &p in poles {
+            let d = project(p, axis);
             lo = lo.min(d);
             hi = hi.max(d);
         }
         (lo, hi)
     };
-    for raw in axes {
+    'axes: for raw in axes {
         let len = raw.norm();
         if !len.is_finite() || len <= 1e-12 {
             continue;
         }
         let axis = raw * (1.0 / len);
-        let (alo, ahi) = project_range(a, axis);
-        let (blo, bhi) = project_range(b, axis);
+        let (alo, ahi) = project_range(short, axis);
+        let mut blo = f64::INFINITY;
+        let mut bhi = f64::NEG_INFINITY;
+        for &p in long {
+            let d = project(p, axis);
+            blo = blo.min(d);
+            bhi = bhi.max(d);
+            // The remaining poles can only enlarge this interval.
+            if bhi + eps >= alo && ahi + eps >= blo {
+                continue 'axes;
+            }
+        }
         if ahi + eps < blo || bhi + eps < alo {
             return true;
         }
@@ -528,12 +577,9 @@ fn check_self_pair(
     let da = node_a.depth;
     let db = node_b.depth;
     if da >= MAX_DEPTH && db >= MAX_DEPTH {
-        if a != b
-            && node_a.state != ActiveState::Outside
-            && node_b.state != ActiveState::Outside
-            && !node_a.uv.overlaps(&node_b.uv, UV_MARGIN)
-            && !hulls_separated(node_a, node_b, eps)
-        {
+        // Knot and subdivision boundaries are shared exactly. An absolute
+        // margin here can hide intersections across distinct small UV spans.
+        if a != b && !node_a.uv.overlaps(&node_b.uv, 0.0) && !hulls_separated(node_a, node_b, eps) {
             return Err(KernelError::InvalidTopology {
                 detail: format!(
                     "trimmed face {} control hulls self-intersect",
@@ -544,15 +590,10 @@ fn check_self_pair(
         return Ok(());
     }
     if a == b {
-        tree.ensure_children(a, domain)?;
-        let count = tree.nodes[a].children.as_ref().map_or(0, Vec::len);
-        for i in 0..count {
-            for j in i..count {
-                let ci = tree.nodes[a].children.as_ref().map(|c| c[i]);
-                let cj = tree.nodes[a].children.as_ref().map(|c| c[j]);
-                if let (Some(ci), Some(cj)) = (ci, cj) {
-                    check_self_pair(tree, domain, ci, cj, face_index, eps)?;
-                }
+        let children = tree.children(a, domain)?;
+        for ci in children.clone() {
+            for cj in ci..children.end {
+                check_self_pair(tree, domain, ci, cj, face_index, eps)?;
             }
         }
         return Ok(());
@@ -560,20 +601,12 @@ fn check_self_pair(
     let split_a = db >= MAX_DEPTH
         || (da < MAX_DEPTH && node_a.bbox3.size().norm() >= node_b.bbox3.size().norm());
     if split_a {
-        tree.ensure_children(a, domain)?;
-        let count = tree.nodes[a].children.as_ref().map_or(0, Vec::len);
-        for i in 0..count {
-            if let Some(ca) = tree.nodes[a].children.as_ref().map(|c| c[i]) {
-                check_self_pair(tree, domain, ca, b, face_index, eps)?;
-            }
+        for ca in tree.children(a, domain)? {
+            check_self_pair(tree, domain, ca, b, face_index, eps)?;
         }
     } else {
-        tree.ensure_children(b, domain)?;
-        let count = tree.nodes[b].children.as_ref().map_or(0, Vec::len);
-        for j in 0..count {
-            if let Some(cb) = tree.nodes[b].children.as_ref().map(|c| c[j]) {
-                check_self_pair(tree, domain, a, cb, face_index, eps)?;
-            }
+        for cb in tree.children(b, domain)? {
+            check_self_pair(tree, domain, a, cb, face_index, eps)?;
         }
     }
     Ok(())
@@ -613,20 +646,12 @@ fn check_non_adjacent(
     let split_a = db >= MAX_DEPTH
         || (da < MAX_DEPTH && node_a.bbox3.size().norm() >= node_b.bbox3.size().norm());
     if split_a {
-        tree_a.ensure_children(a, dom_a)?;
-        let count = tree_a.nodes[a].children.as_ref().map_or(0, Vec::len);
-        for k in 0..count {
-            if let Some(ca) = tree_a.nodes[a].children.as_ref().map(|c| c[k]) {
-                check_non_adjacent(tree_a, dom_a, tree_b, dom_b, ca, b, i, j, eps)?;
-            }
+        for ca in tree_a.children(a, dom_a)? {
+            check_non_adjacent(tree_a, dom_a, tree_b, dom_b, ca, b, i, j, eps)?;
         }
     } else {
-        tree_b.ensure_children(b, dom_b)?;
-        let count = tree_b.nodes[b].children.as_ref().map_or(0, Vec::len);
-        for k in 0..count {
-            if let Some(cb) = tree_b.nodes[b].children.as_ref().map(|c| c[k]) {
-                check_non_adjacent(tree_a, dom_a, tree_b, dom_b, a, cb, i, j, eps)?;
-            }
+        for cb in tree_b.children(b, dom_b)? {
+            check_non_adjacent(tree_a, dom_a, tree_b, dom_b, a, cb, i, j, eps)?;
         }
     }
     Ok(())
@@ -684,20 +709,12 @@ fn check_adjacent(
     let split_a =
         db >= limit || (da < limit && node_a.bbox3.size().norm() >= node_b.bbox3.size().norm());
     if split_a {
-        tree_a.ensure_children(a, dom_a)?;
-        let count = tree_a.nodes[a].children.as_ref().map_or(0, Vec::len);
-        for k in 0..count {
-            if let Some(ca) = tree_a.nodes[a].children.as_ref().map(|c| c[k]) {
-                check_adjacent(tree_a, dom_a, tree_b, dom_b, ca, b, shared_verts, i, j, eps)?;
-            }
+        for ca in tree_a.children(a, dom_a)? {
+            check_adjacent(tree_a, dom_a, tree_b, dom_b, ca, b, shared_verts, i, j, eps)?;
         }
     } else {
-        tree_b.ensure_children(b, dom_b)?;
-        let count = tree_b.nodes[b].children.as_ref().map_or(0, Vec::len);
-        for k in 0..count {
-            if let Some(cb) = tree_b.nodes[b].children.as_ref().map(|c| c[k]) {
-                check_adjacent(tree_a, dom_a, tree_b, dom_b, a, cb, shared_verts, i, j, eps)?;
-            }
+        for cb in tree_b.children(b, dom_b)? {
+            check_adjacent(tree_a, dom_a, tree_b, dom_b, a, cb, shared_verts, i, j, eps)?;
         }
     }
     Ok(())

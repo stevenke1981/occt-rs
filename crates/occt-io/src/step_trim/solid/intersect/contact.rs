@@ -1,4 +1,4 @@
-use super::{BBox2, EdgeId, FaceDomain, HCurve, UV_MARGIN, UvSeg, curve_bbox2};
+use super::{BBox2, EdgeId, FaceDomain, HCurve, UvMargin, UvSeg, curve_bbox2};
 
 const CONTACT_DEPTH: u8 = 12;
 const PARAM_MARGIN: f64 = 64.0 * f64::EPSILON;
@@ -9,10 +9,18 @@ pub(super) struct EdgeContact {
     ranges: Vec<[f64; 2]>,
 }
 
-fn contact_ranges(seg: &UvSeg, uv: &BBox2) -> Vec<[f64; 2]> {
+fn contact_ranges(seg: &UvSeg, uv: &BBox2, margin: UvMargin) -> Vec<[f64; 2]> {
     let mut ranges = Vec::new();
-    if seg.micro_boxes.iter().any(|mb| mb.overlaps(uv, UV_MARGIN)) {
-        collect_ranges(&seg.hcurve, seg.bbox, seg.edge_params, uv, 0, &mut ranges);
+    if seg.micro_boxes.iter().any(|mb| margin.overlaps(mb, uv)) {
+        collect_ranges(
+            &seg.hcurve,
+            seg.bbox,
+            seg.edge_params,
+            uv,
+            margin,
+            0,
+            &mut ranges,
+        );
     }
     ranges
 }
@@ -22,15 +30,14 @@ fn collect_ranges(
     bbox: BBox2,
     params: [f64; 2],
     uv: &BBox2,
+    margin: UvMargin,
     depth: u8,
     out: &mut Vec<[f64; 2]>,
 ) {
-    if !bbox.overlaps(uv, UV_MARGIN) {
+    if !margin.overlaps(&bbox, uv) {
         return;
     }
-    if depth >= CONTACT_DEPTH
-        || (uv.contains_point(bbox.min, UV_MARGIN) && uv.contains_point(bbox.max, UV_MARGIN))
-    {
+    if depth >= CONTACT_DEPTH || (margin.contains(uv, bbox.min) && margin.contains(uv, bbox.max)) {
         out.push([params[0].min(params[1]), params[0].max(params[1])]);
         return;
     }
@@ -42,6 +49,7 @@ fn collect_ranges(
         curve_bbox2(&left).unwrap_or(bbox),
         [p, middle],
         uv,
+        margin,
         depth + 1,
         out,
     );
@@ -50,6 +58,7 @@ fn collect_ranges(
         curve_bbox2(&right).unwrap_or(bbox),
         [middle, q],
         uv,
+        margin,
         depth + 1,
         out,
     );
@@ -61,9 +70,9 @@ pub(super) fn edge_contacts(domain: &FaceDomain, uv: &BBox2) -> Vec<EdgeContact>
     domain
         .segs
         .iter()
-        .filter(|seg| seg.bbox.overlaps(uv, UV_MARGIN))
+        .filter(|seg| domain.margin.overlaps(&seg.bbox, uv))
         .filter_map(|seg| {
-            let ranges = contact_ranges(seg, uv);
+            let ranges = contact_ranges(seg, uv, domain.margin);
             (!ranges.is_empty()).then_some(EdgeContact {
                 edge: seg.edge,
                 ranges,

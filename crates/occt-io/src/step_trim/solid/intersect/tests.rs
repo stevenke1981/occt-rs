@@ -2,6 +2,83 @@ use super::*;
 use occt_core::NurbsSurfaceData;
 use occt_math::Point3;
 
+fn rectangle_curves(u_max: f64) -> [NurbsCurveData; 4] {
+    let ring = [
+        Point3::new(0.0, 0.0, 0.0),
+        Point3::new(u_max, 0.0, 0.0),
+        Point3::new(u_max, 1.0, 0.0),
+        Point3::new(0.0, 1.0, 0.0),
+    ];
+    std::array::from_fn(|i| NurbsCurveData {
+        degree: 1,
+        knots: vec![0.0, 0.0, 1.0, 1.0],
+        control_points: vec![ring[i], ring[(i + 1) % ring.len()]],
+        weights: vec![1.0; 2],
+    })
+}
+
+fn rectangle_edges(curves: &[NurbsCurveData; 4]) -> Vec<TrimEdgeRef<'_>> {
+    (0..4)
+        .zip(curves)
+        .map(|(i, uv)| TrimEdgeRef {
+            edge: EdgeId::new(i, 0),
+            start: VertexId::new(i, 0),
+            end: VertexId::new((i + 1) % 4, 0),
+            uv,
+        })
+        .collect()
+}
+
+#[test]
+fn rejects_overlapping_strip_with_small_uv_knot_spans() -> KernelResult<()> {
+    let strip = |path: &[(f64, f64)]| -> KernelResult<SurfaceBezierGrid> {
+        let knots: Vec<_> = (0..path.len()).map(|i| i as f64 * 1e-10).collect();
+        SurfaceBezierGrid::from_nurbs(&NurbsSurfaceData {
+            degree_u: 1,
+            degree_v: 1,
+            knots_u: [vec![0.0], knots.clone(), vec![knots[path.len() - 1]]].concat(),
+            knots_v: vec![0.0, 0.0, 1.0, 1.0],
+            control_grid: path
+                .iter()
+                .map(|&(x, y)| vec![Point3::new(x, y, 0.0), Point3::new(x * 2.0, y * 2.0, 0.0)])
+                .collect(),
+            weights: vec![vec![1.0; 2]; path.len()],
+        })
+    };
+    let path = [
+        (1.0, 0.0),
+        (0.0, 1.0),
+        (-1.0, 0.0),
+        (0.0, -1.0),
+        (1.0, 0.0),
+        (0.0, 1.0),
+    ];
+    let valid = strip(&path[..4])?;
+    let curves = rectangle_curves(valid.u_domain()[1]);
+    validate(
+        &[valid],
+        &[rectangle_edges(&curves)],
+        &[HashSet::new()],
+        1e-9,
+    )?;
+
+    let wound_twice = strip(&path)?;
+    let clipped_curves = rectangle_curves(2.5e-10);
+    validate(
+        std::slice::from_ref(&wound_twice),
+        &[rectangle_edges(&clipped_curves)],
+        &[HashSet::new()],
+        1e-9,
+    )?;
+    let curves = rectangle_curves(wound_twice.u_domain()[1]);
+    assert!(check_whole_surface_normals(&wound_twice).is_ok());
+    assert!(matches!(
+        validate(&[wound_twice], &[rectangle_edges(&curves)], &[HashSet::new()], 1e-9),
+        Err(KernelError::InvalidTopology { detail }) if detail.contains("self-intersect")
+    ));
+    Ok(())
+}
+
 #[test]
 fn rejects_fold_between_normal_samples_in_small_knot_span() -> KernelResult<()> {
     let [start, end] = [0.0, 0.01];
@@ -33,29 +110,8 @@ fn rejects_fold_between_normal_samples_in_small_knot_span() -> KernelResult<()> 
             weights: vec![vec![1.0; 2]; xs.len()],
         })
     };
-    let ring = [
-        Point3::new(0.0, 0.0, 0.0),
-        Point3::new(1.0, 0.0, 0.0),
-        Point3::new(1.0, 1.0, 0.0),
-        Point3::new(0.0, 1.0, 0.0),
-    ];
-    let curves: Vec<_> = (0..ring.len())
-        .map(|i| NurbsCurveData {
-            degree: 1,
-            knots: vec![0.0, 0.0, 1.0, 1.0],
-            control_points: vec![ring[i], ring[(i + 1) % ring.len()]],
-            weights: vec![1.0; 2],
-        })
-        .collect();
-    let edges: Vec<_> = (0..4)
-        .zip(&curves)
-        .map(|(i, uv)| TrimEdgeRef {
-            edge: EdgeId::new(i, 0),
-            start: VertexId::new(i, 0),
-            end: VertexId::new((i + 1) % 4, 0),
-            uv,
-        })
-        .collect();
+    let curves = rectangle_curves(1.0);
+    let edges = rectangle_edges(&curves);
     let vertices = [HashSet::new()];
     let valid = map_surface(0.000_1)?;
     assert!(validate(&[valid], std::slice::from_ref(&edges), &vertices, 1e-9).is_ok());

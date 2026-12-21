@@ -205,14 +205,12 @@ impl BezierPatch {
             }
         }
 
-        let split_v = |grid: &[HPoint]| -> (Vec<HPoint>, Vec<HPoint>) {
-            let mut v_lo = vec![HPoint::default(); nu * nv];
+        let split_v = |mut v_lo: Vec<HPoint>| -> (Vec<HPoint>, Vec<HPoint>) {
             let mut v_hi = vec![HPoint::default(); nu * nv];
             let mut row = [HPoint::default(); MAX_DEGREE + 1];
             for i in 0..nu {
                 let off = i * nv;
-                row[..nv].copy_from_slice(&grid[off..off + nv]);
-                v_lo[off] = row[0];
+                row[..nv].copy_from_slice(&v_lo[off..off + nv]);
                 v_hi[off + dv] = row[dv];
                 for step in 1..=dv {
                     for j in 0..=dv - step {
@@ -225,8 +223,8 @@ impl BezierPatch {
             (v_lo, v_hi)
         };
 
-        let (p00, p01) = split_v(&u_left);
-        let (p10, p11) = split_v(&u_right);
+        let (p00, p01) = split_v(u_left);
+        let (p10, p11) = split_v(u_right);
         [
             Self {
                 deg_u: du,
