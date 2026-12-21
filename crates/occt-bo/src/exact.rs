@@ -1,5 +1,6 @@
 //! Regularized solid operations without tessellation.
 mod blind;
+mod freeform;
 mod miter_cyl;
 mod notch;
 mod oblique;
@@ -29,6 +30,9 @@ fn unsupported(reason: &str) -> KernelError {
 /// overlapping axial ranges, and drilling a rectangular box including
 /// perimeter/multi-arc cuts. Equal-radius and unequal-radius (`R > r`) cylinders
 /// with intersecting axes are supported when all end caps clear the intersection.
+/// A rectangular polynomial B-spline height field can be intersected with a
+/// through-box or cut across its full X or Y extent. The spline geometry is
+/// preserved. Box unions support separation, containment and base extensions.
 /// Predicates use floating-point coordinates and the supplied spatial tolerance.
 /// Never falls back to tessellation. Unsupported intersections return an error.
 pub fn boolean_solids_exact(
@@ -65,7 +69,14 @@ pub fn boolean_solids_exact(
     } else {
         match orthogonal::apply(store, a, b, op, tol) {
             Ok(ids) => ids,
-            Err(KernelError::UnsupportedOperation { .. }) => oblique::apply(store, a, b, op, tol)?,
+            Err(KernelError::UnsupportedOperation { .. }) => {
+                match oblique::apply(store, a, b, op, tol) {
+                    Err(error @ KernelError::UnsupportedOperation { .. }) => {
+                        freeform::apply(store, a, b, op, tol)?.ok_or(error)?
+                    }
+                    result => result?,
+                }
+            }
             Err(e) => return Err(e),
         }
     };
