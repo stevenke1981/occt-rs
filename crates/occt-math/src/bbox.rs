@@ -112,6 +112,46 @@ impl BBox2 {
             x
         };
         let lo = |i: usize| if x { boxes[i].min.x } else { boxes[i].min.y };
+        // Small plan batches fit in a bounded stack index. Preserve already
+        // ordered input and avoid sorting equal keys when enumerating pairs.
+        if boxes.len() <= 128 {
+            let mut indices = [0usize; 128];
+            let order = &mut indices[..boxes.len()];
+            let mut ordered = true;
+            let mut previous = f64::NEG_INFINITY;
+            for (i, index) in order.iter_mut().enumerate() {
+                *index = i;
+                let key = lo(i);
+                ordered &= key >= previous;
+                previous = key;
+            }
+            if !ordered {
+                order.sort_unstable_by(|&a, &b| lo(a).total_cmp(&lo(b)));
+            }
+            for (pos, &i) in order.iter().enumerate() {
+                let b = &boxes[i];
+                let limit = if x { b.max.x } else { b.max.y } + tol;
+                for &j in &order[pos + 1..] {
+                    if lo(j) > limit {
+                        break;
+                    }
+                    let other = &boxes[j];
+                    // The ordered primary axis already overlaps for a nonnegative
+                    // tolerance. Shrinking intervals still need both predicates.
+                    let overlap = if tol < 0. {
+                        b.overlaps(other, tol)
+                    } else if x {
+                        b.min.y <= other.max.y + tol && b.max.y + tol >= other.min.y
+                    } else {
+                        b.min.x <= other.max.x + tol && b.max.x + tol >= other.min.x
+                    };
+                    if overlap {
+                        visit(i.min(j), i.max(j));
+                    }
+                }
+            }
+            return;
+        }
         let mut order: Vec<_> = (0..boxes.len()).collect();
         order.sort_unstable_by(|a, b| lo(*a).total_cmp(&lo(*b)).then(a.cmp(b)));
         // On dense drawings a whole row of short edges often shares one

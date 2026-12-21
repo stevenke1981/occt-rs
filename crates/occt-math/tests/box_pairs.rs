@@ -29,7 +29,7 @@ fn fast(v: &[BBox2], t: f64) -> Vec<(usize, usize)> {
 }
 #[test]
 fn check_bounds() {
-    for count in [0, 1, 31, 32, 91, 224] {
+    for count in [0, 1, 31, 32, 33, 91, 127, 128, 129, 224] {
         let mut v = layout(count);
         for _ in 0..2 {
             for t in [-0.5, 0., 0.001, 1., f64::NAN] {
