@@ -24,7 +24,8 @@ pub use repair::{
     fix_consistent_winding, recompute_vertex_normals, resolve_t_junctions, weld_mesh_vertices,
 };
 pub use section::{
-    contour_area_2d, contour_perimeter, min_distance_between_meshes, section_mesh_by_plane,
+    contour_area_2d, contour_perimeter, min_distance_between_meshes,
+    min_distance_between_meshes_with_limit, section_mesh_by_plane,
 };
 pub use subdivide::subdivide_mesh_midpoint;
 

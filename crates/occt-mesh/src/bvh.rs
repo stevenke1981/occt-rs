@@ -4,6 +4,8 @@
 use occt_core::TriangleMesh;
 use occt_math::{BBox3, Dir3, Point3, Vec3};
 
+mod distance;
+
 /// Closest ray-triangle intersection record returned by [`MeshBvh::raycast_closest`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RayHit {

@@ -8,8 +8,6 @@ use occt_math::{Dir3, Point3, Tolerance, Vec3};
 
 use crate::bvh::MeshBvh;
 
-const MAX_EXACT_EDGE_PAIRS: usize = 200_000;
-
 /// Intersects `mesh` with the plane `(origin, normal)` and stitches resulting segments
 /// into ordered contour polylines (closed loops omit the repeated closing vertex).
 #[must_use]
@@ -62,36 +60,148 @@ pub fn contour_perimeter(loop_pts: &[Point3], closed: bool) -> f64 {
 }
 
 /// Computes the minimum Euclidean distance and closest point pair `(p_a, p_b, dist)`
-/// between two non-empty triangle meshes.
+/// between the surfaces of two non-empty indexed triangle meshes.
+///
+/// Overlapping surfaces return a shared witness and zero distance. Unreferenced
+/// positions are excluded from the distance search.
+///
+/// Coordinates must be finite. Extreme magnitudes are rescaled when possible.
+/// Returns an error when the coordinate range or result cannot be represented
+/// reliably with the available floating-point precision.
 pub fn min_distance_between_meshes(
     a: &TriangleMesh,
     b: &TriangleMesh,
 ) -> KernelResult<(Point3, Point3, f64)> {
-    if a.indices.is_empty() || b.indices.is_empty() {
-        return Err(KernelError::InvalidParameter {
-            context: "min_distance_between_meshes",
-            detail: "both meshes must contain at least one triangle".to_owned(),
-        });
-    }
-    let bvh_a = MeshBvh::build(a);
-    let bvh_b = MeshBvh::build(b);
-    let mut best = (a.positions[0], b.positions[0], f64::INFINITY);
+    min_distance_between_meshes_with_limit(a, b, usize::MAX)
+}
 
-    update_from_vertices(a, &bvh_b, false, &mut best);
-    update_from_vertices(b, &bvh_a, true, &mut best);
+const DISTANCE_CONTEXT: &str = "min_distance_between_meshes";
+// Leave room for squared cross products of coordinate differences and for
+// roundoff in near-parallel edges. Zero coordinates need no rescaling.
+const MIN_COORDINATE: f64 = 1e-50;
+const MAX_COORDINATE: f64 = 1e70;
 
-    if best.2 > 0.0 {
-        let edges_a = unique_edges(a);
-        let edges_b = unique_edges(b);
-        if edges_a.len().saturating_mul(edges_b.len()) <= MAX_EXACT_EDGE_PAIRS {
-            update_from_edge_pairs(a, &edges_a, b, &edges_b, &mut best);
-        } else {
-            update_from_edge_samples(a, &edges_a, &bvh_b, false, &mut best);
-            update_from_edge_samples(b, &edges_b, &bvh_a, true, &mut best);
+/// Computes the same surface distance as [`min_distance_between_meshes`] with
+/// a limit on candidate triangle pairs in visited leaf nodes. Pairs rejected
+/// by a triangle bounding box count towards `max_pairs`. A search that cannot
+/// prove the minimum with this budget returns [`KernelError::UnsupportedOperation`].
+pub fn min_distance_between_meshes_with_limit(
+    a: &TriangleMesh,
+    b: &TriangleMesh,
+    max_pairs: usize,
+) -> KernelResult<(Point3, Point3, f64)> {
+    let mut needs_scaling = false;
+    for mesh in [a, b] {
+        if mesh.indices.is_empty() {
+            return Err(distance_error(
+                "both meshes must contain at least one triangle",
+            ));
+        }
+        if mesh
+            .indices
+            .iter()
+            .flatten()
+            .any(|&i| i as usize >= mesh.positions.len())
+        {
+            return Err(distance_error("triangle index is out of bounds"));
+        }
+        for &point in &mesh.positions {
+            if !point.is_finite() {
+                return Err(distance_error("mesh positions must be finite"));
+            }
+            needs_scaling =
+                needs_scaling || point.to_array().into_iter().any(outside_distance_range);
         }
     }
+    if !needs_scaling {
+        return surface_distance(a, b, max_pairs, 1.0);
+    }
+    let scale = distance_scale(a, b)?;
+    if scale == 1.0 {
+        return surface_distance(a, b, max_pairs, scale);
+    }
+    let a = scaled_mesh(a, scale);
+    let b = scaled_mesh(b, scale);
+    surface_distance(&a, &b, max_pairs, scale)
+}
 
-    Ok((best.0, best.1, best.2.sqrt()))
+fn distance_error(detail: &str) -> KernelError {
+    KernelError::InvalidParameter {
+        context: DISTANCE_CONTEXT,
+        detail: detail.to_owned(),
+    }
+}
+
+fn outside_distance_range(value: f64) -> bool {
+    value != 0.0 && !(MIN_COORDINATE..=MAX_COORDINATE).contains(&value.abs())
+}
+
+fn distance_scale(a: &TriangleMesh, b: &TriangleMesh) -> KernelResult<f64> {
+    let (mut min, mut max) = (f64::INFINITY, 0.0_f64);
+    for mesh in [a, b] {
+        for &i in mesh.indices.iter().flatten() {
+            for x in mesh.positions[i as usize].to_array().map(f64::abs) {
+                if x > 0.0 {
+                    min = min.min(x);
+                    max = max.max(x);
+                }
+            }
+        }
+    }
+    if max == 0.0 || (min >= MIN_COORDINATE && max <= MAX_COORDINATE) {
+        return Ok(1.0);
+    }
+    // Center the used coordinates in the working range using an exact,
+    // finite power-of-two multiplier, even for subnormal source values.
+    let target = (MIN_COORDINATE.log2() + MAX_COORDINATE.log2()) * 0.5;
+    let center = (min.log2() + max.log2()) * 0.5;
+    let shift = ((target - center).round() as i32).clamp(-1022, 1023);
+    let scale = f64::from_bits(((shift + 1023) as u64) << 52);
+    if min * scale < MIN_COORDINATE || max * scale > MAX_COORDINATE {
+        return Err(distance_error(
+            "mesh coordinate magnitudes cannot be safely rescaled",
+        ));
+    }
+    Ok(scale)
+}
+
+fn scaled_mesh(mesh: &TriangleMesh, scale: f64) -> TriangleMesh {
+    TriangleMesh {
+        positions: mesh
+            .positions
+            .iter()
+            .map(|p| Point3::new(p.x * scale, p.y * scale, p.z * scale))
+            .collect(),
+        normals: Vec::new(),
+        indices: mesh.indices.clone(),
+    }
+}
+
+fn surface_distance(
+    a: &TriangleMesh,
+    b: &TriangleMesh,
+    max_pairs: usize,
+    scale: f64,
+) -> KernelResult<(Point3, Point3, f64)> {
+    let (pa, pb, squared) = MeshBvh::build(a)
+        .closest_surface_points(&MeshBvh::build(b), max_pairs)
+        .ok_or_else(|| KernelError::UnsupportedOperation {
+            detail: format!("mesh distance exceeded the limit of {max_pairs} leaf triangle pairs"),
+        })?;
+    let distance = squared.sqrt() / scale;
+    let pa = Point3::new(pa.x / scale, pa.y / scale, pa.z / scale);
+    let pb = Point3::new(pb.x / scale, pb.y / scale, pb.z / scale);
+    if !distance.is_finite()
+        || !pa.is_finite()
+        || !pb.is_finite()
+        || (distance == 0.0) != (pa == pb)
+        || (distance == 0.0 && squared != 0.0)
+    {
+        return Err(distance_error(
+            "mesh distance or its closest points are out of range",
+        ));
+    }
+    Ok((pa, pb, distance))
 }
 
 fn collect_plane_segments(
@@ -295,134 +405,4 @@ fn find_next_segment(
         }
     }
     best.map(|(_, si, is_end)| (si, is_end))
-}
-
-fn cutoff_radius(best_sq: f64) -> f64 {
-    if !best_sq.is_finite() {
-        return f64::INFINITY;
-    }
-    let r = best_sq.sqrt();
-    if r * r < best_sq {
-        f64::from_bits(r.to_bits() + 1)
-    } else {
-        r
-    }
-}
-
-fn update_from_vertices(
-    src: &TriangleMesh,
-    target_bvh: &MeshBvh<'_>,
-    swap: bool,
-    best: &mut (Point3, Point3, f64),
-) {
-    for &p in &src.positions {
-        if best.2 == 0.0 {
-            return;
-        }
-        let Some((q, d2, _)) = target_bvh.closest_triangle_within(p, cutoff_radius(best.2)) else {
-            continue;
-        };
-        if d2 < best.2 {
-            *best = if swap { (q, p, d2) } else { (p, q, d2) };
-        }
-    }
-}
-
-fn update_from_edge_samples(
-    src: &TriangleMesh,
-    edges: &[(u32, u32)],
-    target_bvh: &MeshBvh<'_>,
-    swap: bool,
-    best: &mut (Point3, Point3, f64),
-) {
-    for &(u, v) in edges {
-        let (a, b) = (src.positions[u as usize], src.positions[v as usize]);
-        for t in [0.25, 0.5, 0.75] {
-            if best.2 == 0.0 {
-                return;
-            }
-            let p = a + (b - a) * t;
-            if let Some((q, d2, _)) = target_bvh
-                .closest_triangle_within(p, cutoff_radius(best.2))
-                .filter(|(_, d2, _)| *d2 < best.2)
-            {
-                *best = if swap { (q, p, d2) } else { (p, q, d2) };
-            }
-        }
-    }
-}
-
-fn update_from_edge_pairs(
-    a: &TriangleMesh,
-    edges_a: &[(u32, u32)],
-    b: &TriangleMesh,
-    edges_b: &[(u32, u32)],
-    best: &mut (Point3, Point3, f64),
-) {
-    for &(au, av) in edges_a {
-        let (a0, a1) = (a.positions[au as usize], a.positions[av as usize]);
-        for &(bu, bv) in edges_b {
-            let (b0, b1) = (b.positions[bu as usize], b.positions[bv as usize]);
-            let (pa, pb, d2) = closest_points_segments(a0, a1, b0, b1);
-            if d2 < best.2 {
-                *best = (pa, pb, d2);
-            }
-        }
-    }
-}
-
-fn unique_edges(mesh: &TriangleMesh) -> Vec<(u32, u32)> {
-    let mut set = HashSet::new();
-    for &[a, b, c] in &mesh.indices {
-        for (u, v) in [(a, b), (b, c), (c, a)] {
-            let key = if u < v { (u, v) } else { (v, u) };
-            set.insert(key);
-        }
-    }
-    set.into_iter().collect()
-}
-
-/// Closest points between closed segments `[p1, q1]` and `[p2, q2]` (Ericson §5.1.9).
-fn closest_points_segments(
-    p1: Point3,
-    q1: Point3,
-    p2: Point3,
-    q2: Point3,
-) -> (Point3, Point3, f64) {
-    let d1 = q1 - p1;
-    let d2 = q2 - p2;
-    let r = p1 - p2;
-    let a = d1.dot(d1);
-    let e = d2.dot(d2);
-    let f = d2.dot(r);
-    let (s, t) = if a <= 1e-18 && e <= 1e-18 {
-        (0.0, 0.0)
-    } else if a <= 1e-18 {
-        (0.0, (f / e).clamp(0.0, 1.0))
-    } else {
-        let c = d1.dot(r);
-        if e <= 1e-18 {
-            ((-c / a).clamp(0.0, 1.0), 0.0)
-        } else {
-            let b = d1.dot(d2);
-            let denom = a * e - b * b;
-            let mut s = if denom != 0.0 {
-                ((b * f - c * e) / denom).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let mut t = (b * s + f) / e;
-            if t < 0.0 {
-                t = 0.0;
-                s = (-c / a).clamp(0.0, 1.0);
-            } else if t > 1.0 {
-                t = 1.0;
-                s = ((b - c) / a).clamp(0.0, 1.0);
-            }
-            (s, t)
-        }
-    };
-    let c1 = p1 + d1 * s;
-    let c2 = p2 + d2 * t;
-    (c1, c2, c1.distance_squared(c2))
 }

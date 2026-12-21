@@ -6,11 +6,13 @@
 pub mod bbox;
 pub mod mat;
 pub mod solver;
+mod triangle;
 pub mod trsf;
 
 pub use bbox::{BBox2, BBox3};
 pub use mat::{Mat3, Quaternion};
 pub use solver::{brent_root, golden_section_min, solve_linear_nxn};
+pub use triangle::closest_points_between_triangles;
 pub use trsf::Trsf;
 
 use std::ops::{Add, Div, Mul, Neg, Sub};
