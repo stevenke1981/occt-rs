@@ -25,31 +25,14 @@ pub struct TopologyReport {
 pub fn validate_solid(store: &BRepStore, solid_id: SolidId) -> KernelResult<TopologyReport> {
     let solid = store.solid(solid_id)?;
     let mut vertices: HashSet<VertexId> = HashSet::new();
-    let mut non_degen_edges: HashSet<EdgeId> = HashSet::new();
     let mut edge_uses: HashMap<EdgeId, (usize, usize)> = HashMap::new();
     let mut face_count = 0usize;
     let mut all_closed = true;
 
-    let outer = validate_shell_into(
-        store,
-        solid.outer_shell,
-        &mut vertices,
-        &mut non_degen_edges,
-        &mut edge_uses,
-    )?;
-    face_count += outer.0;
-    all_closed &= outer.1;
-
-    for &inner_shell_id in &solid.inner_shells {
-        let inner = validate_shell_into(
-            store,
-            inner_shell_id,
-            &mut vertices,
-            &mut non_degen_edges,
-            &mut edge_uses,
-        )?;
-        face_count += inner.0;
-        all_closed &= inner.1;
+    for shell_id in std::iter::once(solid.outer_shell).chain(solid.inner_shells.iter().copied()) {
+        let (faces, closed) = validate_shell_into(store, shell_id, &mut vertices, &mut edge_uses)?;
+        face_count += faces;
+        all_closed &= closed;
     }
 
     let mut open_edges = 0usize;
@@ -64,7 +47,7 @@ pub fn validate_solid(store: &BRepStore, solid_id: SolidId) -> KernelResult<Topo
     }
 
     let vertex_count = vertices.len();
-    let edge_count = non_degen_edges.len();
+    let edge_count = edge_uses.len();
     let euler_characteristic = vertex_count as i64 - edge_count as i64 + face_count as i64;
     let is_closed_manifold = all_closed && open_edges == 0 && non_manifold_edges == 0;
 
@@ -117,7 +100,6 @@ fn validate_shell_into(
     store: &BRepStore,
     shell_id: ShellId,
     vertices: &mut HashSet<VertexId>,
-    non_degen_edges: &mut HashSet<EdgeId>,
     edge_uses: &mut HashMap<EdgeId, (usize, usize)>,
 ) -> KernelResult<(usize, bool)> {
     let shell = store.shell(shell_id)?;
@@ -129,18 +111,10 @@ fn validate_shell_into(
             face.outer_wire,
             face_orientation,
             vertices,
-            non_degen_edges,
             edge_uses,
         )?;
         for &inner_wire in &face.inner_wires {
-            validate_wire(
-                store,
-                inner_wire,
-                face_orientation,
-                vertices,
-                non_degen_edges,
-                edge_uses,
-            )?;
+            validate_wire(store, inner_wire, face_orientation, vertices, edge_uses)?;
         }
     }
     Ok((shell.faces.len(), shell.is_closed))
@@ -151,7 +125,6 @@ fn validate_wire(
     wire_id: WireId,
     face_orientation: Orientation,
     vertices: &mut HashSet<VertexId>,
-    non_degen_edges: &mut HashSet<EdgeId>,
     edge_uses: &mut HashMap<EdgeId, (usize, usize)>,
 ) -> KernelResult<()> {
     let wire = store.wire(wire_id)?;
@@ -161,31 +134,25 @@ fn validate_wire(
         });
     }
 
-    let count = wire.edges.len();
-    for i in 0..count {
-        let curr_ref = wire.edges[i];
+    let mut first_start = None;
+    let mut previous_end = None;
+    for (i, curr_ref) in wire.edges.iter().enumerate() {
         let curr_edge = store.edge(curr_ref.id)?;
         let curr_start = curr_edge.oriented_start(curr_ref.orientation);
         let curr_end = curr_edge.oriented_end(curr_ref.orientation);
 
         vertices.insert(curr_start);
-        vertices.insert(curr_end);
-
         if wire.is_closed {
-            let next_ref = wire.edges[(i + 1) % count];
-            let next_edge = store.edge(next_ref.id)?;
-            if curr_end != next_edge.oriented_start(next_ref.orientation) {
-                return Err(KernelError::InvalidTopology {
-                    detail: format!(
-                        "wire is not closed between edge index {i} and {}",
-                        (i + 1) % count
-                    ),
-                });
+            if previous_end.is_some_and(|end| end != curr_start) {
+                return Err(wire_gap(i - 1, i));
             }
+            first_start.get_or_insert(curr_start);
+            previous_end = Some(curr_end);
+        } else {
+            vertices.insert(curr_end);
         }
 
         if !curr_edge.is_degenerated {
-            non_degen_edges.insert(curr_ref.id);
             let effective = curr_ref.orientation.compose(face_orientation);
             let entry = edge_uses.entry(curr_ref.id).or_insert((0, 0));
             match effective {
@@ -194,5 +161,14 @@ fn validate_wire(
             }
         }
     }
+    if wire.is_closed && previous_end != first_start {
+        return Err(wire_gap(wire.edges.len() - 1, 0));
+    }
     Ok(())
+}
+
+fn wire_gap(edge: usize, next: usize) -> KernelError {
+    KernelError::InvalidTopology {
+        detail: format!("wire is not closed between edge index {edge} and {next}"),
+    }
 }

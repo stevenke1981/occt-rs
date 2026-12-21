@@ -43,7 +43,9 @@ pub fn sew_faces(
         });
     }
     let eps = tol.confusion.max(1e-9);
-    let inv = 1.0 / eps;
+    // Use half-open cells twice the weld radius. Points within the radius
+    // stay in adjacent cells even across zero or a floating-point boundary.
+    let inv_cell_width = 0.5 / eps;
     let eps_sq = eps * eps;
 
     let mut v_cells: HashMap<[i64; 3], Vec<(Point3, VertexId)>> = HashMap::new();
@@ -63,7 +65,7 @@ pub fn sew_faces(
             store,
             face.outer_wire,
             eps_sq,
-            inv,
+            inv_cell_width,
             &mut v_cells,
             &mut v_remap,
             &mut welded_vertices,
@@ -78,7 +80,7 @@ pub fn sew_faces(
                 store,
                 iw,
                 eps_sq,
-                inv,
+                inv_cell_width,
                 &mut v_cells,
                 &mut v_remap,
                 &mut welded_vertices,
@@ -142,7 +144,7 @@ fn sew_wire(
     store: &mut BRepStore,
     wire_id: WireId,
     eps_sq: f64,
-    inv: f64,
+    inv_cell_width: f64,
     v_cells: &mut HashMap<[i64; 3], Vec<(Point3, VertexId)>>,
     v_remap: &mut HashMap<VertexId, VertexId>,
     welded_vertices: &mut usize,
@@ -163,7 +165,7 @@ fn sew_wire(
                 store,
                 edge.start,
                 eps_sq,
-                inv,
+                inv_cell_width,
                 v_cells,
                 v_remap,
                 welded_vertices,
@@ -172,7 +174,7 @@ fn sew_wire(
                 store,
                 edge.end,
                 eps_sq,
-                inv,
+                inv_cell_width,
                 v_cells,
                 v_remap,
                 welded_vertices,
@@ -253,7 +255,7 @@ fn weld_vertex(
     store: &mut BRepStore,
     vid: VertexId,
     eps_sq: f64,
-    inv: f64,
+    inv_cell_width: f64,
     cells: &mut HashMap<[i64; 3], Vec<(Point3, VertexId)>>,
     remap: &mut HashMap<VertexId, VertexId>,
     welded: &mut usize,
@@ -265,7 +267,7 @@ fn weld_vertex(
     let p = v.point;
     let base = p
         .to_array()
-        .map(|x| ((x * inv).round() as i64).clamp(i64::MIN + 1, i64::MAX - 1));
+        .map(|x| ((x * inv_cell_width).floor() as i64).clamp(i64::MIN + 1, i64::MAX - 1));
     for dx in -1..=1 {
         for dy in -1..=1 {
             for dz in -1..=1 {

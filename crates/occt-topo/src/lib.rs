@@ -223,6 +223,43 @@ mod tests {
     }
 
     #[test]
+    fn validate_checks_closed_wire_wraparound_and_counts_open_wire_endpoints() {
+        let mut store = BRepStore::new();
+        let wire = make_polygon_wire(
+            &mut store,
+            &[
+                Point3::ORIGIN,
+                Point3::new(1.0, 0.0, 0.0),
+                Point3::new(0.0, 1.0, 0.0),
+            ],
+        )
+        .expect("triangle");
+        let face_id = make_planar_face(&mut store, wire, Vec::new()).expect("face");
+        let edges = store.wire(wire).expect("wire").edges[..2].to_vec();
+
+        for is_closed in [true, false] {
+            let mut face = store.face(face_id).expect("face").clone();
+            face.outer_wire = store.add_wire(Wire::new(edges.clone(), is_closed));
+            let face = store.add_face(face);
+            let shell = store.add_shell(Shell::new(vec![Oriented::forward(face)], false));
+            let solid = store.add_solid(Solid::new(shell, Vec::new()));
+            let result = validate_solid(&store, solid);
+            if is_closed {
+                assert!(matches!(
+                    result,
+                    Err(occt_core::KernelError::InvalidTopology { detail })
+                        if detail == "wire is not closed between edge index 1 and 0"
+                ));
+            } else {
+                let report = result.expect("open wire");
+                assert_eq!(report.vertex_count, 3);
+                assert_eq!(report.edge_count, 2);
+                assert_eq!(report.open_edges, 2);
+            }
+        }
+    }
+
+    #[test]
     fn top_exp_make_face_and_optimal_bbox() {
         let mut store = BRepStore::new();
         let outer = make_polygon_wire(
@@ -255,6 +292,36 @@ mod tests {
         assert_eq!(exp.vertices.len(), 8);
         let bb = solid_optimal_bbox(&store, sol).expect("bbox");
         assert_eq!(bb.max, Point3::new(4.0, 4.0, 0.0));
+    }
+
+    #[test]
+    fn sewing_welds_radius_boundary_across_zero() {
+        let radius = 2.0_f64.powi(-20);
+        let tol = Tolerance::STANDARD.with_confusion(radius);
+        for (gap, merges) in [(radius, 1), (radius * 1.01, 0)] {
+            let mut store = BRepStore::new();
+            let mut faces = Vec::new();
+            for (left, right) in [(-2.0, -gap * 0.5), (gap * 0.5, 2.0)] {
+                let wire = make_polygon_wire(
+                    &mut store,
+                    &[
+                        Point3::new(left, 0.0, 0.0),
+                        Point3::new(right, 0.0, 0.0),
+                        Point3::new(right, 2.0, 0.0),
+                        Point3::new(left, 2.0, 0.0),
+                    ],
+                )
+                .expect("wire");
+                faces.push(make_planar_face(&mut store, wire, Vec::new()).expect("face"));
+            }
+            let sewn = sew_faces(&mut store, &faces, tol).expect("sew");
+            assert_eq!(sewn.merged_edges, merges);
+            assert_eq!(sewn.welded_vertices, 2 * merges);
+            assert_eq!(sewn.free_edges, 8 - 2 * merges);
+            let solid = store.add_solid(Solid::new(sewn.shell, Vec::new()));
+            let report = validate_solid(&store, solid).expect("validate sewn patch");
+            assert_eq!(report.open_edges, sewn.free_edges);
+        }
     }
 
     #[test]
