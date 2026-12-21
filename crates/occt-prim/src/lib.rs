@@ -13,6 +13,7 @@ pub mod mech;
 pub mod plate;
 pub mod profile;
 pub mod revol;
+mod sewn_prism;
 pub mod sweep;
 
 pub use box_prism::{MakeBox, MakePrism};
@@ -25,6 +26,7 @@ pub use mech::{MakeHelixSweep, MakeHollowCylinder};
 pub use plate::{AxialHole, MakePlateWithHoles, MakeRoundedRectPrism};
 pub use profile::{MakeAngleBracket, MakeCounterboreWasher, MakeSlotPlate};
 pub use revol::MakeRevol;
+pub use sewn_prism::{PolygonFace, sew_polygon_prism};
 pub use sweep::{MakeLoft, MakePipe, MakeWedge};
 
 use std::sync::Arc;

@@ -9,6 +9,11 @@ impl BSplineSurface {
     /// Interior knots may have multiplicity up to the corresponding degree.
     pub fn trim_rectangle(&self, bounds: UvRange) -> KernelResult<Self> {
         let domain = self.domain();
+        if bounds == domain {
+            validate_clamped(self.knots_u(), self.degree_u(), domain.u)?;
+            validate_clamped(self.knots_v(), self.degree_v(), domain.v)?;
+            return Ok(self.clone());
+        }
         let refine = |surface: &mut Self, axis: usize, cut: ParamRange, full: ParamRange| {
             let knots = |s: &Self| {
                 if axis == 0 {
