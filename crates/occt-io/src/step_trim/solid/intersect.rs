@@ -10,6 +10,7 @@ use std::collections::{HashMap, HashSet};
 
 const INITIAL_DEPTH: u8 = 2;
 const MAX_DEPTH: u8 = 4;
+const SEAM_DEPTH: u8 = 7;
 const MICRO_DEPTH: u8 = 3;
 const COLLAR_FRACTION: f64 = 0.02;
 const UV_MARGIN: f64 = 1e-9;
@@ -35,6 +36,7 @@ struct UvSeg {
     hcurve: HCurve,
     bbox: BBox2,
     micro_boxes: Vec<BBox2>,
+    witnesses: Vec<Point2>,
 }
 
 #[derive(Debug)]
@@ -80,7 +82,14 @@ impl FaceDomain {
                 let bbox = curve_bbox2(&hcurve)?;
                 let mut micro_boxes = Vec::with_capacity(1 << MICRO_DEPTH);
                 collect_micro_boxes(&hcurve, 0, &mut micro_boxes)?;
+                let witnesses = (0..=128)
+                    .filter_map(|i| {
+                        let p = hcurve.eval_point(a + (b - a) * f64::from(i) / 128.0)?;
+                        Some(Point2::new(p.x, p.y))
+                    })
+                    .collect();
                 segs.push(UvSeg {
+                    witnesses,
                     edge: item.edge,
                     hcurve,
                     bbox,
@@ -119,27 +128,35 @@ impl FaceDomain {
         }
     }
 
-    fn overlaps_collar(
+    fn inside_collar(
         &self,
         uv_box: &BBox2,
         shared_edges: &HashSet<EdgeId>,
         shared_verts: &[VertexId],
     ) -> bool {
-        let expanded = BBox2 {
-            min: Point2::new(uv_box.min.x - self.collar_u, uv_box.min.y - self.collar_v),
-            max: Point2::new(uv_box.max.x + self.collar_u, uv_box.max.y + self.collar_v),
+        // Every corner must lie within the collar of the SAME actual seam point.
+        // Missing a witness only induces further subdivision or a rejection.
+        if uv_box.size().x > 2.0 * self.collar_u || uv_box.size().y > 2.0 * self.collar_v {
+            return false;
+        }
+        let witness_box = BBox2 {
+            min: Point2::new(uv_box.max.x - self.collar_u, uv_box.max.y - self.collar_v),
+            max: Point2::new(uv_box.min.x + self.collar_u, uv_box.min.y + self.collar_v),
         };
         for seg in &self.segs {
             if shared_edges.contains(&seg.edge)
-                && seg.bbox.overlaps(&expanded, 0.0)
-                && seg.micro_boxes.iter().any(|mb| mb.overlaps(&expanded, 0.0))
+                && seg.bbox.overlaps(&witness_box, 0.0)
+                && seg
+                    .witnesses
+                    .iter()
+                    .any(|&p| witness_box.contains_point(p, 0.0))
             {
                 return true;
             }
         }
         for vert in shared_verts {
             if let Some(points) = self.vertex_uv.get(vert) {
-                if points.iter().any(|&pt| expanded.contains_point(pt, 0.0)) {
+                if points.iter().any(|&pt| witness_box.contains_point(pt, 0.0)) {
                     return true;
                 }
             }
@@ -623,13 +640,15 @@ fn check_adjacent(
     }
     let da = node_a.depth;
     let db = node_b.depth;
-    if da >= MAX_DEPTH && db >= MAX_DEPTH {
-        if dom_a.overlaps_collar(&node_a.uv, shared_edges, shared_verts)
-            || dom_b.overlaps_collar(&node_b.uv, shared_edges, shared_verts)
-            || hulls_separated(&node_a.patch, &node_b.patch, eps)
-        {
-            return Ok(());
-        }
+    if (dom_a.inside_collar(&node_a.uv, shared_edges, shared_verts)
+        && dom_b.inside_collar(&node_b.uv, shared_edges, shared_verts))
+        || (da >= MAX_DEPTH
+            && db >= MAX_DEPTH
+            && hulls_separated(&node_a.patch, &node_b.patch, eps))
+    {
+        return Ok(());
+    }
+    if da >= SEAM_DEPTH && db >= SEAM_DEPTH {
         return Err(KernelError::InvalidTopology {
             detail: format!(
                 "adjacent trimmed faces {} and {} intersect away from their shared seam",
@@ -638,8 +657,8 @@ fn check_adjacent(
             ),
         });
     }
-    let split_a = db >= MAX_DEPTH
-        || (da < MAX_DEPTH && node_a.bbox3.size().norm() >= node_b.bbox3.size().norm());
+    let split_a = db >= SEAM_DEPTH
+        || (da < SEAM_DEPTH && node_a.bbox3.size().norm() >= node_b.bbox3.size().norm());
     if split_a {
         tree_a.ensure_children(a, dom_a)?;
         let count = tree_a.nodes[a].children.as_ref().map_or(0, Vec::len);
