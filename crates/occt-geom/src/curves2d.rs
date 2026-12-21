@@ -2,10 +2,11 @@
 
 use std::f64::consts::TAU;
 
+use occt_core::nurbs_data::eval_basis_ders_fixed;
 use occt_core::{Curve2d, KernelError, KernelResult, ParamRange};
 use occt_math::{Point2, Tolerance, Vec2};
 
-use crate::nurbs::{ders_basis_funs, find_span, validate_knot_vector};
+use crate::nurbs::{find_span, validate_knot_vector};
 
 /// 2D parametric line: `P(t) = origin + t * unit_dir`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -161,15 +162,15 @@ impl BSplineCurve2d {
         })
     }
 
-    fn eval_homog(&self, u: f64, order: usize) -> ([Vec2; 2], [f64; 2]) {
+    fn eval_homog<const ROWS: usize>(&self, u: f64) -> ([Vec2; 2], [f64; 2]) {
         let uc = self.domain.clamp(u);
         let p = self.degree;
         let span = find_span(self.control_points.len(), p, uc, &self.knots);
-        let ders = ders_basis_funs(span, uc, p, order, &self.knots);
+        let ders = eval_basis_ders_fixed::<ROWS>(span, uc, p, &self.knots);
 
         let mut a = [Vec2::ZERO; 2];
         let mut w = [0.0; 2];
-        for (k, row) in ders.iter().enumerate().take(order.min(1) + 1) {
+        for (k, row) in ders.iter().enumerate() {
             for (j, &basis) in row.iter().enumerate().take(p + 1) {
                 let idx = span - p + j;
                 let cp = self.control_points[idx];
@@ -188,13 +189,13 @@ impl Curve2d for BSplineCurve2d {
     }
 
     fn point(&self, t: f64) -> Point2 {
-        let (a, w) = self.eval_homog(t, 0);
+        let (a, w) = self.eval_homog::<1>(t);
         let inv = 1.0 / w[0];
         Point2::new(a[0].x * inv, a[0].y * inv)
     }
 
     fn d1(&self, t: f64) -> Vec2 {
-        let (a, w) = self.eval_homog(t, 1);
+        let (a, w) = self.eval_homog::<2>(t);
         let inv = 1.0 / w[0];
         let c0 = a[0] * inv;
         (a[1] - c0 * w[1]) * inv

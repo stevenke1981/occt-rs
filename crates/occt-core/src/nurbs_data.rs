@@ -1,5 +1,7 @@
 //! Shared rational NURBS data contracts and evaluators (used by `occt-geom` and `occt-io`).
 
+use std::ops::Index;
+
 use occt_math::{Point3, Vec3};
 
 use crate::{Curve3d, KernelError, KernelResult, ParamRange, Surface, UvRange};
@@ -178,6 +180,66 @@ pub fn find_knot_span(n_ctrl: usize, degree: usize, u: f64, knots: &[f64]) -> us
     mid
 }
 
+const STACK_WIDTH: usize = 8;
+
+#[derive(Debug)]
+enum BasisStorage<const ROWS: usize> {
+    Inline([[f64; STACK_WIDTH]; ROWS]),
+    Heap([Vec<f64>; ROWS]),
+}
+
+/// B-spline basis values indexed by derivative order, with row zero for the basis itself.
+#[derive(Debug)]
+pub struct BasisDerivatives<const ROWS: usize> {
+    width: usize,
+    values: BasisStorage<ROWS>,
+}
+
+impl<const ROWS: usize> BasisDerivatives<ROWS> {
+    /// Iterates over the rows in increasing derivative order.
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = &[f64]> {
+        (0..ROWS).map(|k| &self[k])
+    }
+}
+
+impl<const ROWS: usize> Index<usize> for BasisDerivatives<ROWS> {
+    type Output = [f64];
+
+    fn index(&self, index: usize) -> &Self::Output {
+        match &self.values {
+            BasisStorage::Inline(rows) => &rows[index][..self.width],
+            BasisStorage::Heap(rows) => &rows[index],
+        }
+    }
+}
+
+/// Evaluates a fixed number of basis derivative rows, including the order-zero row.
+/// For degrees through seven, all working storage and output rows stay on the stack.
+///
+/// # Panics
+///
+/// Panics if `ROWS` is zero.
+#[must_use]
+pub fn eval_basis_ders_fixed<const ROWS: usize>(
+    span: usize,
+    u: f64,
+    p: usize,
+    knots: &[f64],
+) -> BasisDerivatives<ROWS> {
+    assert!(ROWS > 0, "the order-zero basis row is required");
+    let width = p + 1;
+    let values = if width <= STACK_WIDTH {
+        let mut rows = [[0.0; STACK_WIDTH]; ROWS];
+        compute_basis_ders(span, u, p, knots, &mut rows);
+        BasisStorage::Inline(rows)
+    } else {
+        let mut rows = std::array::from_fn(|_| vec![0.0; width]);
+        compute_basis_ders(span, u, p, knots, &mut rows);
+        BasisStorage::Heap(rows)
+    };
+    BasisDerivatives { width, values }
+}
+
 /// Computes non-vanishing B-spline basis functions and derivatives up to `order` (Piegl & Tiller Alg. A2.3).
 #[must_use]
 pub fn eval_basis_ders(
@@ -187,10 +249,21 @@ pub fn eval_basis_ders(
     order: usize,
     knots: &[f64],
 ) -> Vec<Vec<f64>> {
-    const STACK_WIDTH: usize = 8;
+    let mut ders = vec![vec![0.0; p + 1]; order + 1];
+    compute_basis_ders(span, u, p, knots, &mut ders);
+    ders
+}
+
+fn compute_basis_ders(
+    span: usize,
+    u: f64,
+    p: usize,
+    knots: &[f64],
+    ders: &mut [impl AsMut<[f64]>],
+) {
     const STACK_CELLS: usize = STACK_WIDTH * (STACK_WIDTH + 4);
 
-    let n = order.min(p);
+    let n = (ders.len() - 1).min(p);
     let width = p + 1;
     let scratch_len = width * (width + 4);
     // Keep the working table and recurrence rows on the stack for common degrees.
@@ -225,13 +298,12 @@ pub fn eval_basis_ders(
         ndu[j * width + j] = saved;
     }
 
-    let mut ders = vec![vec![0.0; width]; order + 1];
-    for (slot, row) in ders[0].iter_mut().zip(ndu.chunks_exact(width)) {
+    for (slot, row) in ders[0].as_mut().iter_mut().zip(ndu.chunks_exact(width)) {
         *slot = row[p];
     }
 
     if n == 0 {
-        return ders;
+        return;
     }
     for r in 0..=p {
         let mut prev = 0;
@@ -272,19 +344,18 @@ pub fn eval_basis_ders(
                 };
                 d += a[next + k] * ndu[r * width + pk];
             }
-            ders[k][r] = d;
+            ders[k].as_mut()[r] = d;
             std::mem::swap(&mut prev, &mut next);
         }
     }
 
     let mut factor = p as f64;
     for (k, row) in ders.iter_mut().enumerate().take(n + 1).skip(1) {
-        for cell in row.iter_mut().take(p + 1) {
+        for cell in row.as_mut().iter_mut().take(p + 1) {
             *cell *= factor;
         }
         factor *= (p - k) as f64;
     }
-    ders
 }
 
 /// Evaluatable `Curve3d` backed by [`NurbsCurveData`] (used by `occt-io` STEP import).
@@ -308,14 +379,14 @@ impl RawNurbsCurve3d {
         Ok(Self { data, domain })
     }
 
-    fn eval_h(&self, u: f64, order: usize) -> ([Vec3; 3], [f64; 3]) {
+    fn eval_h<const ROWS: usize>(&self, u: f64) -> ([Vec3; 3], [f64; 3]) {
         let uc = self.domain.clamp(u);
         let p = self.data.degree;
         let span = find_knot_span(self.data.control_points.len(), p, uc, &self.data.knots);
-        let ders = eval_basis_ders(span, uc, p, order, &self.data.knots);
+        let ders = eval_basis_ders_fixed::<ROWS>(span, uc, p, &self.data.knots);
         let mut a = [Vec3::ZERO; 3];
         let mut w = [0.0; 3];
-        for (k, row) in ders.iter().enumerate().take(order.min(2) + 1) {
+        for (k, row) in ders.iter().enumerate() {
             for (j, &basis) in row.iter().enumerate().take(p + 1) {
                 let idx = span - p + j;
                 let cp = self.data.control_points[idx];
@@ -334,19 +405,19 @@ impl Curve3d for RawNurbsCurve3d {
     }
 
     fn point(&self, t: f64) -> Point3 {
-        let (a, w) = self.eval_h(t, 0);
+        let (a, w) = self.eval_h::<1>(t);
         let inv = 1.0 / w[0];
         Point3::new(a[0].x * inv, a[0].y * inv, a[0].z * inv)
     }
 
     fn d1(&self, t: f64) -> Vec3 {
-        let (a, w) = self.eval_h(t, 1);
+        let (a, w) = self.eval_h::<2>(t);
         let c0 = a[0] / w[0];
         (a[1] - c0 * w[1]) / w[0]
     }
 
     fn d2(&self, t: f64) -> Vec3 {
-        let (a, w) = self.eval_h(t, 2);
+        let (a, w) = self.eval_h::<3>(t);
         let c0 = a[0] / w[0];
         let c1 = (a[1] - c0 * w[1]) / w[0];
         (a[2] - c1 * (2.0 * w[1]) - c0 * w[2]) / w[0]
@@ -404,8 +475,8 @@ impl Surface for RawNurbsSurface {
         let (pu, pv) = (self.data.degree_u, self.data.degree_v);
         let su = find_knot_span(self.data.control_grid.len(), pu, uc, &self.data.knots_u);
         let sv = find_knot_span(self.data.control_grid[0].len(), pv, vc, &self.data.knots_v);
-        let bu = eval_basis_ders(su, uc, pu, 0, &self.data.knots_u);
-        let bv = eval_basis_ders(sv, vc, pv, 0, &self.data.knots_v);
+        let bu = eval_basis_ders_fixed::<1>(su, uc, pu, &self.data.knots_u);
+        let bv = eval_basis_ders_fixed::<1>(sv, vc, pv, &self.data.knots_v);
         let mut num = Vec3::ZERO;
         let mut den = 0.0;
         for (i, &bu0) in bu[0].iter().enumerate().take(pu + 1) {
@@ -427,8 +498,8 @@ impl Surface for RawNurbsSurface {
         let (pu, pv) = (self.data.degree_u, self.data.degree_v);
         let su = find_knot_span(self.data.control_grid.len(), pu, uc, &self.data.knots_u);
         let sv = find_knot_span(self.data.control_grid[0].len(), pv, vc, &self.data.knots_v);
-        let bu = eval_basis_ders(su, uc, pu, 1, &self.data.knots_u);
-        let bv = eval_basis_ders(sv, vc, pv, 1, &self.data.knots_v);
+        let bu = eval_basis_ders_fixed::<2>(su, uc, pu, &self.data.knots_u);
+        let bv = eval_basis_ders_fixed::<2>(sv, vc, pv, &self.data.knots_v);
         let (mut a00, mut a10, mut a01) = (Vec3::ZERO, Vec3::ZERO, Vec3::ZERO);
         let (mut w00, mut w10, mut w01) = (0.0, 0.0, 0.0);
         for (i, (&bu0, &bu1)) in bu[0].iter().zip(&bu[1]).enumerate().take(pu + 1) {
@@ -458,7 +529,7 @@ impl Surface for RawNurbsSurface {
 
 #[cfg(test)]
 mod tests {
-    use super::{eval_basis_ders, find_knot_span};
+    use super::{eval_basis_ders, eval_basis_ders_fixed, find_knot_span};
 
     fn bernstein(degree: usize, index: isize, u: f64) -> f64 {
         if index < 0 || index as usize > degree {
@@ -512,5 +583,38 @@ mod tests {
         let ders = eval_basis_ders(span, 0.5, 2, 2, &knots);
         assert_eq!(span, 4);
         assert_eq!(ders, [[1.0, 0.0, 0.0], [-4.0, 4.0, 0.0], [8.0, -16.0, 8.0]]);
+    }
+
+    #[test]
+    fn fixed_basis_rows_match_owned_rows_at_repeated_knots_and_endpoints() {
+        for degree in [1, 3, 7, 8, 12] {
+            let mut knots = vec![0.0; degree + 1];
+            knots.extend([0.25, 0.5, 0.5, 0.75]);
+            knots.extend(std::iter::repeat_n(1.0, degree + 1));
+            let n_ctrl = knots.len() - degree - 1;
+
+            for u in [0.0, 0.125, 0.499, 0.5, 0.501, 0.875, 1.0] {
+                let span = find_knot_span(n_ctrl, degree, u, &knots);
+                let owned = eval_basis_ders(span, u, degree, 2, &knots);
+                let point = eval_basis_ders_fixed::<1>(span, u, degree, &knots);
+                let tangent = eval_basis_ders_fixed::<2>(span, u, degree, &knots);
+                let curvature = eval_basis_ders_fixed::<3>(span, u, degree, &knots);
+
+                let check = |rows: &[&[f64]]| {
+                    for (order, (row, expected)) in rows.iter().zip(&owned).enumerate() {
+                        assert_eq!(row.len(), degree + 1);
+                        assert!(
+                            row.iter()
+                                .zip(expected)
+                                .all(|(a, b)| a.to_bits() == b.to_bits()),
+                            "degree {degree}, parameter {u}, derivative {order}",
+                        );
+                    }
+                };
+                check(&[&point[0]]);
+                check(&[&tangent[0], &tangent[1]]);
+                check(&[&curvature[0], &curvature[1], &curvature[2]]);
+            }
+        }
     }
 }

@@ -1,9 +1,10 @@
 //! Rational and non-rational NURBS B-Spline curves and surfaces
 //! (Cox-de Boor basis + derivatives, Boehm knot insertion, tensor-product surfaces).
 
+use occt_core::nurbs_data::eval_basis_ders_fixed;
 use occt_core::{
     Curve3d, KernelError, KernelResult, NurbsCurveData, NurbsSurfaceData, ParamRange, Surface,
-    UvRange, eval_basis_ders, find_knot_span, validate_nurbs_knots,
+    UvRange, find_knot_span, validate_nurbs_knots,
 };
 use occt_math::{Point3, Vec3};
 
@@ -18,16 +19,6 @@ pub(crate) fn validate_knot_vector(
 
 pub(crate) fn find_span(n_ctrl: usize, degree: usize, u: f64, knots: &[f64]) -> usize {
     find_knot_span(n_ctrl, degree, u, knots)
-}
-
-pub(crate) fn ders_basis_funs(
-    span: usize,
-    u: f64,
-    p: usize,
-    order: usize,
-    knots: &[f64],
-) -> Vec<Vec<f64>> {
-    eval_basis_ders(span, u, p, order, knots)
 }
 
 /// Rational 3D NURBS B-Spline curve (`Geom_BSplineCurve`).
@@ -128,15 +119,15 @@ impl BSplineCurve3d {
     }
 
     /// Evaluates homogeneous `(A, A', A'')` and `(w, w', w'')` at parameter `u`.
-    fn eval_homogeneous_ders(&self, u: f64, order: usize) -> ([Vec3; 3], [f64; 3]) {
+    fn eval_homogeneous_ders<const ROWS: usize>(&self, u: f64) -> ([Vec3; 3], [f64; 3]) {
         let u_clamped = self.domain.clamp(u);
         let p = self.degree;
         let span = find_span(self.control_points.len(), p, u_clamped, &self.knots);
-        let ders = ders_basis_funs(span, u_clamped, p, order, &self.knots);
+        let ders = eval_basis_ders_fixed::<ROWS>(span, u_clamped, p, &self.knots);
 
         let mut a = [Vec3::ZERO; 3];
         let mut w = [0.0; 3];
-        for (k, row) in ders.iter().enumerate().take(order.min(2) + 1) {
+        for (k, row) in ders.iter().enumerate() {
             for (j, &basis) in row.iter().enumerate().take(p + 1) {
                 let idx = span - p + j;
                 let cp = self.control_points[idx];
@@ -172,19 +163,19 @@ impl Curve3d for BSplineCurve3d {
     }
 
     fn point(&self, t: f64) -> Point3 {
-        let (a, w) = self.eval_homogeneous_ders(t, 0);
+        let (a, w) = self.eval_homogeneous_ders::<1>(t);
         let inv = 1.0 / w[0];
         Point3::new(a[0].x * inv, a[0].y * inv, a[0].z * inv)
     }
 
     fn d1(&self, t: f64) -> Vec3 {
-        let (a, w) = self.eval_homogeneous_ders(t, 1);
+        let (a, w) = self.eval_homogeneous_ders::<2>(t);
         let c0 = a[0] / w[0];
         (a[1] - c0 * w[1]) / w[0]
     }
 
     fn d2(&self, t: f64) -> Vec3 {
-        let (a, w) = self.eval_homogeneous_ders(t, 2);
+        let (a, w) = self.eval_homogeneous_ders::<3>(t);
         let c0 = a[0] / w[0];
         let c1 = (a[1] - c0 * w[1]) / w[0];
         (a[2] - c1 * (2.0 * w[1]) - c0 * w[2]) / w[0]
@@ -443,8 +434,8 @@ impl Surface for BSplineSurface {
         let pv = self.degree_v;
         let su = find_span(self.control_grid.len(), pu, uc, &self.knots_u);
         let sv = find_span(self.control_grid[0].len(), pv, vc, &self.knots_v);
-        let bu = ders_basis_funs(su, uc, pu, 0, &self.knots_u);
-        let bv = ders_basis_funs(sv, vc, pv, 0, &self.knots_v);
+        let bu = eval_basis_ders_fixed::<1>(su, uc, pu, &self.knots_u);
+        let bv = eval_basis_ders_fixed::<1>(sv, vc, pv, &self.knots_v);
 
         let mut num = Vec3::ZERO;
         let mut den = 0.0;
@@ -468,8 +459,8 @@ impl Surface for BSplineSurface {
         let pv = self.degree_v;
         let su = find_span(self.control_grid.len(), pu, uc, &self.knots_u);
         let sv = find_span(self.control_grid[0].len(), pv, vc, &self.knots_v);
-        let bu = ders_basis_funs(su, uc, pu, 1, &self.knots_u);
-        let bv = ders_basis_funs(sv, vc, pv, 1, &self.knots_v);
+        let bu = eval_basis_ders_fixed::<2>(su, uc, pu, &self.knots_u);
+        let bv = eval_basis_ders_fixed::<2>(sv, vc, pv, &self.knots_v);
 
         let mut a00 = Vec3::ZERO;
         let mut a10 = Vec3::ZERO;
