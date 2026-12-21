@@ -124,15 +124,27 @@ impl BBox2 {
         };
         if boxes.len() >= 256 && total > extent * 16. {
             let secondary = |i: usize| if x { boxes[i].min.y } else { boxes[i].min.x };
+            // A few labels or short end rows should not force all regular
+            // courses through the block scan. Count rows first, otherwise
+            // scattered clouds with many singletons would pay a quadratic cost.
+            let mut rows = 0;
+            let mut short = false;
             for row in order.chunk_by_mut(|&i, &j| lo(i) == lo(j)) {
+                rows += 1;
                 if row.len() >= 12 {
                     row.sort_unstable_by(|&i, &j| secondary(i).total_cmp(&secondary(j)));
+                } else if row.len() > 1 {
+                    short = true;
                 }
             }
-            if order
-                .chunk_by(|&i, &j| lo(i) == lo(j))
-                .all(|r| r.len() >= 12)
-            {
+            if rows <= order.len() / 12 {
+                if short {
+                    for row in order.chunk_by_mut(|&i, &j| lo(i) == lo(j)) {
+                        if (2..12).contains(&row.len()) {
+                            row.sort_unstable_by(|&i, &j| secondary(i).total_cmp(&secondary(j)));
+                        }
+                    }
+                }
                 Self::scan_rows(boxes, tol, x, &order, &mut visit);
             } else {
                 Self::scan_groups(boxes, tol, x, &order, &mut visit);

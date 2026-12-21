@@ -173,3 +173,33 @@ fn ordered_grid_transpose_and_reversed_rows() {
         }
     }
 }
+
+#[test]
+fn irregular_labels_and_short_reversed_end_rows() {
+    let mut cells = Vec::new();
+    for y in 0..40 {
+        let n = match y % 11 {
+            0 => 1,
+            1 => 7,
+            _ => 48,
+        };
+        for x in (0..n).rev() {
+            let (u, v) = (f64::from(x), f64::from(y));
+            cells.push(BBox2 {
+                min: Point2::new(u, v),
+                max: Point2::new(u + 1.2, v + if x % 9 == 0 { 2. } else { 1. }),
+            });
+        }
+    }
+    for _ in 0..2 {
+        for tolerance in [-0.1, 0., 0.25] {
+            let mut hits = fast(&cells, tolerance);
+            hits.sort_unstable();
+            assert_eq!(hits, baseline(&cells, tolerance));
+        }
+        for b in &mut cells {
+            std::mem::swap(&mut b.min.x, &mut b.min.y);
+            std::mem::swap(&mut b.max.x, &mut b.max.y);
+        }
+    }
+}
