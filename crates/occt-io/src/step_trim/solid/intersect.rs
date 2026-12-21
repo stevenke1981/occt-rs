@@ -4,15 +4,20 @@
 use super::super::bezier::{BezierPatch, HCurve, SurfaceBezierGrid, subcurve_bezier};
 use super::{invalid, valid_weight};
 use occt_core::{KernelError, KernelResult, NurbsCurveData};
-use occt_math::{BBox2, BBox3, Point2};
+use occt_math::{BBox2, BBox3, Point2, Point3, Vec3};
 use occt_topo::{EdgeId, VertexId};
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
+
+mod contact;
+mod regular;
+#[cfg(test)]
+mod tests;
 
 const INITIAL_DEPTH: u8 = 2;
 const MAX_DEPTH: u8 = 4;
 const SEAM_DEPTH: u8 = 7;
 const MICRO_DEPTH: u8 = 3;
-const COLLAR_FRACTION: f64 = 0.02;
 const UV_MARGIN: f64 = 1e-9;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,26 +41,32 @@ struct UvSeg {
     hcurve: HCurve,
     bbox: BBox2,
     micro_boxes: Vec<BBox2>,
-    witnesses: Vec<Point2>,
+    edge_params: [f64; 2],
 }
 
 #[derive(Debug)]
 struct FaceDomain {
-    collar_u: f64,
-    collar_v: f64,
     segs: Vec<UvSeg>,
     vertex_uv: HashMap<VertexId, Vec<Point2>>,
 }
 
 impl FaceDomain {
-    fn build(grid: &SurfaceBezierGrid, edges: &[TrimEdgeRef<'_>]) -> KernelResult<Self> {
-        let [u0, u1] = grid.u_domain();
-        let [v0, v1] = grid.v_domain();
+    fn build(edges: &[TrimEdgeRef<'_>]) -> KernelResult<Self> {
         let mut segs = Vec::new();
         let mut vertex_uv: HashMap<VertexId, Vec<Point2>> = HashMap::new();
         for item in edges {
             let uv = item.uv;
             let p = uv.degree;
+            let lo = uv.knots[p];
+            let hi = uv.knots[uv.control_points.len()];
+            let forward = item.start.index() < item.end.index();
+            let parameter = |value| {
+                if forward {
+                    (value - lo) / (hi - lo)
+                } else {
+                    (hi - value) / (hi - lo)
+                }
+            };
             let scale = uv.weights.iter().copied().fold(0.0_f64, f64::max);
             if !valid_weight(scale) {
                 return Err(invalid("trim UV curve weight scale is invalid"));
@@ -82,27 +93,16 @@ impl FaceDomain {
                 let bbox = curve_bbox2(&hcurve)?;
                 let mut micro_boxes = Vec::with_capacity(1 << MICRO_DEPTH);
                 collect_micro_boxes(&hcurve, 0, &mut micro_boxes)?;
-                let witnesses = (0..=128)
-                    .filter_map(|i| {
-                        let p = hcurve.eval_point(a + (b - a) * f64::from(i) / 128.0)?;
-                        Some(Point2::new(p.x, p.y))
-                    })
-                    .collect();
                 segs.push(UvSeg {
-                    witnesses,
                     edge: item.edge,
                     hcurve,
                     bbox,
                     micro_boxes,
+                    edge_params: [parameter(a), parameter(b)],
                 });
             }
         }
-        Ok(Self {
-            collar_u: COLLAR_FRACTION * (u1 - u0),
-            collar_v: COLLAR_FRACTION * (v1 - v0),
-            segs,
-            vertex_uv,
-        })
+        Ok(Self { segs, vertex_uv })
     }
 
     fn classify(&self, uv_box: &BBox2) -> ActiveState {
@@ -128,40 +128,10 @@ impl FaceDomain {
         }
     }
 
-    fn inside_collar(
-        &self,
-        uv_box: &BBox2,
-        shared_edges: &HashSet<EdgeId>,
-        shared_verts: &[VertexId],
-    ) -> bool {
-        // Every corner must lie within the collar of the SAME actual seam point.
-        // Missing a witness only induces further subdivision or a rejection.
-        if uv_box.size().x > 2.0 * self.collar_u || uv_box.size().y > 2.0 * self.collar_v {
-            return false;
-        }
-        let witness_box = BBox2 {
-            min: Point2::new(uv_box.max.x - self.collar_u, uv_box.max.y - self.collar_v),
-            max: Point2::new(uv_box.min.x + self.collar_u, uv_box.min.y + self.collar_v),
-        };
-        for seg in &self.segs {
-            if shared_edges.contains(&seg.edge)
-                && seg.bbox.overlaps(&witness_box, 0.0)
-                && seg
-                    .witnesses
-                    .iter()
-                    .any(|&p| witness_box.contains_point(p, 0.0))
-            {
-                return true;
-            }
-        }
-        for vert in shared_verts {
-            if let Some(points) = self.vertex_uv.get(vert) {
-                if points.iter().any(|&pt| witness_box.contains_point(pt, 0.0)) {
-                    return true;
-                }
-            }
-        }
-        false
+    fn witnesses_vertex(&self, vertex: VertexId, uv: &BBox2) -> bool {
+        self.vertex_uv
+            .get(&vertex)
+            .is_some_and(|points| points.iter().any(|&pt| uv.contains_point(pt, UV_MARGIN)))
     }
 }
 
@@ -214,6 +184,42 @@ struct PatchNode {
     state: ActiveState,
     depth: u8,
     children: Option<Vec<usize>>,
+    hull: OnceCell<HullFrame>,
+    contacts: OnceCell<Vec<contact::EdgeContact>>,
+}
+
+#[derive(Debug)]
+struct HullFrame {
+    center: Point3,
+    du: Vec3,
+    dv: Vec3,
+    normal: Vec3,
+    poles: Vec<Point3>,
+}
+
+impl PatchNode {
+    fn edge_contacts(&self, domain: &FaceDomain) -> &[contact::EdgeContact] {
+        if self.state != ActiveState::Boundary {
+            return &[];
+        }
+        self.contacts
+            .get_or_init(|| contact::edge_contacts(domain, &self.uv))
+    }
+
+    fn hull(&self) -> &HullFrame {
+        self.hull.get_or_init(|| {
+            let p = &self.patch;
+            let (center, du, dv) =
+                p.eval_point_and_d1(p.u[0].midpoint(p.u[1]), p.v[0].midpoint(p.v[1]));
+            HullFrame {
+                center,
+                du,
+                dv,
+                normal: du.cross(dv),
+                poles: p.poles.iter().map(|p| p.project_unchecked()).collect(),
+            }
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -223,7 +229,7 @@ struct PatchTree {
 }
 
 impl PatchTree {
-    fn build(grid: &SurfaceBezierGrid, domain: &FaceDomain) -> KernelResult<Self> {
+    fn build(grid: &SurfaceBezierGrid, domain: &FaceDomain, reference: Vec3) -> KernelResult<Self> {
         let mut nodes = Vec::with_capacity(grid.patches.len() * 21);
         let mut roots = Vec::with_capacity(grid.patches.len());
         for patch in &grid.patches {
@@ -244,13 +250,15 @@ impl PatchTree {
                 state,
                 depth: 0,
                 children: None,
+                hull: OnceCell::new(),
+                contacts: OnceCell::new(),
             });
             roots.push(idx);
         }
         let mut tree = Self { nodes, roots };
         for i in 0..tree.roots.len() {
             let root = tree.roots[i];
-            tree.pre_refine_and_check_normals(root, domain)?;
+            tree.pre_refine_and_check_normals(root, domain, reference)?;
         }
         Ok(tree)
     }
@@ -280,6 +288,8 @@ impl PatchTree {
                 state,
                 depth: next_depth,
                 children: None,
+                hull: OnceCell::new(),
+                contacts: OnceCell::new(),
             });
             kids.push(child_idx);
         }
@@ -291,25 +301,34 @@ impl PatchTree {
         &mut self,
         idx: usize,
         domain: &FaceDomain,
+        reference: Vec3,
     ) -> KernelResult<()> {
         let depth = self.nodes[idx].depth;
         if depth >= INITIAL_DEPTH {
-            check_patch_normal_cone(&self.nodes[idx].patch)?;
-            return Ok(());
+            let patch = &self.nodes[idx].patch;
+            check_patch_normal_cone(patch, reference)?;
+            if regular::positive_jacobian(patch, reference) {
+                return Ok(());
+            }
+            if depth >= SEAM_DEPTH {
+                return Err(invalid(
+                    "a trimmed surface Jacobian cannot be bounded away from a fold",
+                ));
+            }
         }
         self.ensure_children(idx, domain)?;
         let count = self.nodes[idx].children.as_ref().map_or(0, Vec::len);
         for k in 0..count {
             let child = self.nodes[idx].children.as_ref().map(|c| c[k]);
             if let Some(child_idx) = child {
-                self.pre_refine_and_check_normals(child_idx, domain)?;
+                self.pre_refine_and_check_normals(child_idx, domain, reference)?;
             }
         }
         Ok(())
     }
 }
 
-fn check_whole_surface_normals(grid: &SurfaceBezierGrid) -> KernelResult<()> {
+fn check_whole_surface_normals(grid: &SurfaceBezierGrid) -> KernelResult<Vec3> {
     let [u0, u1] = grid.u_domain();
     let [v0, v1] = grid.v_domain();
     let normal = |a: f64, b: f64| {
@@ -332,10 +351,10 @@ fn check_whole_surface_normals(grid: &SurfaceBezierGrid) -> KernelResult<()> {
             }
         }
     }
-    Ok(())
+    Ok(reference)
 }
 
-fn check_patch_normal_cone(patch: &BezierPatch) -> KernelResult<()> {
+fn check_patch_normal_cone(patch: &BezierPatch, reference: Vec3) -> KernelResult<()> {
     let [u0, u1] = patch.u;
     let [v0, v1] = patch.v;
     let normal = |u: f64, v: f64| {
@@ -343,14 +362,14 @@ fn check_patch_normal_cone(patch: &BezierPatch) -> KernelResult<()> {
         du.cross(dv)
     };
     let center = normal(u0.midpoint(u1), v0.midpoint(v1));
-    if !center.is_finite() || center.norm_squared() == 0.0 {
+    if !center.is_finite() || center.dot(reference) <= 0.0 {
         return Err(invalid(
             "a trimmed surface has a sampled fold or singular normal",
         ));
     }
     for (u, v) in [(u0, v0), (u1, v0), (u0, v1), (u1, v1)] {
         let corner = normal(u, v);
-        if !corner.is_finite() || corner.dot(center) <= 0.0 {
+        if !corner.is_finite() || corner.dot(reference) <= 0.0 {
             return Err(invalid(
                 "a trimmed surface has a sampled fold or singular normal",
             ));
@@ -370,9 +389,9 @@ pub(super) fn validate(
     let mut domains = Vec::with_capacity(grids.len());
     let mut trees = Vec::with_capacity(grids.len());
     for (grid, edges) in grids.iter().zip(face_edges) {
-        check_whole_surface_normals(grid)?;
-        let domain = FaceDomain::build(grid, edges)?;
-        let tree = PatchTree::build(grid, &domain)?;
+        let reference = check_whole_surface_normals(grid)?;
+        let domain = FaceDomain::build(edges)?;
+        let tree = PatchTree::build(grid, &domain, reference)?;
         domains.push(domain);
         trees.push(tree);
     }
@@ -414,12 +433,6 @@ pub(super) fn validate(
                     }
                 }
             } else {
-                let edges_i: HashSet<EdgeId> = face_edges[i].iter().map(|e| e.edge).collect();
-                let shared_edges: HashSet<EdgeId> = face_edges[j]
-                    .iter()
-                    .map(|e| e.edge)
-                    .filter(|id| edges_i.contains(id))
-                    .collect();
                 for &ra in &roots_a {
                     for &rb in &roots_b {
                         check_adjacent(
@@ -429,7 +442,6 @@ pub(super) fn validate(
                             &domains[j],
                             ra,
                             rb,
-                            &shared_edges,
                             &shared_verts,
                             i,
                             j,
@@ -443,21 +455,13 @@ pub(super) fn validate(
     Ok(())
 }
 
-fn uv_separated(a: &BBox2, b: &BBox2, cu: f64, cv: f64) -> bool {
-    let expanded = BBox2 {
-        min: Point2::new(a.min.x - cu, a.min.y - cv),
-        max: Point2::new(a.max.x + cu, a.max.y + cv),
-    };
-    !expanded.overlaps(b, 0.0)
-}
-
-fn hulls_separated(a: &BezierPatch, b: &BezierPatch, eps: f64) -> bool {
-    let (pa, dua, dva) = a.eval_point_and_d1(a.u[0].midpoint(a.u[1]), a.v[0].midpoint(a.v[1]));
-    let (pb, dub, dvb) = b.eval_point_and_d1(b.u[0].midpoint(b.u[1]), b.v[0].midpoint(b.v[1]));
-    let na = dua.cross(dva);
-    let nb = dub.cross(dvb);
+fn hulls_separated(a: &PatchNode, b: &PatchNode, eps: f64) -> bool {
+    let a = a.hull();
+    let b = b.hull();
+    let (dua, dva, na) = (a.du, a.dv, a.normal);
+    let (dub, dvb, nb) = (b.du, b.dv, b.normal);
     let axes = [
-        pb - pa,
+        b.center - a.center,
         dua,
         dva,
         na,
@@ -473,11 +477,10 @@ fn hulls_separated(a: &BezierPatch, b: &BezierPatch, eps: f64) -> bool {
         dua.cross(dvb),
         dva.cross(dub),
     ];
-    let project_range = |patch: &BezierPatch, axis: occt_math::Vec3| -> (f64, f64) {
+    let project_range = |hull: &HullFrame, axis: Vec3| -> (f64, f64) {
         let mut lo = f64::INFINITY;
         let mut hi = f64::NEG_INFINITY;
-        for hp in &patch.poles {
-            let p = hp.project_unchecked();
+        for p in &hull.poles {
             let d = p.x * axis.x + p.y * axis.y + p.z * axis.z;
             lo = lo.min(d);
             hi = hi.max(d);
@@ -518,8 +521,8 @@ fn check_self_pair(
         if a != b
             && node_a.state != ActiveState::Outside
             && node_b.state != ActiveState::Outside
-            && uv_separated(&node_a.uv, &node_b.uv, domain.collar_u, domain.collar_v)
-            && !hulls_separated(&node_a.patch, &node_b.patch, eps)
+            && !node_a.uv.overlaps(&node_b.uv, UV_MARGIN)
+            && !hulls_separated(node_a, node_b, eps)
         {
             return Err(KernelError::InvalidTopology {
                 detail: format!(
@@ -586,7 +589,7 @@ fn check_non_adjacent(
     let da = node_a.depth;
     let db = node_b.depth;
     if da >= MAX_DEPTH && db >= MAX_DEPTH {
-        if hulls_separated(&node_a.patch, &node_b.patch, eps) {
+        if hulls_separated(node_a, node_b, eps) {
             return Ok(());
         }
         return Err(KernelError::InvalidTopology {
@@ -627,7 +630,6 @@ fn check_adjacent(
     dom_b: &FaceDomain,
     a: usize,
     b: usize,
-    shared_edges: &HashSet<EdgeId>,
     shared_verts: &[VertexId],
     i: usize,
     j: usize,
@@ -640,15 +642,17 @@ fn check_adjacent(
     }
     let da = node_a.depth;
     let db = node_b.depth;
-    if (dom_a.inside_collar(&node_a.uv, shared_edges, shared_verts)
-        && dom_b.inside_collar(&node_b.uv, shared_edges, shared_verts))
-        || (da >= MAX_DEPTH
-            && db >= MAX_DEPTH
-            && hulls_separated(&node_a.patch, &node_b.patch, eps))
-    {
-        return Ok(());
-    }
     if da >= SEAM_DEPTH && db >= SEAM_DEPTH {
+        if shared_verts.iter().any(|&vertex| {
+            dom_a.witnesses_vertex(vertex, &node_a.uv) && dom_b.witnesses_vertex(vertex, &node_b.uv)
+        }) {
+            return Ok(());
+        }
+        if contact::same_edge_contact(node_a.edge_contacts(dom_a), node_b.edge_contacts(dom_b))
+            || hulls_separated(node_a, node_b, eps)
+        {
+            return Ok(());
+        }
         return Err(KernelError::InvalidTopology {
             detail: format!(
                 "adjacent trimmed faces {} and {} intersect away from their shared seam",
@@ -657,6 +661,9 @@ fn check_adjacent(
             ),
         });
     }
+    if da >= MAX_DEPTH && db >= MAX_DEPTH && hulls_separated(node_a, node_b, eps) {
+        return Ok(());
+    }
     let split_a = db >= SEAM_DEPTH
         || (da < SEAM_DEPTH && node_a.bbox3.size().norm() >= node_b.bbox3.size().norm());
     if split_a {
@@ -664,19 +671,7 @@ fn check_adjacent(
         let count = tree_a.nodes[a].children.as_ref().map_or(0, Vec::len);
         for k in 0..count {
             if let Some(ca) = tree_a.nodes[a].children.as_ref().map(|c| c[k]) {
-                check_adjacent(
-                    tree_a,
-                    dom_a,
-                    tree_b,
-                    dom_b,
-                    ca,
-                    b,
-                    shared_edges,
-                    shared_verts,
-                    i,
-                    j,
-                    eps,
-                )?;
+                check_adjacent(tree_a, dom_a, tree_b, dom_b, ca, b, shared_verts, i, j, eps)?;
             }
         }
     } else {
@@ -684,19 +679,7 @@ fn check_adjacent(
         let count = tree_b.nodes[b].children.as_ref().map_or(0, Vec::len);
         for k in 0..count {
             if let Some(cb) = tree_b.nodes[b].children.as_ref().map(|c| c[k]) {
-                check_adjacent(
-                    tree_a,
-                    dom_a,
-                    tree_b,
-                    dom_b,
-                    a,
-                    cb,
-                    shared_edges,
-                    shared_verts,
-                    i,
-                    j,
-                    eps,
-                )?;
+                check_adjacent(tree_a, dom_a, tree_b, dom_b, a, cb, shared_verts, i, j, eps)?;
             }
         }
     }

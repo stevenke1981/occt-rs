@@ -1,0 +1,73 @@
+use super::*;
+use occt_core::NurbsSurfaceData;
+use occt_math::Point3;
+
+#[test]
+fn rejects_fold_between_normal_samples_in_small_knot_span() -> KernelResult<()> {
+    let [start, end] = [0.0, 0.01];
+    let map_surface = |delta: f64| -> KernelResult<SurfaceBezierGrid> {
+        // In the first span, dx/dt is proportional to (t - 0.3)^2 + delta.
+        // A negative delta folds twice between the old t = 0.25 and 0.375 samples.
+        let derivative_constant = 0.09 + delta;
+        let scale = (end - start) / (1.0 / 3.0 - 0.3 + derivative_constant);
+        let xs = [
+            start,
+            start + scale * derivative_constant / 3.0,
+            start + scale * (2.0 * derivative_constant - 0.3) / 3.0,
+            end,
+            end + (1.0 - end) / 3.0,
+            end + 2.0 * (1.0 - end) / 3.0,
+            1.0,
+        ];
+        SurfaceBezierGrid::from_nurbs(&NurbsSurfaceData {
+            degree_u: 3,
+            degree_v: 1,
+            knots_u: vec![
+                start, start, start, start, end, end, end, 1.0, 1.0, 1.0, 1.0,
+            ],
+            knots_v: vec![0.0, 0.0, 1.0, 1.0],
+            control_grid: xs
+                .iter()
+                .map(|&x| vec![Point3::new(x, 0.0, 0.0), Point3::new(x, 1.0, 0.0)])
+                .collect(),
+            weights: vec![vec![1.0; 2]; xs.len()],
+        })
+    };
+    let ring = [
+        Point3::new(0.0, 0.0, 0.0),
+        Point3::new(1.0, 0.0, 0.0),
+        Point3::new(1.0, 1.0, 0.0),
+        Point3::new(0.0, 1.0, 0.0),
+    ];
+    let curves: Vec<_> = (0..ring.len())
+        .map(|i| NurbsCurveData {
+            degree: 1,
+            knots: vec![0.0, 0.0, 1.0, 1.0],
+            control_points: vec![ring[i], ring[(i + 1) % ring.len()]],
+            weights: vec![1.0; 2],
+        })
+        .collect();
+    let edges: Vec<_> = (0..4)
+        .zip(&curves)
+        .map(|(i, uv)| TrimEdgeRef {
+            edge: EdgeId::new(i, 0),
+            start: VertexId::new(i, 0),
+            end: VertexId::new((i + 1) % 4, 0),
+            uv,
+        })
+        .collect();
+    let vertices = [HashSet::new()];
+    let valid = map_surface(0.000_1)?;
+    assert!(validate(&[valid], std::slice::from_ref(&edges), &vertices, 1e-9).is_ok());
+
+    let folded = map_surface(-0.000_1)?;
+    assert!(check_whole_surface_normals(&folded).is_ok());
+    let (_, du, dv) = folded.point_and_d1(0.003, 0.5);
+    assert!(du.cross(dv).z < 0.0);
+    let result = validate(&[folded], &[edges], &vertices, 1e-9);
+    assert!(matches!(
+        result,
+        Err(KernelError::InvalidTopology { detail }) if detail.contains("fold")
+    ));
+    Ok(())
+}

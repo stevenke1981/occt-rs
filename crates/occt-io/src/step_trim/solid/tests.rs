@@ -428,6 +428,8 @@ fn adjacent_crossing_without_fold_is_rejected() {
     check_crossing(3.0, 0.75);
     // Second intersection at 1 - 1 / 1.04 of the span, inside the first 1/16 leaf.
     check_crossing(1.04, 0.52);
+    // Second intersection at ~0.0099, inside the old 2% seam collar on both faces.
+    check_crossing(1.01, 0.505);
 }
 
 fn check_crossing(drop_z: f64, drop_x: f64) {
