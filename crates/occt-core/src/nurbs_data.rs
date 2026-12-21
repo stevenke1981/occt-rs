@@ -187,74 +187,93 @@ pub fn eval_basis_ders(
     order: usize,
     knots: &[f64],
 ) -> Vec<Vec<f64>> {
+    const STACK_WIDTH: usize = 8;
+    const STACK_CELLS: usize = STACK_WIDTH * (STACK_WIDTH + 4);
+
     let n = order.min(p);
-    let mut ndu = vec![vec![0.0; p + 1]; p + 1];
-    let mut left = vec![0.0; p + 1];
-    let mut right = vec![0.0; p + 1];
-    ndu[0][0] = 1.0;
+    let width = p + 1;
+    let scratch_len = width * (width + 4);
+    // Keep the working table and recurrence rows on the stack for common degrees.
+    let mut stack = [0.0; STACK_CELLS];
+    let mut heap;
+    let scratch = if width <= STACK_WIDTH {
+        &mut stack[..scratch_len]
+    } else {
+        heap = vec![0.0; scratch_len];
+        &mut heap
+    };
+    let (ndu, scratch) = scratch.split_at_mut(width * width);
+    let (left, scratch) = scratch.split_at_mut(width);
+    let (right, a) = scratch.split_at_mut(width);
+    ndu[0] = 1.0;
 
     for j in 1..=p {
         left[j] = u - knots[span + 1 - j];
         right[j] = knots[span + j] - u;
         let mut saved = 0.0;
         for r in 0..j {
-            ndu[j][r] = right[r + 1] + left[j - r];
-            let temp = if ndu[j][r].abs() > 1e-15 {
-                ndu[r][j - 1] / ndu[j][r]
+            let denom = right[r + 1] + left[j - r];
+            ndu[j * width + r] = denom;
+            let temp = if denom.abs() > 1e-15 {
+                ndu[r * width + j - 1] / denom
             } else {
                 0.0
             };
-            ndu[r][j] = saved + right[r + 1] * temp;
+            ndu[r * width + j] = saved + right[r + 1] * temp;
             saved = left[j - r] * temp;
         }
-        ndu[j][j] = saved;
+        ndu[j * width + j] = saved;
     }
 
-    let mut ders = vec![vec![0.0; p + 1]; order + 1];
-    for (j, slot) in ders[0].iter_mut().enumerate().take(p + 1) {
-        *slot = ndu[j][p];
+    let mut ders = vec![vec![0.0; width]; order + 1];
+    for (slot, row) in ders[0].iter_mut().zip(ndu.chunks_exact(width)) {
+        *slot = row[p];
     }
 
-    let mut a = vec![vec![0.0; p + 1]; 2];
+    if n == 0 {
+        return ders;
+    }
     for r in 0..=p {
-        let mut s1 = 0usize;
-        let mut s2 = 1usize;
-        a[0][0] = 1.0;
+        let mut prev = 0;
+        let mut next = width;
+        a[0] = 1.0;
         for k in 1..=n {
             let mut d = 0.0;
             let rk = r as isize - k as isize;
-            let pk = p as isize - k as isize;
+            let pk = p - k;
+            let denom_row = (pk + 1) * width;
             if r >= k {
-                let denom = ndu[(pk + 1) as usize][rk as usize];
-                a[s2][0] = if denom.abs() > 1e-15 {
-                    a[s1][0] / denom
+                let denom = ndu[denom_row + rk as usize];
+                a[next] = if denom.abs() > 1e-15 {
+                    a[prev] / denom
                 } else {
                     0.0
                 };
-                d = a[s2][0] * ndu[rk as usize][pk as usize];
+                d = a[next] * ndu[rk as usize * width + pk];
             }
             let j1 = if rk >= -1 { 1usize } else { (-rk) as usize };
-            let j2 = if (r as isize - 1) <= pk { k - 1 } else { p - r };
+            let j2 = if r <= pk + 1 { k - 1 } else { p - r };
             for j in j1..=j2 {
-                let denom = ndu[(pk + 1) as usize][(rk + j as isize) as usize];
-                a[s2][j] = if denom.abs() > 1e-15 {
-                    (a[s1][j] - a[s1][j - 1]) / denom
+                let row = (rk + j as isize) as usize;
+                let denom = ndu[denom_row + row];
+                a[next + j] = if denom.abs() > 1e-15 {
+                    (a[prev + j] - a[prev + j - 1]) / denom
                 } else {
                     0.0
                 };
-                d += a[s2][j] * ndu[(rk + j as isize) as usize][pk as usize];
+                d += a[next + j] * ndu[row * width + pk];
             }
-            if (r as isize) <= pk {
-                let denom = ndu[(pk + 1) as usize][r];
-                a[s2][k] = if denom.abs() > 1e-15 {
-                    -a[s1][k - 1] / denom
+            if r <= pk {
+                let denom = ndu[denom_row + r];
+                a[next + k] = if denom.abs() > 1e-15 {
+                    -a[prev + k - 1] / denom
                 } else {
                     0.0
                 };
-                d += a[s2][k] * ndu[r][pk as usize];
+                d += a[next + k] * ndu[r * width + pk];
             }
             ders[k][r] = d;
-            std::mem::swap(&mut s1, &mut s2);
+            std::mem::swap(&mut prev, &mut next);
         }
     }
 
@@ -434,5 +453,64 @@ impl Surface for RawNurbsSurface {
 
     fn nurbs_surface_data(&self) -> Option<NurbsSurfaceData> {
         Some(self.data.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{eval_basis_ders, find_knot_span};
+
+    fn bernstein(degree: usize, index: isize, u: f64) -> f64 {
+        if index < 0 || index as usize > degree {
+            return 0.0;
+        }
+        let index = index as usize;
+        let choose: usize = (0..index).fold(1, |value, j| value * (degree - j) / (j + 1));
+        choose as f64 * u.powi(index as i32) * (1.0 - u).powi((degree - index) as i32)
+    }
+
+    #[test]
+    fn basis_derivatives_match_bernstein_across_scratch_storage_boundary() {
+        for degree in [0, 1, 3, 7, 8, 12] {
+            let mut knots = vec![0.0; degree + 1];
+            knots.extend(std::iter::repeat_n(1.0, degree + 1));
+            for u in [0.0, 0.125, 0.5, 0.875, 1.0] {
+                let ders = eval_basis_ders(degree, u, degree, 3, &knots);
+                assert_eq!(ders.len(), 4);
+                for (order, row) in ders.iter().enumerate() {
+                    assert_eq!(row.len(), degree + 1);
+                    for (index, &value) in row.iter().enumerate() {
+                        let expected = if let Some(reduced) = degree.checked_sub(order) {
+                            let basis =
+                                |shift: isize| bernstein(reduced, index as isize - shift, u);
+                            let factor = ((reduced + 1)..=degree).product::<usize>() as f64;
+                            factor
+                                * match order {
+                                    0 => basis(0),
+                                    1 => basis(1) - basis(0),
+                                    2 => basis(2) - 2.0 * basis(1) + basis(0),
+                                    _ => basis(3) - 3.0 * basis(2) + 3.0 * basis(1) - basis(0),
+                                }
+                        } else {
+                            0.0
+                        };
+                        assert!(
+                            (value - expected).abs() <= 1e-12,
+                            "degree {degree}, parameter {u}, derivative {order}, basis {index}: {value} != {expected}"
+                        );
+                    }
+                }
+                assert_eq!(eval_basis_ders(degree, u, degree, 0, &knots), ders[..1]);
+            }
+        }
+    }
+
+    #[test]
+    fn basis_derivatives_use_the_right_span_at_a_repeated_knot() {
+        let knots = [0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0];
+        let span = find_knot_span(5, 2, 0.5, &knots);
+        let ders = eval_basis_ders(span, 0.5, 2, 2, &knots);
+        assert_eq!(span, 4);
+        assert_eq!(ders, [[1.0, 0.0, 0.0], [-4.0, 4.0, 0.0], [8.0, -16.0, 8.0]]);
     }
 }
