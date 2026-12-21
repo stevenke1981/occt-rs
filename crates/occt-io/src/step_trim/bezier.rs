@@ -181,6 +181,25 @@ impl BezierPatch {
 
     /// Exact homogeneous de Casteljau split at `(u_mid, v_mid)` returning `[00, 10, 01, 11]`.
     pub(super) fn split_quad(&self) -> [Self; 4] {
+        // Every interpolated component stays within the parent range. Hoist
+        // the overflow check out of the quadratic de Casteljau loops.
+        let limit = f64::MAX * 0.5;
+        if self.poles.iter().all(|p| {
+            p.w.abs() <= limit
+                && p.v.x.abs() <= limit
+                && p.v.y.abs() <= limit
+                && p.v.z.abs() <= limit
+        }) {
+            self.split_quad_with(|a, b| HPoint {
+                v: (a.v + b.v) * 0.5,
+                w: (a.w + b.w) * 0.5,
+            })
+        } else {
+            self.split_quad_with(HPoint::midpoint)
+        }
+    }
+
+    fn split_quad_with(&self, midpoint: impl Fn(HPoint, HPoint) -> HPoint) -> [Self; 4] {
         let (du, dv) = (self.deg_u, self.deg_v);
         let nu = du + 1;
         let nv = dv + 1;
@@ -198,7 +217,7 @@ impl BezierPatch {
             u_right[du * nv + j] = work[du];
             for step in 1..=du {
                 for i in 0..=du - step {
-                    work[i] = work[i].midpoint(work[i + 1]);
+                    work[i] = midpoint(work[i], work[i + 1]);
                 }
                 u_left[step * nv + j] = work[0];
                 u_right[(du - step) * nv + j] = work[du - step];
@@ -214,7 +233,7 @@ impl BezierPatch {
                 v_hi[off + dv] = row[dv];
                 for step in 1..=dv {
                     for j in 0..=dv - step {
-                        row[j] = row[j].midpoint(row[j + 1]);
+                        row[j] = midpoint(row[j], row[j + 1]);
                     }
                     v_lo[off + step] = row[0];
                     v_hi[off + (dv - step)] = row[dv - step];
@@ -643,3 +662,42 @@ pub(super) fn bernstein_and_d1(
 
 mod chain;
 pub(super) use chain::{assemble_bezier_chain, subcurve_bezier};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn subdividing_uses_the_robust_midpoint_values_at_every_scale() {
+        for scale in [f64::from_bits(1), 1.0, f64::MAX] {
+            let patch = BezierPatch {
+                deg_u: 3,
+                deg_v: 2,
+                u: [0.0, 1.0],
+                v: [0.0, 1.0],
+                poles: (0..12)
+                    .map(|i| HPoint {
+                        v: Vec3::new(
+                            (0.125 + f64::from(i) / 24.0) * scale,
+                            (0.5 - f64::from(i) / 18.0) * scale,
+                            (-f64::from(i) / 12.0) * scale,
+                        ),
+                        w: 1.0 - f64::from(i) / 24.0,
+                    })
+                    .collect(),
+            };
+            for (fast, robust) in patch
+                .split_quad()
+                .iter()
+                .zip(patch.split_quad_with(HPoint::midpoint))
+            {
+                assert_eq!(fast.u, robust.u);
+                assert_eq!(fast.v, robust.v);
+                for (a, b) in fast.poles.iter().zip(robust.poles) {
+                    assert_eq!(a.v, b.v);
+                    assert_eq!(a.w, b.w);
+                }
+            }
+        }
+    }
+}

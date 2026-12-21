@@ -230,6 +230,7 @@ struct PatchNode {
     patch: BezierPatch,
     uv: BBox2,
     bbox3: BBox3,
+    diameter: f64,
     state: ActiveState,
     depth: u8,
     children: Option<Range<usize>>,
@@ -243,7 +244,8 @@ struct HullFrame {
     du: Vec3,
     dv: Vec3,
     normal: Vec3,
-    poles: Vec<Point3>,
+    poles: OnceCell<Vec<Point3>>,
+    corners: [Point3; 4],
 }
 
 impl PatchNode {
@@ -265,7 +267,9 @@ impl PatchNode {
                 du,
                 dv,
                 normal: du.cross(dv),
-                poles: p.poles.iter().map(|p| p.project_unchecked()).collect(),
+                poles: OnceCell::new(),
+                corners: [(0, 0), (p.deg_u, 0), (0, p.deg_v), (p.deg_u, p.deg_v)]
+                    .map(|(i, j)| p.pole(i, j).project_unchecked()),
             }
         })
     }
@@ -296,6 +300,7 @@ impl PatchTree {
                 patch: patch.clone(),
                 uv,
                 bbox3,
+                diameter: bbox3.size().norm(),
                 state,
                 depth: 0,
                 children: None,
@@ -316,15 +321,22 @@ impl PatchTree {
         if let Some(children) = &self.nodes[idx].children {
             return Ok(children.clone());
         }
-        let next_depth = self.nodes[idx].depth + 1;
-        let quads = self.nodes[idx].patch.split_quad();
+        let parent = &self.nodes[idx];
+        let next_depth = parent.depth + 1;
+        let interior = parent.state == ActiveState::Interior;
+        let quads = parent.patch.split_quad();
         let first = self.nodes.len();
         for child in quads {
             let uv = BBox2 {
                 min: Point2::new(child.u[0], child.v[0]),
                 max: Point2::new(child.u[1], child.v[1]),
             };
-            let state = domain.classify(&uv);
+            let state = if interior {
+                // The parent's UV box has no trim curve anywhere in it.
+                ActiveState::Interior
+            } else {
+                domain.classify(&uv)
+            };
             if state == ActiveState::Outside {
                 continue;
             }
@@ -333,6 +345,7 @@ impl PatchTree {
                 patch: child,
                 uv,
                 bbox3,
+                diameter: bbox3.size().norm(),
                 state,
                 depth: next_depth,
                 children: None,
@@ -506,6 +519,8 @@ pub(super) fn validate(
 }
 
 fn hulls_separated(a: &PatchNode, b: &PatchNode, eps: f64) -> bool {
+    let patch_a = &a.patch;
+    let patch_b = &b.patch;
     let a = a.hull();
     let b = b.hull();
     let (dua, dva, na) = (a.du, a.dv, a.normal);
@@ -527,10 +542,10 @@ fn hulls_separated(a: &PatchNode, b: &PatchNode, eps: f64) -> bool {
         dua.cross(dvb),
         dva.cross(dub),
     ];
-    let (short, long) = if a.poles.len() <= b.poles.len() {
-        (&a.poles, &b.poles)
+    let (short, patch_short, long, patch_long) = if patch_a.poles.len() <= patch_b.poles.len() {
+        (a, patch_a, b, patch_b)
     } else {
-        (&b.poles, &a.poles)
+        (b, patch_b, a, patch_a)
     };
     let project = |p: Point3, axis: Vec3| p.x * axis.x + p.y * axis.y + p.z * axis.z;
     let project_range = |poles: &[Point3], axis: Vec3| -> (f64, f64) {
@@ -549,10 +564,32 @@ fn hulls_separated(a: &PatchNode, b: &PatchNode, eps: f64) -> bool {
             continue;
         }
         let axis = raw * (1.0 / len);
-        let (alo, ahi) = project_range(short, axis);
-        let mut blo = f64::INFINITY;
-        let mut bhi = f64::NEG_INFINITY;
-        for &p in long {
+        // The corners are included in the hull. Overlapping corner
+        // intervals cannot become separated by adding the other poles.
+        let (short_min, short_max) = project_range(&short.corners, axis);
+        let (mut blo, mut bhi) = project_range(&long.corners, axis);
+        if bhi + eps >= short_min && short_max + eps >= blo {
+            continue;
+        }
+        let poles = short.poles.get_or_init(|| {
+            patch_short
+                .poles
+                .iter()
+                .map(|p| p.project_unchecked())
+                .collect()
+        });
+        let (alo, ahi) = project_range(poles, axis);
+        if bhi + eps >= alo && ahi + eps >= blo {
+            continue;
+        }
+        let poles = long.poles.get_or_init(|| {
+            patch_long
+                .poles
+                .iter()
+                .map(|p| p.project_unchecked())
+                .collect()
+        });
+        for &p in poles {
             let d = project(p, axis);
             blo = blo.min(d);
             bhi = bhi.max(d);
@@ -605,8 +642,7 @@ fn check_self_pair(
         }
         return Ok(());
     }
-    let split_a = db >= MAX_DEPTH
-        || (da < MAX_DEPTH && node_a.bbox3.size().norm() >= node_b.bbox3.size().norm());
+    let split_a = db >= MAX_DEPTH || (da < MAX_DEPTH && node_a.diameter >= node_b.diameter);
     if split_a {
         for ca in tree.children(a, domain)? {
             check_self_pair(tree, domain, ca, b, face_index, eps)?;
@@ -650,8 +686,7 @@ fn check_non_adjacent(
             ),
         });
     }
-    let split_a = db >= MAX_DEPTH
-        || (da < MAX_DEPTH && node_a.bbox3.size().norm() >= node_b.bbox3.size().norm());
+    let split_a = db >= MAX_DEPTH || (da < MAX_DEPTH && node_a.diameter >= node_b.diameter);
     if split_a {
         for ca in tree_a.children(a, dom_a)? {
             check_non_adjacent(tree_a, dom_a, tree_b, dom_b, ca, b, i, j, eps)?;
@@ -684,19 +719,51 @@ fn check_adjacent(
     }
     let da = node_a.depth;
     let db = node_b.depth;
-    if da >= MAX_DEPTH && db >= MAX_DEPTH && hulls_separated(node_a, node_b, eps) {
-        return Ok(());
+    let seam_depth = da >= SEAM_DEPTH && db >= SEAM_DEPTH;
+    if !seam_depth {
+        if da >= MAX_DEPTH && db >= MAX_DEPTH && hulls_separated(node_a, node_b, eps) {
+            return Ok(());
+        }
+        // One level before the ordinary check, parent hull separation
+        // also certifies every descendant. Allow for projection and
+        // subdivision roundoff when applying this certificate early.
+        if da + 1 == MAX_DEPTH && da == db {
+            let extent = |node: &PatchNode| {
+                let (lo, hi) = (node.bbox3.min, node.bbox3.max);
+                [lo.x, lo.y, lo.z, hi.x, hi.y, hi.z]
+                    .into_iter()
+                    .map(f64::abs)
+                    .fold(0.0_f64, f64::max)
+            };
+            let scale = extent(node_a).max(extent(node_b));
+            if scale < f64::MAX / 4.0
+                && hulls_separated(node_a, node_b, eps + (128.0 * f64::EPSILON) * scale)
+            {
+                return Ok(());
+            }
+        }
     }
     // Tangent planes close to parallel can hide a second crossing in the
     // last boundary cell. Refine those pairs only, not every regular seam.
     let mut limit = SEAM_DEPTH;
-    if da >= SEAM_DEPTH && db >= SEAM_DEPTH {
+    if seam_depth {
         let shared = shared_verts.iter().any(|&vertex| {
             dom_a.witnesses_vertex(vertex, &node_a.uv) && dom_b.witnesses_vertex(vertex, &node_b.uv)
         }) || contact::same_edge_contact(
             node_a.edge_contacts(dom_a),
             node_b.edge_contacts(dom_b),
         );
+        let na = node_a.hull().normal;
+        let nb = node_b.hull().normal;
+        limit += 3;
+        if shared
+            && ((da >= limit && db >= limit) || na.cross(nb).norm() > 0.04 * na.norm() * nb.norm())
+        {
+            return Ok(());
+        }
+        if hulls_separated(node_a, node_b, eps) {
+            return Ok(());
+        }
         if !shared {
             return Err(KernelError::InvalidTopology {
                 detail: format!(
@@ -706,15 +773,8 @@ fn check_adjacent(
                 ),
             });
         }
-        let na = node_a.hull().normal;
-        let nb = node_b.hull().normal;
-        limit += 3;
-        if (da >= limit && db >= limit) || na.cross(nb).norm() > 0.04 * na.norm() * nb.norm() {
-            return Ok(());
-        }
     }
-    let split_a =
-        db >= limit || (da < limit && node_a.bbox3.size().norm() >= node_b.bbox3.size().norm());
+    let split_a = db >= limit || (da < limit && node_a.diameter >= node_b.diameter);
     if split_a {
         for ca in tree_a.children(a, dom_a)? {
             check_adjacent(tree_a, dom_a, tree_b, dom_b, ca, b, shared_verts, i, j, eps)?;
