@@ -56,26 +56,78 @@ pub(super) fn inverted(
             if hi <= lo {
                 continue;
             }
-            let mut previous = 0.0;
-            for i in 1..32 {
-                let t = lo + (hi - lo) * f64::from(i) / 32.0;
-                let (Some((pa, ta, na)), Some((pb, tb, nb))) = (frame(ga, sa, t), frame(gb, sb, t))
-                else {
-                    break;
-                };
-                if (pa - pb).norm() > eps || ta.dot(tb) < 0.999999 || na.dot(nb) < 0.9 {
-                    previous = 0.0;
-                    continue;
+            let side = |t| {
+                let (pa, ta, na) = frame(ga, sa, t)?;
+                let (pb, tb, nb) = frame(gb, sb, t)?;
+                // Sewing may accept a real gap. The opening criterion requires
+                // actual coincidence, not just agreement within sewing tolerance.
+                let scale = pa.x.abs().max(pa.y.abs()).max(pa.z.abs()).max(1.0);
+                if (pa - pb).norm() > eps.min(128.0 * f64::EPSILON * scale)
+                    || ta.dot(tb) < 0.999999
+                    || na.dot(nb) < 0.9
+                {
+                    return None;
                 }
-                let side = ta.dot(na.cross(nb));
-                if side.abs() > 1e-9 {
-                    if side * previous < 0.0 {
-                        return true;
-                    }
-                    previous = side;
-                }
+                Some(ta.dot(na.cross(nb)))
+            };
+            if changes_order(lo, hi, side) {
+                return true;
             }
         }
+    }
+    false
+}
+
+// Refine local minima of the absolute signed opening. Crossing twice
+// between successive probes otherwise produces the same sign at both.
+fn changes_order(lo: f64, hi: f64, sample: impl Fn(f64) -> Option<f64>) -> bool {
+    const NOISE: f64 = 1e-9;
+    let step = (hi - lo) / 32.0;
+    let mut prev = 0.0;
+    let mut last = None;
+    let mut older = None;
+    for i in 0..=32 {
+        let t = lo + step * f64::from(i);
+        let val = sample(t);
+        if let Some(v) = val {
+            if v.abs() > NOISE {
+                if v * prev < 0.0 {
+                    return true;
+                }
+                prev = v;
+            }
+            if let (Some(a), Some(b)) = (older, last) {
+                let sign = if b < 0.0 { -1.0 } else { 1.0 };
+                if b * sign > NOISE
+                    && b * sign < 0.04
+                    && (a - b) * sign >= 0.0
+                    && (v - b) * sign >= 0.0
+                    && (a + v - 2.0 * b) * sign > NOISE
+                {
+                    let mut left = t - 2.0 * step;
+                    let mut right = t;
+                    for _ in 0..18 {
+                        let x = left + (right - left) / 3.0;
+                        let y = right - (right - left) / 3.0;
+                        let (Some(f), Some(g)) = (sample(x), sample(y)) else {
+                            break;
+                        };
+                        if f * sign < -NOISE || g * sign < -NOISE {
+                            return true;
+                        }
+                        if f * sign < g * sign {
+                            right = y
+                        } else {
+                            left = x
+                        }
+                    }
+                }
+            }
+        } else {
+            prev = 0.0;
+        }
+        older = last;
+        last = val;
     }
     false
 }

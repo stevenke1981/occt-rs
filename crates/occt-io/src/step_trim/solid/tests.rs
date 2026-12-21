@@ -438,6 +438,17 @@ fn adjacent_crossing_without_fold_is_rejected() {
 }
 
 fn check_crossing(drop_z: f64, drop_x: f64) {
+    check_opening(drop_z, drop_x, 0.5, 0.0);
+}
+
+#[test]
+fn opening_between_probes_and_separated_control() {
+    check_opening(1.0001, 0.50005, 16.5 / 32.0, 0.0);
+    check_opening(0.9999, 0.49995, 16.5 / 32.0, 0.0);
+    check_opening(1.0001, 0.50005, 0.5, 5e-7);
+}
+
+fn check_opening(drop_z: f64, drop_x: f64, q: f64, gap: f64) {
     let bot: [[Point3; 4]; 4] = std::array::from_fn(|i| {
         std::array::from_fn(|j| Point3::new(i as f64 / 3.0 * 2.0, j as f64 / 3.0 * 3.0, 0.0))
     });
@@ -447,14 +458,27 @@ fn check_crossing(drop_z: f64, drop_x: f64) {
     let mut east: [[Point3; 4]; 4] = std::array::from_fn(|i| {
         std::array::from_fn(|j| Point3::new(2.0, i as f64 / 3.0 * 3.0, j as f64 / 3.0 * 4.0))
     });
+    // Shift the peak along the edge to q while preserving its height.
+    let b = (4.0 * q - 3.0 * q * q - 1.0) / (2.0 * q - 3.0 * q * q);
+    let peak = 3.0 * q * (1.0 - q) * (1.0 - q + b * q);
+    let coeff = |y: f64| {
+        if y < 1.5 {
+            4.0 / (3.0 * peak)
+        } else {
+            4.0 * b / (3.0 * peak)
+        }
+    };
+    for pt in top.iter_mut().flatten() {
+        pt.z += gap;
+    }
     for row in top.iter_mut().take(3).skip(1) {
         for pt in row.iter_mut().take(3).skip(1) {
-            pt.z -= drop_z * 16.0 / 9.0;
+            pt.z -= drop_z * coeff(pt.y);
         }
     }
     for row in east.iter_mut().take(3).skip(1) {
         for pt in row.iter_mut().take(3).skip(1) {
-            pt.x -= drop_x * 16.0 / 9.0;
+            pt.x -= drop_x * coeff(pt.y);
         }
     }
     let wall = |a: [f64; 2], b: [f64; 2]| -> [[Point3; 4]; 4] {
@@ -478,7 +502,7 @@ fn check_crossing(drop_z: f64, drop_x: f64) {
         .err()
         .map(|e| e.to_string())
         .unwrap_or_default();
-    if drop_z < 1.0 {
+    if drop_z < 1.0 || gap > 0.0 {
         assert!(err.is_empty(), "{err}");
     } else {
         assert!(err.contains("adjacent"), "{err}");
