@@ -90,6 +90,27 @@ impl BBox2 {
             Some(std::cmp::Ordering::Greater) => false,
             _ => span.x >= span.y,
         };
+        // Drawing exporters often emit regular cells in scanline order.
+        // Keep a preordered axis when both dense sweeps have comparable
+        // coverage. This avoids sorting all indices across the short rows.
+        let dense = boxes.len() >= 256 && widths > span.x * 16. && heights > span.y * 16.;
+        let x = if dense
+            && widths * span.y <= 2. * heights * span.x
+            && heights * span.x <= 2. * widths * span.y
+        {
+            let sorted = |axis: bool| {
+                boxes.windows(2).all(|p| {
+                    if axis {
+                        p[0].min.x <= p[1].min.x
+                    } else {
+                        p[0].min.y <= p[1].min.y
+                    }
+                })
+            };
+            if !sorted(x) && sorted(!x) { !x } else { x }
+        } else {
+            x
+        };
         let lo = |i: usize| if x { boxes[i].min.x } else { boxes[i].min.y };
         let mut order: Vec<_> = (0..boxes.len()).collect();
         order.sort_unstable_by(|a, b| lo(*a).total_cmp(&lo(*b)).then(a.cmp(b)));

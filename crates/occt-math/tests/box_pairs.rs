@@ -148,3 +148,28 @@ fn repeated_rows_with_unsorted_ends() {
         }
     }
 }
+
+#[test]
+fn ordered_grid_transpose_and_reversed_rows() {
+    let mut v: Vec<_> = (0..41 * 32)
+        .map(|i| {
+            let y = (i / 41) as f64;
+            let x = if i / 41 % 2 == 0 { i % 41 } else { 40 - i % 41 } as f64;
+            BBox2 {
+                min: Point2::new(x, y),
+                max: Point2::new(x + 1.1, y + 1.),
+            }
+        })
+        .collect();
+    for _ in 0..2 {
+        for tol in [-0.1, 0., 0.2] {
+            let mut hits = fast(&v, tol);
+            hits.sort_unstable();
+            assert_eq!(hits, baseline(&v, tol));
+        }
+        for b in &mut v {
+            std::mem::swap(&mut b.min.x, &mut b.min.y);
+            std::mem::swap(&mut b.max.x, &mut b.max.y);
+        }
+    }
+}
