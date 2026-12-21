@@ -2,7 +2,10 @@
 
 mod bounded;
 
-pub use bounded::{BezierTrim, BoundedSurfaceClosestPair, closest_trimmed_bezier_surfaces};
+pub use bounded::{
+    BezierFace, BezierTrim, BoundedSurfaceClosestPair, closest_bezier_faces,
+    closest_trimmed_bezier_surfaces,
+};
 
 use crate::BSplineSurface;
 use occt_core::{KernelError, KernelResult, ParamRange, Surface};

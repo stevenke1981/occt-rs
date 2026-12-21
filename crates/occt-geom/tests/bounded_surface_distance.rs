@@ -1,5 +1,8 @@
+use occt_core::uv_polygon::UvPolygon;
 use occt_core::{KernelResult, Surface};
-use occt_geom::{BSplineSurface, BezierTrim, closest_trimmed_bezier_surfaces};
+use occt_geom::{
+    BSplineSurface, BezierFace, BezierTrim, closest_bezier_faces, closest_trimmed_bezier_surfaces,
+};
 use occt_math::Point3;
 
 fn patch(f: impl Fn(usize, usize) -> (Point3, f64)) -> KernelResult<BSplineSurface> {
@@ -137,6 +140,35 @@ fn projected_hull_certifies_separation_when_world_aabbs_overlap() {
         assert!(result.lower <= 0.1 && 0.1 <= result.upper, "{result:?}");
         assert!(result.upper - result.lower <= result.tolerance);
     }
+}
+
+#[test]
+fn oblique_trim_keeps_the_nearest_witness_on_the_retained_side() {
+    let first =
+        patch(|u, v| (Point3::new(u as f64 / 3.0, v as f64 / 3.0, 0.0), 1.0)).expect("valid patch");
+    let second = patch(|u, v| {
+        (
+            Point3::new(0.69 + u as f64 / 150.0, 0.69 + v as f64 / 150.0, 0.2),
+            1.0,
+        )
+    })
+    .expect("valid patch");
+    let polygon =
+        UvPolygon::new(vec![[0., 0.], [1., 0.], [0., 1.]], vec![]).expect("valid triangular trim");
+    let result = closest_bezier_faces(
+        BezierFace::Polygonal(&first, &polygon),
+        BezierFace::Rectangular(&second, BezierTrim::default()),
+        1e-4,
+        8192,
+    )
+    .expect("bounded trimmed distance");
+    let expected = 0.2_f64.hypot(0.19 * 2.0_f64.sqrt());
+    assert!(
+        result.lower <= expected && expected <= result.upper,
+        "{result:?}"
+    );
+    assert!(result.converged, "{result:?}");
+    assert!(polygon.contains(result.witness.uv_a));
 }
 
 #[test]

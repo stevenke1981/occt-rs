@@ -14,7 +14,7 @@ struct CanonicalEdge {
     id: EdgeId,
     start: VertexId,
     end: VertexId,
-    mid: Point3,
+    interior: [Point3; 7],
 }
 
 type EdgeBuckets = HashMap<(VertexId, VertexId), Vec<CanonicalEdge>>;
@@ -177,13 +177,15 @@ fn sew_wire(
                 v_remap,
                 welded_vertices,
             )?;
-            let mid = if let Some(ref c) = edge.curve {
-                c.point(edge.range.lerp(0.5))
-            } else {
-                let ps = store.vertex(s_new)?.point;
-                let pe = store.vertex(e_new)?.point;
-                ps.midpoint(pe)
-            };
+            let ps = store.vertex(s_new)?.point;
+            let pe = store.vertex(e_new)?.point;
+            let interior = std::array::from_fn(|i| {
+                let t = (i + 1) as f64 / 8.0;
+                edge.curve.as_ref().map_or_else(
+                    || ps + (pe - ps) * t,
+                    |curve| curve.point(edge.range.lerp(t)),
+                )
+            });
             let key = if s_new.index() <= e_new.index() {
                 (s_new, e_new)
             } else {
@@ -194,14 +196,16 @@ fn sew_wire(
                 None
             } else {
                 entry.iter().find_map(|c| {
-                    if c.mid.distance_squared(mid) <= eps_sq * 4.0 {
-                        if c.start == s_new && c.end == e_new {
-                            Some((c.id, false))
-                        } else if c.start == e_new && c.end == s_new {
-                            Some((c.id, true))
-                        } else {
-                            None
-                        }
+                    let matches = |reverse: bool| {
+                        interior.iter().enumerate().all(|(i, &p)| {
+                            let j = if reverse { interior.len() - 1 - i } else { i };
+                            c.interior[j].distance_squared(p) <= eps_sq * 4.0
+                        })
+                    };
+                    if c.start == s_new && c.end == e_new && matches(false) {
+                        Some((c.id, false))
+                    } else if c.start == e_new && c.end == s_new && matches(true) {
+                        Some((c.id, true))
                     } else {
                         None
                     }
@@ -224,7 +228,7 @@ fn sew_wire(
                         id: new_eid,
                         start: s_new,
                         end: e_new,
-                        mid,
+                        interior,
                     });
                 }
                 (new_eid, false)

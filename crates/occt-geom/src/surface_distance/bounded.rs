@@ -2,6 +2,7 @@
 
 use super::{Domain, Seed, SurfaceClosestPair, refine};
 use crate::BSplineSurface;
+use occt_core::uv_polygon::UvPolygon;
 use occt_core::{KernelError, KernelResult, ParamRange, Surface};
 use occt_math::Vec3;
 use std::{cmp::Ordering, collections::BinaryHeap};
@@ -79,10 +80,11 @@ impl BezierTrim {
 struct Patch<'a> {
     surface: &'a BSplineSurface,
     controls: ControlNet,
+    polygon: Option<&'a UvPolygon>,
 }
 
 impl<'a> Patch<'a> {
-    fn new(surface: &'a BSplineSurface) -> KernelResult<Self> {
+    fn new(surface: &'a BSplineSurface, polygon: Option<&'a UvPolygon>) -> KernelResult<Self> {
         let knots = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
         if surface.degree_u() != 3
             || surface.degree_v() != 3
@@ -95,7 +97,11 @@ impl<'a> Patch<'a> {
         }
         let controls =
             ControlNet::new(|u, v| (surface.control_grid()[u][v], surface.weights()[u][v]));
-        Ok(Self { surface, controls })
+        Ok(Self {
+            surface,
+            controls,
+            polygon,
+        })
     }
 
     fn region(&self, rect: Rect, direction: Option<Direction>) -> KernelResult<Region> {
@@ -115,6 +121,33 @@ impl<'a> Patch<'a> {
             surface: self.surface,
             ranges: rect.map(|[start, end]| ParamRange { start, end }),
         }
+    }
+
+    fn witness_uv(&self, rect: Rect) -> Option<[f64; 2]> {
+        let center = rect.map(|[lo, hi]| lo.midpoint(hi));
+        let Some(polygon) = self.polygon else {
+            return Some(center);
+        };
+        if polygon.contains(center) {
+            return Some(center);
+        }
+        let within = |p: [f64; 2]| (0..2).all(|i| (rect[i][0]..=rect[i][1]).contains(&p[i]));
+        polygon.vertices().find(|&p| within(p)).or_else(|| {
+            let samples = [
+                [0.25, 0.25],
+                [0.25, 0.75],
+                [0.75, 0.25],
+                [0.75, 0.75],
+                [0.0, 0.0],
+                [0.0, 1.0],
+                [1.0, 0.0],
+                [1.0, 1.0],
+            ];
+            samples
+                .into_iter()
+                .map(|uv| self.domain(rect).uv(uv))
+                .find(|&p| polygon.contains(p))
+        })
     }
 }
 
@@ -226,6 +259,11 @@ struct Witness {
 }
 
 fn sample(patches: &[Patch<'_>; 2], [uv_a, uv_b]: [[f64; 2]; 2], best: &mut Option<Witness>) {
+    if patches[0].polygon.is_some_and(|p| !p.contains(uv_a))
+        || patches[1].polygon.is_some_and(|p| !p.contains(uv_b))
+    {
+        return;
+    }
     let a = patches[0].surface.point(uv_a[0], uv_a[1]);
     let b = patches[1].surface.point(uv_b[0], uv_b[1]);
     let diff = (a - b).to_array();
@@ -283,7 +321,66 @@ fn seed(patches: &[Patch<'_>; 2], [a, b]: [Rect; 2], best: &mut Option<Witness>)
     let [u, v, r, s] = start.uv;
     sample(patches, [a.uv([u, v]), b.uv([r, s])], best);
     let [u, v, r, s] = refine(&a, &b, start, [false; 4]).uv;
-    sample(patches, [a.uv([u, v]), b.uv([r, s])], best);
+    let refined = [a.uv([u, v]), b.uv([r, s])];
+    let feasible = std::array::from_fn(|i| {
+        patches[i]
+            .polygon
+            .and_then(|polygon| polygon.witness_near(refined[i]))
+            .unwrap_or(refined[i])
+    });
+    sample(patches, feasible, best);
+
+    if patches.iter().any(|patch| patch.polygon.is_some()) {
+        let vertices = |patch: &Patch<'_>, domain: &Domain<'_>| {
+            let mut uv: Vec<_> = grid
+                .into_iter()
+                .map(|p| domain.uv(p))
+                .filter(|&p| patch.polygon.is_none_or(|polygon| polygon.contains(p)))
+                .collect();
+            if let Some(polygon) = patch.polygon {
+                uv.extend(polygon.vertices());
+            }
+            uv.into_iter()
+                .map(|p| (p, patch.surface.point(p[0], p[1])))
+                .collect::<Vec<_>>()
+        };
+        let first = vertices(&patches[0], &a);
+        let second = vertices(&patches[1], &b);
+        let mut nearest = None;
+        let mut squared = f64::INFINITY;
+        for &(uv_a, point_a) in &first {
+            for &(uv_b, point_b) in &second {
+                let d = point_a.distance_squared(point_b);
+                if d < squared {
+                    squared = d;
+                    nearest = Some([uv_a, uv_b]);
+                }
+            }
+        }
+        if let Some(uv) = nearest {
+            sample(patches, uv, best);
+        }
+    }
+}
+
+/// A single-span rational Bézier face and one type of trim.
+#[derive(Clone, Copy, Debug)]
+pub enum BezierFace<'a> {
+    Rectangular(&'a BSplineSurface, BezierTrim),
+    Polygonal(&'a BSplineSurface, &'a UvPolygon),
+}
+
+impl<'a> BezierFace<'a> {
+    fn geometry(self) -> KernelResult<(Patch<'a>, Vec<Rect>)> {
+        match self {
+            Self::Rectangular(surface, trim) => {
+                Ok((Patch::new(surface, None)?, trim.rectangles()?))
+            }
+            Self::Polygonal(surface, trim) => {
+                Ok((Patch::new(surface, Some(trim))?, vec![trim.bounds()]))
+            }
+        }
+    }
 }
 
 /// Bounds the global Euclidean distance between two rational bicubic Bezier patches.
@@ -305,16 +402,35 @@ pub fn closest_trimmed_bezier_surfaces(
     tolerance: f64,
     max_cells: usize,
 ) -> KernelResult<BoundedSurfaceClosestPair> {
+    closest_bezier_faces(
+        BezierFace::Rectangular(first.0, first.1),
+        BezierFace::Rectangular(second.0, second.1),
+        tolerance,
+        max_cells,
+    )
+}
+
+/// Bounds the distance between two closed rectangular or polygonal Bézier face regions.
+/// Polygon cells are culled only when the closed region provably misses the cell.
+/// A polygon witness is used only when it is known to belong to the retained region.
+pub fn closest_bezier_faces(
+    first: BezierFace<'_>,
+    second: BezierFace<'_>,
+    tolerance: f64,
+    max_cells: usize,
+) -> KernelResult<BoundedSurfaceClosestPair> {
     if !tolerance.is_finite() || tolerance <= 0.0 {
         return Err(invalid("tolerance must be finite and strictly positive"));
     }
-    let regions = [first.1.rectangles()?, second.1.rectangles()?];
+    let (first, a) = first.geometry()?;
+    let (second, b) = second.geometry()?;
+    let regions = [a, b];
     if max_cells < regions[0].len() * regions[1].len() {
         return Err(invalid(
             "cell budget must cover all initial trim region pairs",
         ));
     }
-    let patches = [Patch::new(first.0)?, Patch::new(second.0)?];
+    let patches = [first, second];
     let mut best = None;
     for &a in &regions[0] {
         for &b in &regions[1] {
@@ -365,6 +481,13 @@ pub fn closest_trimmed_bezier_surfaces(
             continue;
         };
         for half in halves {
+            cells += 1;
+            if patches[patch]
+                .polygon
+                .is_some_and(|polygon| !polygon.may_intersect(half))
+            {
+                continue;
+            }
             let child = patches[patch].region(half, direction)?;
             let [i, j] = cell.regions;
             let mut pair = [&geometry[0][i], &geometry[1][j]];
@@ -373,10 +496,27 @@ pub fn closest_trimmed_bezier_surfaces(
             let lower = cell
                 .lower
                 .max(cell_lower(pair, direction, upper, tolerance));
-            cells += 1;
             if lower < upper {
-                let centers = pair.map(|r| r.rect.map(|[lo, hi]| lo.midpoint(hi)));
-                sample(&patches, centers, &mut best);
+                if let [Some(a), Some(b)] =
+                    std::array::from_fn(|i| patches[i].witness_uv(pair[i].rect))
+                {
+                    sample(&patches, [a, b], &mut best);
+                    if patches.iter().any(|patch| patch.polygon.is_some()) {
+                        let witness = best.as_ref().ok_or_else(range_error)?.pair;
+                        let incumbent = [witness.uv_a, witness.uv_b];
+                        let biased = std::array::from_fn(|i| {
+                            if patches[i].polygon.is_some() {
+                                [a, b][i]
+                            } else {
+                                std::array::from_fn(|axis| {
+                                    incumbent[i][axis]
+                                        .clamp(pair[i].rect[axis][0], pair[i].rect[axis][1])
+                                })
+                            }
+                        });
+                        sample(&patches, biased, &mut best);
+                    }
+                }
                 let mut regions = cell.regions;
                 regions[patch] = geometry[patch].len();
                 geometry[patch].push(child);

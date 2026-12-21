@@ -37,8 +37,8 @@ pub use projection::{
     project_point_on_surface,
 };
 pub use surface_distance::{
-    BezierTrim, BoundedSurfaceClosestPair, SurfaceClosestPair, closest_bspline_surfaces,
-    closest_trimmed_bezier_surfaces,
+    BezierFace, BezierTrim, BoundedSurfaceClosestPair, SurfaceClosestPair, closest_bezier_faces,
+    closest_bspline_surfaces, closest_trimmed_bezier_surfaces,
 };
 pub use surfaces::{Cone, Cylinder, Plane, Sphere, Torus};
 pub use swept::{SurfaceOfLinearExtrusion, SurfaceOfRevolution};

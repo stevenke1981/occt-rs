@@ -1,10 +1,66 @@
 //! Planar polygon and polygon-with-holes ear-clipping triangulation (Eberly hole bridging).
 
+use occt_core::uv_polygon::{UvPolygon, uv_signed_area_twice};
 use occt_core::{KernelError, KernelResult, TriangleMesh};
 use occt_math::{Dir3, Point3};
 
 const DUPLICATE_POINT_SQ_EPS: f64 = 1e-24;
 const PLANAR_EPS: f64 = 1e-12;
+
+/// Triangulates a validated polygon in the UV plane, including each hole boundary.
+pub fn tessellate_uv_polygon(polygon: &UvPolygon) -> KernelResult<TriangleMesh> {
+    let points = |ring: &[[f64; 2]]| {
+        ring.iter()
+            .map(|[u, v]| Point3::new(*u, *v, 0.0))
+            .collect::<Vec<_>>()
+    };
+    let outer = points(polygon.outer());
+    let holes = polygon
+        .holes()
+        .iter()
+        .map(|ring| points(ring))
+        .collect::<Vec<_>>();
+    let mut mesh = tessellate_planar_polygon_with_holes(&outer, &holes, Dir3::Z)?;
+    let expected: f64 = polygon.rings().map(uv_signed_area_twice).sum();
+    let triangulated: f64 = mesh
+        .indices
+        .iter()
+        .map(|&triangle| {
+            let corners = triangle.map(|vertex| {
+                let p = mesh.positions[vertex as usize];
+                [p.x, p.y]
+            });
+            uv_signed_area_twice(&corners)
+        })
+        .sum();
+    if (triangulated - expected).abs() > 1e-11 {
+        return Err(KernelError::DegenerateGeometry {
+            context: "tessellate_uv_polygon(area mismatch)",
+        });
+    }
+    // The bridge algorithm intentionally duplicates its endpoints. Unify them before
+    // surface subdivision so adjacent faces use the same vertices along an edge.
+    let mut seen = std::collections::HashMap::new();
+    let mut positions = Vec::new();
+    let remap: Vec<_> = mesh
+        .positions
+        .into_iter()
+        .map(|p| {
+            let key = [p.x, p.y].map(|x| if x == 0.0 { 0 } else { x.to_bits() });
+            *seen.entry(key).or_insert_with(|| {
+                let index = positions.len() as u32;
+                positions.push(p);
+                index
+            })
+        })
+        .collect();
+    for index in mesh.indices.iter_mut().flatten() {
+        *index = remap[*index as usize];
+    }
+    mesh.normals = vec![Dir3::Z.as_vec(); positions.len()];
+    mesh.positions = positions;
+    Ok(mesh)
+}
 
 pub(crate) fn tessellate_planar_polygon(
     points: &[Point3],

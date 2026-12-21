@@ -5,6 +5,7 @@
 
 pub mod descriptors;
 pub mod nurbs_data;
+pub mod uv_polygon;
 
 pub use descriptors::{
     CurveDescriptor, DescriptorCurve, DescriptorSurface, SurfaceDescriptor, TransformedCurve3d,
