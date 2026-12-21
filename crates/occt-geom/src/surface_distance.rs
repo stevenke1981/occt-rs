@@ -1,5 +1,9 @@
 //! Bounded closest-point search on two rectangular, untrimmed NURBS parameter domains.
 
+mod bounded;
+
+pub use bounded::{BezierTrim, BoundedSurfaceClosestPair, closest_trimmed_bezier_surfaces};
+
 use crate::BSplineSurface;
 use occt_core::{KernelError, KernelResult, ParamRange, Surface};
 use occt_math::{Point3, Vec3};
@@ -48,7 +52,7 @@ impl<'a> Domain<'a> {
             if t == 1.0 {
                 range.end
             } else {
-                range.start + t * range.length()
+                range.clamp(range.start + t * range.length())
             }
         })
     }
