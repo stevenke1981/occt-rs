@@ -432,6 +432,9 @@ fn adjacent_crossing_without_fold_is_rejected() {
     check_crossing(1.01, 0.505);
     // A near-tangent seam with a second crossing at less than half a percent.
     check_crossing(1.005, 0.5025);
+    check_crossing(1.0005, 0.50025);
+    check_crossing(1.0001, 0.50005);
+    check_crossing(0.9999, 0.49995); // narrow but valid opening
 }
 
 fn check_crossing(drop_z: f64, drop_x: f64) {
@@ -475,7 +478,11 @@ fn check_crossing(drop_z: f64, drop_x: f64) {
         .err()
         .map(|e| e.to_string())
         .unwrap_or_default();
-    assert!(err.contains("adjacent"), "{err}");
+    if drop_z < 1.0 {
+        assert!(err.is_empty(), "{err}");
+    } else {
+        assert!(err.contains("adjacent"), "{err}");
+    }
 }
 
 #[test]

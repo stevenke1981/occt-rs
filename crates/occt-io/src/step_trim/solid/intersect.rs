@@ -13,6 +13,7 @@ mod contact;
 mod regular;
 #[cfg(test)]
 mod tests;
+mod wedge;
 
 const INITIAL_DEPTH: u8 = 2;
 const MAX_DEPTH: u8 = 4;
@@ -433,6 +434,15 @@ pub(super) fn validate(
                     }
                 }
             } else {
+                if wedge::inverted(&grids[i], &domains[i], &grids[j], &domains[j], eps) {
+                    return Err(KernelError::InvalidTopology {
+                        detail: format!(
+                            "adjacent trimmed faces {} and {} reverse their opening along a shared edge",
+                            i + 1,
+                            j + 1
+                        ),
+                    });
+                }
                 for &ra in &roots_a {
                     for &rb in &roots_b {
                         check_adjacent(
