@@ -108,7 +108,14 @@ impl BBox2 {
                     row.sort_unstable_by(|&i, &j| secondary(i).total_cmp(&secondary(j)));
                 }
             }
-            Self::scan_groups(boxes, tol, x, &order, &mut visit);
+            if order
+                .chunk_by(|&i, &j| lo(i) == lo(j))
+                .all(|r| r.len() >= 12)
+            {
+                Self::scan_rows(boxes, tol, x, &order, &mut visit);
+            } else {
+                Self::scan_groups(boxes, tol, x, &order, &mut visit);
+            }
             return;
         }
         for (k, &i) in order.iter().enumerate() {
@@ -124,6 +131,51 @@ impl BBox2 {
             }
         }
     }
+    // For regularly repeated rows, walk both sorted secondary axes once.
+    // Discard only the expired prefix: interval ends need not be sorted.
+    fn scan_rows(
+        boxes: &[Self],
+        tol: f64,
+        x: bool,
+        order: &[usize],
+        visit: &mut impl FnMut(usize, usize),
+    ) {
+        let lo = |i: usize| if x { boxes[i].min.x } else { boxes[i].min.y };
+        let hi = |i: usize| if x { boxes[i].max.x } else { boxes[i].max.y };
+        let start = |i: usize| if x { boxes[i].min.y } else { boxes[i].min.x };
+        let end = |i: usize| if x { boxes[i].max.y } else { boxes[i].max.x };
+        let rows: Vec<_> = order.chunk_by(|&i, &j| lo(i) == lo(j)).collect();
+        for (r, &left) in rows.iter().enumerate() {
+            let limit = left
+                .iter()
+                .map(|&i| hi(i))
+                .fold(f64::NEG_INFINITY, f64::max)
+                + tol;
+            for (offset, &right) in rows[r..].iter().enumerate() {
+                if lo(right[0]) > limit {
+                    break;
+                }
+                let mut first = 0;
+                for (k, &i) in left.iter().enumerate() {
+                    if offset == 0 {
+                        first = first.max(k + 1);
+                    }
+                    while first < right.len() && end(right[first]) + tol < start(i) {
+                        first += 1;
+                    }
+                    for &j in &right[first..] {
+                        if start(j) > end(i) + tol {
+                            break;
+                        }
+                        if boxes[i].overlaps(&boxes[j], tol) {
+                            visit(i.min(j), i.max(j));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fn scan_groups(
         boxes: &[Self],
         tol: f64,

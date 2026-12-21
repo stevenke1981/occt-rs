@@ -122,3 +122,29 @@ fn dense_rows_and_partial_groups() {
         }
     }
 }
+
+#[test]
+fn repeated_rows_with_unsorted_ends() {
+    let mut v = Vec::new();
+    for row in 0..23 {
+        for k in 0..47 {
+            let x = row as f64;
+            let y = ((k * 17) % 47) as f64;
+            v.push(BBox2 {
+                min: Point2::new(x, y),
+                max: Point2::new(x + (k % 3) as f64, y + if k % 6 == 0 { 18. } else { 1. }),
+            });
+        }
+    }
+    for _ in 0..2 {
+        for t in [-1.5, -0.1, 0., 0.12, 2.] {
+            let mut hits = fast(&v, t);
+            hits.sort_unstable();
+            assert_eq!(hits, baseline(&v, t));
+        }
+        for b in &mut v {
+            std::mem::swap(&mut b.min.x, &mut b.min.y);
+            std::mem::swap(&mut b.max.x, &mut b.max.y);
+        }
+    }
+}
