@@ -171,25 +171,31 @@ pub fn make_polygon_wire(store: &mut BRepStore, points: &[Point3]) -> KernelResu
     let mut edges = Vec::with_capacity(n);
     for i in 0..n {
         let j = (i + 1) % n;
-        let (pa, pb) = (points[i], points[j]);
-        let delta = pb - pa;
-        let len = delta.norm();
-        let dir = Dir3::try_from_vec(delta).ok_or(KernelError::DegenerateGeometry {
-            context: "make_polygon_wire(zero-length edge)",
-        })?;
-        let range = ParamRange::try_new(0.0, len)?;
-        let desc = occt_core::CurveDescriptor::Line { origin: pa, dir };
-        let eid = store.add_edge(Edge {
-            start: vids[i],
-            end: vids[j],
-            curve: Some(Arc::new(DescriptorCurve::new(desc, range))),
-            range,
-            tolerance: tol,
-            is_degenerated: false,
-        });
-        edges.push(Oriented::forward(eid));
+        edges.push(Oriented::forward(add_line_edge(store, vids[i], vids[j])?));
     }
     Ok(store.add_wire(Wire::new(edges, true)))
+}
+
+pub(crate) fn add_line_edge(
+    store: &mut BRepStore,
+    start: VertexId,
+    end: VertexId,
+) -> KernelResult<EdgeId> {
+    let origin = store.vertex(start)?.point;
+    let delta = store.vertex(end)?.point - origin;
+    let dir = Dir3::try_from_vec(delta).ok_or(KernelError::DegenerateGeometry {
+        context: "make_polygon_wire(zero-length edge)",
+    })?;
+    let range = ParamRange::try_new(0.0, delta.norm())?;
+    let desc = occt_core::CurveDescriptor::Line { origin, dir };
+    Ok(store.add_edge(Edge {
+        start,
+        end,
+        curve: Some(Arc::new(DescriptorCurve::new(desc, range))),
+        range,
+        tolerance: Tolerance::STANDARD.confusion,
+        is_degenerated: false,
+    }))
 }
 
 /// Builds a planar B-Rep face from a closed outer wire and optional inner hole wires
