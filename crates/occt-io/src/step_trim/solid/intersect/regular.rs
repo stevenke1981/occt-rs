@@ -41,27 +41,36 @@ impl Interval {
 /// Bounds the two components of the projected rational derivative numerator
 /// in a fixed plane. Normalizing the UV span and omitting the positive factors
 /// degree / weight keeps the determinant sign while tightening the bounds.
-fn derivative_bounds(patch: &BezierPatch, origin: Point3, axis: Vec3) -> [Interval; 2] {
-    let mut position = Interval::empty();
-    for pole in &patch.poles {
-        position.include((pole.project_unchecked() - origin).dot(axis));
+fn derivative_bounds(patch: &BezierPatch, origin: Point3, axes: [Vec3; 2]) -> [[Interval; 2]; 2] {
+    let points: Vec<_> = patch
+        .poles
+        .iter()
+        .map(|pole| pole.project_unchecked())
+        .collect();
+    let mut position = [Interval::empty(); 2];
+    for &point in &points {
+        for (range, axis) in position.iter_mut().zip(axes) {
+            range.include((point - origin).dot(axis));
+        }
     }
 
+    let stride = patch.deg_v + 1;
     [false, true].map(|along_v| {
-        let mut numerator = Interval::empty();
+        let mut numerator = [Interval::empty(); 2];
         let mut weight = Interval::empty();
         for i in 0..=(patch.deg_u - usize::from(!along_v)) {
             for j in 0..=(patch.deg_v - usize::from(along_v)) {
-                let a = patch.pole(i, j);
-                let b = patch.pole(i + usize::from(!along_v), j + usize::from(along_v));
-                let dw = b.w - a.w;
-                let delta = (b.project_unchecked() - a.project_unchecked()) * b.w
-                    + (a.project_unchecked() - origin) * dw;
-                numerator.include(delta.dot(axis));
+                let a = i * stride + j;
+                let b = a + if along_v { 1 } else { stride };
+                let dw = patch.poles[b].w - patch.poles[a].w;
+                let delta = (points[b] - points[a]) * patch.poles[b].w + (points[a] - origin) * dw;
+                for (range, axis) in numerator.iter_mut().zip(axes) {
+                    range.include(delta.dot(axis));
+                }
                 weight.include(dw);
             }
         }
-        numerator.sub(position.mul(weight))
+        std::array::from_fn(|i| numerator[i].sub(position[i].mul(weight)))
     })
 }
 
@@ -80,8 +89,7 @@ pub(super) fn positive_jacobian(patch: &BezierPatch, reference: Vec3) -> bool {
     if !x.is_finite() || !y.is_finite() {
         return false;
     }
-    let [xu, xv] = derivative_bounds(patch, origin, x);
-    let [yu, yv] = derivative_bounds(patch, origin, y);
+    let [[xu, yu], [xv, yv]] = derivative_bounds(patch, origin, [x, y]);
     let bound = xu.mul(yv).sub(xv.mul(yu)).lo;
     let scale = [xu, xv, yu, yv]
         .iter()
