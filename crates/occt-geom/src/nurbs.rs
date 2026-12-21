@@ -289,6 +289,68 @@ impl BSplineSurface {
         &self.weights
     }
 
+    // Fused evaluation shares the span lookup, basis values, and homogeneous accumulation.
+    // ROWS = 2 gives the first partials; ROWS = 3 adds the second partials.
+    pub(crate) fn point_and_partials<const ROWS: usize>(
+        &self,
+        u: f64,
+        v: f64,
+    ) -> (Point3, [Vec3; 5]) {
+        let u = self.domain.u.clamp(u);
+        let v = self.domain.v.clamp(v);
+        let pu = self.degree_u;
+        let pv = self.degree_v;
+        let su = find_span(self.control_grid.len(), pu, u, &self.knots_u);
+        let sv = find_span(self.control_grid[0].len(), pv, v, &self.knots_v);
+        let bu = eval_basis_ders_fixed::<ROWS>(su, u, pu, &self.knots_u);
+        let bv = eval_basis_ders_fixed::<ROWS>(sv, v, pv, &self.knots_v);
+
+        let mut sums = [Vec3::ZERO; 6];
+        let mut weights = [0.0; 6];
+        for i in 0..=pu {
+            for j in 0..=pv {
+                let (ui, vj) = (su - pu + i, sv - pv + j);
+                let cp = self.control_grid[ui][vj] - Point3::ORIGIN;
+                let w = self.weights[ui][vj];
+                let u0 = bu[0][i] * w;
+                let u1 = bu[1][i] * w;
+                let mut coeffs = [u0 * bv[0][j], u1 * bv[0][j], u0 * bv[1][j], 0.0, 0.0, 0.0];
+                let terms = if ROWS == 3 {
+                    coeffs[3] = bu[2][i] * w * bv[0][j];
+                    coeffs[4] = u1 * bv[1][j];
+                    coeffs[5] = u0 * bv[2][j];
+                    6
+                } else {
+                    3
+                };
+                for ((sum, weight), c) in sums.iter_mut().zip(&mut weights).zip(coeffs).take(terms)
+                {
+                    *sum = *sum + cp * c;
+                    *weight += c;
+                }
+            }
+        }
+
+        let [w, wu, wv, wuu, wuv, wvv] = weights;
+        let [p, pu, pv, puu, puv, pvv] = sums;
+        let p = p / w;
+        let du = (pu - p * wu) / w;
+        let dv = (pv - p * wv) / w;
+        let second = if ROWS == 3 {
+            [
+                (puu - du * (2.0 * wu) - p * wuu) / w,
+                (puv - du * wv - dv * wu - p * wuv) / w,
+                (pvv - dv * (2.0 * wv) - p * wvv) / w,
+            ]
+        } else {
+            [Vec3::ZERO; 3]
+        };
+        (
+            Point3::ORIGIN + p,
+            [du, dv, second[0], second[1], second[2]],
+        )
+    }
+
     /// Inserts knot `u` along the U direction using Boehm's algorithm.
     pub fn insert_knot_u(&self, u: f64) -> KernelResult<Self> {
         let p = self.degree_u;
@@ -453,45 +515,7 @@ impl Surface for BSplineSurface {
     }
 
     fn d1(&self, u: f64, v: f64) -> (Vec3, Vec3) {
-        let uc = self.domain.u.clamp(u);
-        let vc = self.domain.v.clamp(v);
-        let pu = self.degree_u;
-        let pv = self.degree_v;
-        let su = find_span(self.control_grid.len(), pu, uc, &self.knots_u);
-        let sv = find_span(self.control_grid[0].len(), pv, vc, &self.knots_v);
-        let bu = eval_basis_ders_fixed::<2>(su, uc, pu, &self.knots_u);
-        let bv = eval_basis_ders_fixed::<2>(sv, vc, pv, &self.knots_v);
-
-        let mut a00 = Vec3::ZERO;
-        let mut a10 = Vec3::ZERO;
-        let mut a01 = Vec3::ZERO;
-        let mut w00 = 0.0;
-        let mut w10 = 0.0;
-        let mut w01 = 0.0;
-
-        for (i, (&bu0, &bu1)) in bu[0].iter().zip(&bu[1]).enumerate().take(pu + 1) {
-            let ui = su - pu + i;
-            for (j, (&bv0, &bv1)) in bv[0].iter().zip(&bv[1]).enumerate().take(pv + 1) {
-                let vj = sv - pv + j;
-                let cp = self.control_grid[ui][vj];
-                let wt = self.weights[ui][vj];
-                let b00 = bu0 * bv0 * wt;
-                let b10 = bu1 * bv0 * wt;
-                let b01 = bu0 * bv1 * wt;
-
-                let p = Vec3::new(cp.x, cp.y, cp.z);
-                a00 = a00 + p * b00;
-                a10 = a10 + p * b10;
-                a01 = a01 + p * b01;
-                w00 += b00;
-                w10 += b10;
-                w01 += b01;
-            }
-        }
-
-        let s = a00 / w00;
-        let du = (a10 - s * w10) / w00;
-        let dv = (a01 - s * w01) / w00;
+        let (_, [du, dv, ..]) = self.point_and_partials::<2>(u, v);
         (du, dv)
     }
 

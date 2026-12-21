@@ -14,6 +14,7 @@ pub mod nurbs;
 pub mod nurbs_ops;
 pub mod offsets;
 pub mod projection;
+mod surface_distance;
 pub mod surfaces;
 pub mod swept;
 pub mod trimmed;
@@ -35,6 +36,7 @@ pub use projection::{
     intersect_line_cylinder, intersect_line_plane, intersect_line_sphere, project_point_on_curve,
     project_point_on_surface,
 };
+pub use surface_distance::{SurfaceClosestPair, closest_bspline_surfaces};
 pub use surfaces::{Cone, Cylinder, Plane, Sphere, Torus};
 pub use swept::{SurfaceOfLinearExtrusion, SurfaceOfRevolution};
 pub use trimmed::{RectangularTrimmedSurface, intersect_surfaces_march};
