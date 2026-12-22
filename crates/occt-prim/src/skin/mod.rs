@@ -8,6 +8,7 @@
 mod bezier;
 mod check;
 mod compat;
+mod frame;
 mod grid;
 mod interp;
 mod loft;
@@ -15,7 +16,9 @@ mod path;
 mod pipe;
 mod profile;
 mod revolve;
+mod spline_pipe;
 
+pub use frame::FrameLaw;
 pub use loft::MakeThruSections;
 pub use path::RailSegment;
 pub use pipe::{MakeExtrusion, MakePipeShell, Rail};

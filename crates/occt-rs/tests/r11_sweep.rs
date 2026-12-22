@@ -2,7 +2,9 @@
 
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
+use occt_rs::bo::exact_solid_measure;
 use occt_rs::core::KernelResult;
+use occt_rs::geom::BSplineCurve3d;
 use occt_rs::io::solid_properties;
 use occt_rs::math::{Ax1, Dir3, Point3, Vec3};
 use occt_rs::prim::{
@@ -19,6 +21,15 @@ fn measure(
     assert!(report.is_closed_manifold);
     let props = solid_properties(&store, out.solid)?;
     Ok((props.volume, props.area, report.face_count))
+}
+
+/// The boolean engine's measure: much faster than boundary integration on
+/// faces with many knots.
+fn fast(store: &BRepStore, out: &SweptSolid) -> KernelResult<(f64, f64, usize)> {
+    let report = validate_solid(store, out.solid)?;
+    assert!(report.is_closed_manifold);
+    let [volume, area] = exact_solid_measure(store, out.solid)?;
+    Ok((volume, area, report.face_count))
 }
 
 fn close(found: (f64, f64, usize), volume: f64, area: f64, faces: usize) {
@@ -178,4 +189,58 @@ fn self_intersecting_sweeps_are_refused() {
         MakePipeShell::new(circle(p(0.0, 0.0, 0.0), Dir3::X, 1.0)?, rail).build(s)
     });
     assert!(crossing.is_err(), "{crossing:?}");
+}
+
+fn spline_rail() -> KernelResult<Rail> {
+    let poles = vec![
+        p(0.0, 0.0, 0.0),
+        p(10.0, 0.0, 0.0),
+        p(10.0, 10.0, 0.0),
+        p(20.0, 10.0, 5.0),
+        p(25.0, 0.0, 10.0),
+    ];
+    Ok(Rail::Spline(BSplineCurve3d::clamped_uniform(3, poles)?))
+}
+
+fn placed(profile: Profile) -> KernelResult<Profile> {
+    let rail = spline_rail()?;
+    profile.transformed(&rail.placement(p(0.0, 0.0, 0.0), 0.0)?)
+}
+
+#[test]
+fn spline_pipes_keep_area_times_length() -> KernelResult<()> {
+    // Length of the rail, integrated independently.
+    let length = 34.873_643_321;
+    let mut store = BRepStore::new();
+    let out = MakePipeShell::new(
+        placed(circle(p(0.0, 0.0, 0.0), Dir3::Z, 1.0)?)?,
+        spline_rail()?,
+    )
+    .build(&mut store)?;
+    assert!(out.deviation > 0.0 && out.deviation <= 1e-6, "{out:?}");
+    let (volume, _, faces) = fast(&store, &out)?;
+    assert_eq!(faces, 3);
+    assert!(
+        (volume - PI * length).abs() < 1e-6 * PI * length,
+        "{volume}"
+    );
+    Ok(())
+}
+
+#[test]
+fn spline_pipe_of_an_off_centre_triangle() -> KernelResult<()> {
+    let triangle = Profile::polygon(&[p(-1.0, -1.0, 0.0), p(1.0, -1.0, 0.0), p(0.0, 1.5, 0.0)])?;
+    let mut store = BRepStore::new();
+    let out = MakePipeShell::new(placed(triangle)?, spline_rail()?).build(&mut store)?;
+    let found = fast(&store, &out)?;
+    // Area times length less the bending moment of the off-centre section,
+    // integrated independently. Open CASCADE's approximation gives 87.48871.
+    let volume = 87.484_963_734;
+    assert!((found.0 - volume).abs() < 1e-7 * volume, "{found:?}");
+    assert!(
+        (found.1 - 263.036_624_715_3).abs() < 1e-4 * found.1,
+        "{found:?}"
+    );
+    assert_eq!(found.2, 5);
+    Ok(())
 }

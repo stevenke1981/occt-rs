@@ -6,9 +6,10 @@ use occt_geom::BSplineCurve3d;
 use occt_math::{Ax1, Dir3, Point3, Trsf, Vec3};
 use occt_topo::BRepStore;
 
+use super::frame::FrameLaw;
 use super::path::{self, RailSegment};
 use super::profile::{Profile, frame_zx, occt_x_direction};
-use super::{SweptSolid, invalid, unsupported};
+use super::{SweptSolid, invalid, spline_pipe};
 
 /// The spine of a sweep.
 #[derive(Debug, Clone)]
@@ -79,12 +80,35 @@ impl Rail {
 pub struct MakePipeShell {
     profile: Profile,
     rail: Rail,
+    law: FrameLaw,
+    tolerance: f64,
 }
 
 impl MakePipeShell {
     #[must_use]
     pub const fn new(profile: Profile, rail: Rail) -> Self {
-        Self { profile, rail }
+        Self {
+            profile,
+            rail,
+            law: FrameLaw::RotationMinimizing,
+            tolerance: 1e-6,
+        }
+    }
+
+    /// Frame followed along a spline rail. Line and arc rails are planar
+    /// pieces where both laws agree.
+    #[must_use]
+    pub const fn frame(mut self, law: FrameLaw) -> Self {
+        self.law = law;
+        self
+    }
+
+    /// Largest distance allowed between a spline sweep and its B-spline faces,
+    /// `1e-6` by default.
+    #[must_use]
+    pub const fn tolerance(mut self, tolerance: f64) -> Self {
+        self.tolerance = tolerance;
+        self
     }
 
     pub fn build(self, store: &mut BRepStore) -> KernelResult<SweptSolid> {
@@ -96,7 +120,14 @@ impl MakePipeShell {
                     deviation: 0.0,
                 })
             }
-            Rail::Spline(_) => Err(unsupported("spline rails")),
+            Rail::Spline(curve) => {
+                let (grid, deviation) =
+                    spline_pipe::sweep(&self.profile, curve, self.law, self.tolerance)?;
+                Ok(SweptSolid {
+                    solid: grid.build(store)?,
+                    deviation,
+                })
+            }
         }
     }
 }
