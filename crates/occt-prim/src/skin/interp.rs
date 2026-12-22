@@ -74,11 +74,13 @@ pub(super) fn solve(
             if factor == 0.0 {
                 continue;
             }
-            for k in col..end {
-                matrix[row][k] -= factor * matrix[col][k];
+            let (above, below) = matrix.split_at_mut(row);
+            for (value, pivot) in below[0][col..end].iter_mut().zip(&above[col][col..end]) {
+                *value -= factor * pivot;
             }
-            for k in 0..4 {
-                rhs[row][k] -= factor * rhs[col][k];
+            let pivot = rhs[col];
+            for (value, pivot) in rhs[row].iter_mut().zip(pivot) {
+                *value -= factor * pivot;
             }
         }
     }

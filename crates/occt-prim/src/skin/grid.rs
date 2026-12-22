@@ -210,17 +210,13 @@ impl Grid {
             .map(|i| self.patches.iter().all(|row| row[i].is_none()))
             .collect();
         let mut sections: Vec<Vec<EdgeId>> = Vec::with_capacity(stations);
-        for j in 0..stations {
+        for (j, (specs, ends)) in self.sections.iter().zip(&vertices).enumerate() {
             let ring = (0..n)
                 .map(|i| {
                     if j > 0 && fixed[i] {
                         sections[0][i]
                     } else {
-                        b.edge(
-                            &self.sections[j][i],
-                            vertices[j][i],
-                            vertices[j][(i + 1) % n],
-                        )
+                        b.edge(&specs[i], ends[i], ends[(i + 1) % n])
                     }
                 })
                 .collect();

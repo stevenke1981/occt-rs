@@ -195,8 +195,7 @@ fn deviation(
         return Ok(0.0);
     };
     let mut worst = 0.0_f64;
-    for k in 0..count - 1 {
-        let (mut z, mut x) = frames[k];
+    for (k, &(mut z, mut x)) in frames.iter().take(count - 1).enumerate() {
         for i in 1..=8 {
             let (_, next) = rail.at(step * (k as f64 + f64::from(i) / 16.0))?;
             x = carry(x, z, next)?;
