@@ -5,9 +5,7 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use occt_core::{KernelResult, SurfaceDescriptor};
 use occt_math::Point3;
-use occt_topo::{
-    BRepStore, Edge, EdgeId, Face, FaceId, Orientation, Oriented, VertexId, Wire, WireId,
-};
+use occt_topo::{Edge, EdgeId, Face, FaceId, Orientation, Oriented, VertexId, Wire, WireId};
 
 use super::build::Builder;
 use super::convert::{face_surface, place_surface};
@@ -101,11 +99,8 @@ pub(super) fn build_face(
     }
     wires.swap(0, outer);
     let uv = bounds(wires.iter().flatten().flat_map(|u| &u.uv));
-    let planar = matches!(def, SurfaceDef::Analytic(SurfaceDescriptor::Plane { .. }));
-    let rectangular = !planar && wires.len() == 1 && covers_box(&wires[0], uv);
     b.charge(surface_size(&def))?;
-    let surface = face_surface(&def, uv, rectangular)?;
-    let flattened = flat_boundary(b.store, &wires, &def)?;
+    let surface = face_surface(&def, uv)?;
 
     let mut ids = Vec::with_capacity(wires.len());
     for wire in &wires {
@@ -131,9 +126,6 @@ pub(super) fn build_face(
         orientation,
         tolerance,
     });
-    if flattened || (!planar && !rectangular && !is_flat(&def)) {
-        b.unmeshable.push(id);
-    }
     Ok(id)
 }
 
@@ -142,59 +134,6 @@ fn surface_size(def: &SurfaceDef) -> usize {
         SurfaceDef::Spline(s) => s.poles.iter().map(Vec::len).sum(),
         _ => 1,
     }
-}
-
-/// A curved free-form face bounded in one plane: the tessellator would
-/// triangulate the boundary and lose the bulge.
-fn flat_boundary(store: &BRepStore, wires: &[Vec<Use>], def: &SurfaceDef) -> KernelResult<bool> {
-    if matches!(def, SurfaceDef::Analytic(_)) || is_flat(def) {
-        return Ok(false);
-    }
-    let mut points = Vec::new();
-    for used in wires.iter().flatten() {
-        let edge = store.edge(used.edge)?;
-        points.push(store.vertex(edge.start)?.point);
-        if let Some(curve) = &edge.curve {
-            points.extend((1..8).map(|i| curve.point(edge.range.lerp(f64::from(i) / 8.0))));
-        }
-    }
-    Ok(coplanar(&points))
-}
-
-/// A free-form surface whose poles all lie in one plane meshes like a plane.
-fn is_flat(def: &SurfaceDef) -> bool {
-    let SurfaceDef::Spline(s) = def else {
-        return false;
-    };
-    let points: Vec<Point3> = s
-        .poles
-        .iter()
-        .flatten()
-        .map(|p| Point3::new(p[0] / p[3], p[1] / p[3], p[2] / p[3]))
-        .collect();
-    coplanar(&points)
-}
-
-fn coplanar(points: &[Point3]) -> bool {
-    let Some(&origin) = points.first() else {
-        return false;
-    };
-    let far = points
-        .iter()
-        .copied()
-        .max_by(|a, b| a.distance(origin).total_cmp(&b.distance(origin)))
-        .unwrap_or(origin);
-    let axis = far - origin;
-    let normal = points
-        .iter()
-        .map(|&p| axis.cross(p - origin))
-        .max_by(|a, b| a.norm().total_cmp(&b.norm()))
-        .and_then(|n| n.try_normalize());
-    normal.is_some_and(|n| {
-        points
-            .iter()
-            .all(|&p| (p - origin).dot(n.as_vec()).abs() <= 1e-7)
-    })
 }
 
 fn edge_use(
@@ -398,26 +337,6 @@ fn bounds<'a>(points: impl Iterator<Item = &'a [f64; 2]>) -> [[f64; 2]; 2] {
         }
     }
     out
-}
-
-/// Whether the loop is the boundary of its UV bounding box.
-fn covers_box(wire: &[Use], [[u0, v0], [u1, v1]]: [[f64; 2]; 2]) -> bool {
-    let (du, dv) = (u1 - u0, v1 - v0);
-    if du <= 0.0 || dv <= 0.0 {
-        return false;
-    }
-    let points: Vec<[f64; 2]> = wire.iter().flat_map(|u| u.uv.iter().copied()).collect();
-    let on_edge = |p: &[f64; 2]| {
-        let eu = (p[0] - u0).abs().min((u1 - p[0]).abs()) / du;
-        let ev = (p[1] - v0).abs().min((v1 - p[1]).abs()) / dv;
-        eu.min(ev) <= 1e-6
-    };
-    let mut twice = 0.0;
-    for (i, p) in points.iter().enumerate() {
-        let q = points[(i + 1) % points.len()];
-        twice += (p[0] - u0) * (q[1] - v0) - (q[0] - u0) * (p[1] - v0);
-    }
-    points.iter().all(on_edge) && (0.5 * twice.abs() / (du * dv) - 1.0).abs() <= 1e-5
 }
 
 /// A full sphere or torus written without any wire: build its seams.

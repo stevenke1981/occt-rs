@@ -31,7 +31,7 @@ use occt_mesh::{
     MassProperties, PointClassification, SurfaceTessellator, classify_point_in_mesh,
     compute_mass_properties, min_distance_between_meshes, section_mesh_by_plane,
 };
-use occt_topo::{BRepStore, EdgeId, Orientation, SolidId, WireId};
+use occt_topo::{BRepStore, EdgeId, Orientation, SolidId, WireId, validate_solid};
 
 pub use occt_bo::{BooleanOp, boolean_solids_exact};
 pub use occt_topo::{circular_pattern, linear_pattern, mirror_solid, transform_solid};
@@ -165,10 +165,17 @@ pub fn tessellate_solid(
     {
         return grid;
     }
-    match occt_bo::tessellate_trimmed_solid(store, solid_id, params) {
-        Ok(Some(mesh)) if closed(&mesh) => Ok(mesh),
-        _ => grid,
+    let mesh = match occt_bo::tessellate_trimmed_solid(store, solid_id, params) {
+        Ok(Some(mesh)) if closed(&mesh) => return Ok(mesh),
+        _ => grid?,
+    };
+    // Holes in the mesh of a closed imported solid would misstate it.
+    if imported && !closed(&mesh) && validate_solid(store, solid_id)?.is_closed_manifold {
+        return Err(occt_core::KernelError::UnsupportedOperation {
+            detail: "no watertight mesh for this imported solid".into(),
+        });
     }
+    Ok(mesh)
 }
 
 /// True if a face the grid tessellator cannot trim is present: a sphere, cone

@@ -2,8 +2,8 @@
 //! "CASCADE Topology" format versions 1, 2 and 3.
 //!
 //! Lengths are kept as written (the format carries no unit). Triangulations and
-//! polygons are skipped. Faces the tessellator cannot mesh faithfully are
-//! listed in [`BrepImport::unmeshable_faces`]; their B-Rep is still exact.
+//! polygons are skipped. Every face is bounded by its wires, like an imported
+//! STEP face, so meshing and mass properties follow the trim exactly.
 
 mod build;
 mod convert;
@@ -31,10 +31,6 @@ pub struct BrepImport {
     pub faces: Vec<FaceId>,
     /// The three lists above as one compound.
     pub compound: Option<CompoundId>,
-    /// Curved faces whose trim is not a UV rectangle (or that have holes), and
-    /// curved free-form faces with a flat boundary. Mesh-based properties of a
-    /// solid that owns one can be wrong.
-    pub unmeshable_faces: Vec<FaceId>,
     /// Free wires, edges, vertices and internal faces that were not loaded.
     pub ignored_shapes: usize,
 }
@@ -47,7 +43,6 @@ pub fn read_brep(input: &str, store: &mut BRepStore) -> KernelResult<BrepImport>
         return Ok(BrepImport::default());
     };
     let loaded = builder.load(root)?;
-    let unmeshable_faces = std::mem::take(&mut builder.unmeshable);
     let compound = store.add_compound(Compound {
         solids: loaded.solids.clone(),
         shells: loaded.shells.clone(),
@@ -58,7 +53,6 @@ pub fn read_brep(input: &str, store: &mut BRepStore) -> KernelResult<BrepImport>
         shells: loaded.shells,
         faces: loaded.faces,
         compound: Some(compound),
-        unmeshable_faces,
         ignored_shapes: loaded.ignored,
     })
 }

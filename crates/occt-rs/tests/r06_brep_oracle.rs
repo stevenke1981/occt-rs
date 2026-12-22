@@ -3,6 +3,8 @@
 #![allow(clippy::expect_used)]
 
 use occt_core::TessellationParams;
+use occt_math::Tolerance;
+use occt_mesh::{analyze_mesh_quality, compute_mass_properties};
 use occt_topo::{BRepStore, validate_solid};
 
 #[test]
@@ -34,23 +36,40 @@ fn measure_and_reexport() {
                 continue;
             }
         };
-        let (mut volume, mut area, mut valid) = (0.0, 0.0, true);
-        let mut mesh_error = None;
+        let (mut exact, mut mesh) = ([0.0; 2], [0.0; 2]);
+        let (mut valid, mut watertight) = (true, true);
+        let mut errors = Vec::new();
         for &solid in &import.solids {
             valid &= validate_solid(&store, solid).is_ok_and(|r| r.is_closed_manifold);
-            match occt_rs::solid_mass_properties(&store, solid, params) {
+            match occt_io::solid_properties(&store, solid) {
                 Ok(p) => {
-                    volume += p.volume;
-                    area += p.surface_area;
+                    exact[0] += p.volume;
+                    exact[1] += p.area;
                 }
-                Err(error) => mesh_error = Some(error.to_string()),
+                Err(error) => errors.push(format!("properties: {error}")),
+            }
+            match occt_rs::tessellate_solid(&store, solid, params) {
+                Ok(m) => {
+                    watertight &= analyze_mesh_quality(&m, Tolerance::STANDARD).is_watertight;
+                    match compute_mass_properties(&m) {
+                        Ok(p) => {
+                            mesh[0] += p.volume;
+                            mesh[1] += p.surface_area;
+                        }
+                        Err(error) => errors.push(format!("mesh volume: {error}")),
+                    }
+                }
+                Err(error) => errors.push(format!("mesh: {error}")),
             }
         }
         report.push_str(&format!(
-            "{name}\tok\t{}\t{volume:?}\t{area:?}\t{valid}\t{}\t{}\n",
+            "{name}\tok\t{}\t{:?}\t{:?}\t{:?}\t{:?}\t{valid}\t{watertight}\t{}\n",
             import.solids.len(),
-            import.unmeshable_faces.len(),
-            mesh_error.unwrap_or_default(),
+            exact[0],
+            exact[1],
+            mesh[0],
+            mesh[1],
+            errors.join("; "),
         ));
         match occt_io::write_brep_solids(&store, &import.solids) {
             Ok(out) => {

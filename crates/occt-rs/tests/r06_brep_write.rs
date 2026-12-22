@@ -36,7 +36,6 @@ fn same_volume(build: impl Fn(&mut BRepStore) -> KernelResult<SolidId>) -> Strin
     let solid = build(&mut store).expect("build");
     let before = occt_rs::solid_mass_properties(&store, solid, params()).expect("mesh");
     let (text, back, import) = round_trip(&store, solid);
-    assert!(import.unmeshable_faces.is_empty());
     let after = occt_rs::solid_mass_properties(&back, import.solids[0], params()).expect("mesh");
     assert!(
         (after.volume / before.volume - 1.0).abs() < 2e-3,
@@ -76,7 +75,7 @@ fn step_import_without_pole_edges_exports() {
 }
 
 #[test]
-fn domed_nurbs_face_with_flat_boundary_is_reported() {
+fn domed_nurbs_face_with_flat_boundary_keeps_its_bulge() {
     let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
     let make = |point: &dyn Fn(f64, f64) -> Point3| {
         let poles = (0..4)
@@ -106,8 +105,12 @@ fn domed_nurbs_face_with_flat_boundary_is_reported() {
         make(&|u, v| Point3::new(1.0, u, v)),
     ];
     let (store, solid, _) = sew_nurbs_solid(&faces, Tolerance::STANDARD).expect("sew");
-    let (_, _, import) = round_trip(&store, solid);
-    assert_eq!(import.unmeshable_faces.len(), 1);
+    let (_, back, import) = round_trip(&store, solid);
+    let solid = import.solids[0];
+    let exact = occt_io::solid_properties(&back, solid).expect("exact");
+    assert!((exact.volume - 1.125).abs() < 1e-9, "{}", exact.volume);
+    let mesh = occt_rs::solid_mass_properties(&back, solid, params()).expect("mesh");
+    assert!((mesh.volume - 1.125).abs() < 5e-3, "{}", mesh.volume);
 }
 
 #[test]
