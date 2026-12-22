@@ -186,7 +186,7 @@ pub fn fit_bspline_curve_least_squares(
     let p_first = points[0];
     let p_last = points[m - 1];
     for (&uk, &pk) in u[1..(m - 1)].iter().zip(&points[1..(m - 1)]) {
-        let span = find_knot_span(num_ctrl - 1, degree, uk, &knots);
+        let span = find_knot_span(num_ctrl, degree, uk, &knots);
         let ders = eval_basis_ders(span, uk, degree, 0, &knots);
         let start = span - degree;
         let mut basis = vec![0.0; num_ctrl];

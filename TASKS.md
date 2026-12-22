@@ -270,3 +270,24 @@ Rust 1.95.0 release，基準與本次版本各預熱一次後，交替執行 7 �
 | 工作區 | `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`、`cargo doc --workspace --no-deps` 全數通過（131 項通過、0 項失敗、6 項手動計時預設略過）。9 個套件、0 外部依賴、0 `unsafe`。 | PASS |
 | 非凸多邊形 BSP CSG | 新增 [bsp.rs](crates/occt-bo/src/exact/oblique/bsp.rs)（迭代式堆疊安全多邊形 BSP，內建凹面簡單多邊形耳切分解、共面正／反向真值表與內腔殼自動配對），不經三角網格回退並完整保留 `Plane` + `Line3d`。[wave17_poly.rs](crates/occt-rs/tests/wave17_poly.rs) 驗證連續斜切（`Fuse` → 水平 `Cut` → 0.5 rad 斜切）、L 型凹多面體自等式／內袋接觸聯集／切片分離、以及中空內腔方盒之軸向與 0.6 rad 斜向貫穿裁切（體積 468 mm³）與 STEP 往返。 | PASS |
 | `conform` 連通性最佳化 | [fragments.rs](crates/occt-bo/src/exact/oblique/fragments.rs) 之 BFS 連通分量搜尋由逐邊線性掃描（`O(F·E)`）改為預建鄰接表（`O(F + E)`），並共用 `conform_faces` 供 `bsp.rs` 呼叫。 | PASS |
+
+## Wave 20
+
+基準 [f822490](https://github.com/stevenke1981/occt-rs/commit/f822490)。Windows x86-64 MSVC、Intel Core i7-11800H、rustc 1.95.0（遵守 Rust 1.85 語法）。
+
+| 目標 | 觀察與證據 | 狀態 |
+| --- | --- | --- |
+| 通用多分支曲面交線 | 新增 [surface_intersect.rs](crates/occt-geom/src/surface_intersect.rs)：`intersect_surfaces_all`／`intersect_surfaces_all_with_options` 以三角網格 BVH 粗篩種子、雙向切線行進、閉環偵測、分支去重與殘差檢查，支援任意 `Surface`（含 trimmed surface 邊界裁切）。[wave20_surface_intersect.rs](crates/occt-rs/tests/wave20_surface_intersect.rs) 驗證圓柱－球面兩道閉合圓、B-spline 穹頂－平面封閉交線、半圓柱開放弧與錯誤選項拒絕。 | PASS |
+| 工作區 | `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` 全數通過。 | PASS |
+
+## Wave 21
+
+基準 `bd9372b`。Windows x86-64 MSVC、Intel Core i7-11800H、rustc 1.95.0。
+
+| 目標 | 觀察與證據 | 狀態 |
+| --- | --- | --- |
+| 交線分支曲線化 | 新增 [intersection_curve.rs](crates/occt-geom/src/intersection_curve.rs)：`SurfaceIntersectionFitOptions`、`SurfaceIntersectionFit`、`fit_intersection_branch` 與 `resample_intersection_branch`。以 adaptive 控制點數最小平方擬合 clamped B-spline，支援等弧長重採樣、閉合迴圈端點焊接、`max_deviation` 與 `sample_count` 診斷；同時修正 [conics.rs](crates/occt-geom/src/conics.rs) `fit_bspline_curve_least_squares` 的 knot span 參數（`num_ctrl` 而非 `num_ctrl - 1`）。[wave21_intersection_curve.rs](crates/occt-rs/tests/wave21_intersection_curve.rs) 4 項測試通過，封閉圓與開放弧皆在 `1e-4` 內。 | PASS |
+| 圓柱橢圓 p-curve 與 tee 精度 | `step_brep/pcurve.rs` 改為一般化圓柱橢圓 p-curve（degree 5 piecewise Bézier Hermite B-spline，含 inner wire 與橢圓自身參數錨定），`step_brep.rs` 支援 `SURFACE_CURVE` 多個 `PCURVE`。[tee.rs](crates/occt-bo/src/exact/tee.rs) `SADDLE_SAMPLES = 128`，`big_z-common-small_x` 體積與面積相對解析積分誤差降至 `< 2e-8`。 | PASS |
+| OCP 交叉驗證 | [verify_ocp_interop.py](scripts/verify_ocp_interop.py) 的 `properties()` 改用 adaptive `BRepGProp.VolumeProperties_s`／`SurfaceProperties_s(..., 1e-9)`，避開固定積分在 trimmed cylinder 交線上的 `1e-4` 偏差；完整腳本 exit `0`，全數案例 PASS。 | PASS |
+| 工作區 | `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` 全數通過；README 更新曲面交線與曲線化能力。 | PASS |
+
