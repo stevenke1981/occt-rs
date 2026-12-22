@@ -1,5 +1,5 @@
-//! AP214 product definitions and rigid occurrence placements for XCAF interchange.
-use crate::step::escape_step_string;
+//! STEP product definitions and rigid occurrence placements for XCAF interchange.
+use crate::step::{StepProtocol, escape_step_string};
 use crate::step_brep::{Product, StepContext, StepEmitter, finish};
 use crate::{StepAssemblyAttributes, StepLengthUnit};
 use occt_core::{KernelError, KernelResult};
@@ -11,7 +11,16 @@ use std::collections::HashMap;
 /// The mutable argument is retained for source compatibility. No copies are
 /// added to the store. Non-rigid placements are rejected.
 pub fn write_step_assembly(store: &mut BRepStore, asm: &Assembly) -> KernelResult<String> {
-    write_step_assembly_in_unit(store, asm, StepLengthUnit::Millimetre)
+    write_step_assembly_with_protocol(store, asm, StepProtocol::DEFAULT)
+}
+
+/// Exports an assembly in millimetres using the requested STEP protocol.
+pub fn write_step_assembly_with_protocol(
+    store: &mut BRepStore,
+    asm: &Assembly,
+    protocol: StepProtocol,
+) -> KernelResult<String> {
+    write_step_assembly_in_unit_with_protocol(store, asm, StepLengthUnit::Millimetre, protocol)
 }
 
 /// Writes one hierarchy with local translations and geometry in the same unit.
@@ -22,11 +31,22 @@ pub fn write_step_assembly_in_unit(
     asm: &Assembly,
     unit: StepLengthUnit,
 ) -> KernelResult<String> {
-    write_step_assembly_with_attributes_in_unit(
+    write_step_assembly_in_unit_with_protocol(store, asm, unit, StepProtocol::DEFAULT)
+}
+
+/// Writes one hierarchy in the requested unit and STEP protocol.
+pub fn write_step_assembly_in_unit_with_protocol(
+    store: &BRepStore,
+    asm: &Assembly,
+    unit: StepLengthUnit,
+    protocol: StepProtocol,
+) -> KernelResult<String> {
+    write_step_assembly_with_attributes_in_unit_and_protocol(
         store,
         asm,
         &StepAssemblyAttributes::default(),
         unit,
+        protocol,
     )
 }
 
@@ -37,7 +57,24 @@ pub fn write_step_assembly_with_attributes_in_unit(
     attrs: &StepAssemblyAttributes,
     unit: StepLengthUnit,
 ) -> KernelResult<String> {
-    let mut out = StepEmitter::new(unit);
+    write_step_assembly_with_attributes_in_unit_and_protocol(
+        store,
+        asm,
+        attrs,
+        unit,
+        StepProtocol::DEFAULT,
+    )
+}
+
+/// Writes a fully attributed assembly in the requested unit and STEP protocol.
+pub fn write_step_assembly_with_attributes_in_unit_and_protocol(
+    store: &BRepStore,
+    asm: &Assembly,
+    attrs: &StepAssemblyAttributes,
+    unit: StepLengthUnit,
+    protocol: StepProtocol,
+) -> KernelResult<String> {
+    let mut out = StepEmitter::with_protocol(unit, protocol);
     let ctx = out.context();
     let origin = out.axis2_placement(Ax3::STANDARD);
     let mut color_states = HashMap::new();

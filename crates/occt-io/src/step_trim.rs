@@ -7,7 +7,7 @@ mod solid;
 pub use solid::{SewnNurbsSolid, sew_trimmed_nurbs_solid};
 
 use crate::StepLengthUnit;
-use crate::step::escape_step_string;
+use crate::step::{StepProtocol, escape_step_string};
 use crate::step_brep::{StepEmitter, finish};
 use crate::step_nurbs::{format_nurbs_curve_entity, format_nurbs_surface_entity};
 use occt_core::{
@@ -66,11 +66,20 @@ fn validate_axis(knots: &[f64], degree: usize, count: usize) -> KernelResult<()>
 /// are emitted as the master curves. The accompanying 3D curve is exact for
 /// supported single-span Bézier compositions and adaptively fitted otherwise.
 pub fn write_step_trimmed_nurbs(faces: &[StepNurbsFace], name: &str) -> KernelResult<String> {
+    write_step_trimmed_nurbs_with_protocol(faces, name, StepProtocol::DEFAULT)
+}
+
+/// Exports open trimmed NURBS surfaces using the requested STEP protocol.
+pub fn write_step_trimmed_nurbs_with_protocol(
+    faces: &[StepNurbsFace],
+    name: &str,
+    protocol: StepProtocol,
+) -> KernelResult<String> {
     if faces.is_empty() || faces.len() > 64 {
         return Err(invalid("expected 1–64 trimmed faces"));
     }
     let name = escape_step_string(name);
-    let mut out = StepEmitter::new(StepLengthUnit::Millimetre);
+    let mut out = StepEmitter::with_protocol(StepLengthUnit::Millimetre, protocol);
     let context = out.context();
     let uv_context = out.emit("(GEOMETRIC_REPRESENTATION_CONTEXT(2) PARAMETRIC_REPRESENTATION_CONTEXT() REPRESENTATION_CONTEXT('2D SPACE',''))");
     let origin = out.axis2_placement(Ax3::STANDARD);

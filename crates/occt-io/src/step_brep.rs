@@ -1,5 +1,5 @@
-//! Analytic ISO 10303-21 STEP AP214 B-Rep writer (`MANIFOLD_SOLID_BREP` / `ADVANCED_FACE`)
-//! and faceted `POLY_LOOP` mesh reader.
+//! Analytic ISO 10303-21 STEP B-Rep writer (`MANIFOLD_SOLID_BREP` / `ADVANCED_FACE`)
+//! for AP203/AP214/AP242 and faceted `POLY_LOOP` mesh reader.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -8,7 +8,9 @@ use occt_core::{CurveDescriptor, KernelError, KernelResult, SurfaceDescriptor, T
 use occt_math::{Ax3, Dir3, Point3, Vec3};
 use occt_topo::{BRepStore, EdgeId, FaceId, Orientation, ShellId, SolidId, VertexId, WireId};
 
-use crate::step::{escape_step_string, extract_cartesian_points, parse_step};
+use crate::step::{
+    StepProtocol, escape_step_string, extract_cartesian_points, parse_step, write_step_header,
+};
 use crate::step_nurbs::{format_nurbs_curve_entity, format_nurbs_surface_entity};
 
 use crate::StepLengthUnit;
@@ -29,6 +31,7 @@ pub(crate) struct Product {
 
 pub(crate) struct StepEmitter {
     unit: StepLengthUnit,
+    protocol: StepProtocol,
     next_id: u64,
     pub(crate) data: String,
     vertices: HashMap<VertexId, u64>,
@@ -38,9 +41,10 @@ pub(crate) struct StepEmitter {
 }
 
 impl StepEmitter {
-    pub(crate) fn new(unit: StepLengthUnit) -> Self {
+    pub(crate) fn with_protocol(unit: StepLengthUnit, protocol: StepProtocol) -> Self {
         Self {
             unit,
+            protocol,
             next_id: 1,
             data: String::new(),
             vertices: HashMap::new(),
@@ -66,9 +70,15 @@ impl StepEmitter {
     }
 
     pub(crate) fn context_with_accuracy(&mut self, accuracy_mm: f64) -> StepContext {
-        let app = self
-            .emit("APPLICATION_CONTEXT('core data for automotive mechanical design processes')");
-        self.emit(&format!("APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,#{app})"));
+        let app = self.emit(&format!(
+            "APPLICATION_CONTEXT('{}')",
+            self.protocol.application_context()
+        ));
+        self.emit(&format!(
+            "APPLICATION_PROTOCOL_DEFINITION('international standard','{}',{},#{app})",
+            self.protocol.application_protocol(),
+            self.protocol.application_year()
+        ));
         let product_ctx = self.emit(&format!("PRODUCT_CONTEXT('',#{app},'mechanical')"));
         let def_ctx = self.emit(&format!(
             "PRODUCT_DEFINITION_CONTEXT('part definition',#{app},'design')"
@@ -428,14 +438,24 @@ impl StepEmitter {
     }
 }
 
-/// Exports an analytic B-Rep solid as an ISO 10303-21 STEP AP214 `MANIFOLD_SOLID_BREP`
+/// Exports an analytic B-Rep solid as a STEP AP214 `MANIFOLD_SOLID_BREP`
 /// (or `BREP_WITH_VOIDS` when the solid contains inner cavity shells).
 pub fn write_step_solid(
     store: &BRepStore,
     solid_id: SolidId,
     model_name: &str,
 ) -> KernelResult<String> {
-    write_step_solids(store, &[solid_id], model_name)
+    write_step_solid_with_protocol(store, solid_id, model_name, StepProtocol::DEFAULT)
+}
+
+/// Exports an analytic B-Rep solid using the requested STEP protocol.
+pub fn write_step_solid_with_protocol(
+    store: &BRepStore,
+    solid_id: SolidId,
+    model_name: &str,
+    protocol: StepProtocol,
+) -> KernelResult<String> {
+    write_step_solids_with_protocol(store, &[solid_id], model_name, protocol)
 }
 
 /// Writes explicit world-space solids in order without assembly metadata.
@@ -447,12 +467,39 @@ pub fn write_step_solids(
     write_step_solids_in_unit(store, solids, model_name, StepLengthUnit::Millimetre)
 }
 
+/// Writes explicit world-space solids using the requested STEP protocol.
+pub fn write_step_solids_with_protocol(
+    store: &BRepStore,
+    solids: &[SolidId],
+    model_name: &str,
+    protocol: StepProtocol,
+) -> KernelResult<String> {
+    write_step_solids_in_unit_with_protocol(
+        store,
+        solids,
+        model_name,
+        StepLengthUnit::Millimetre,
+        protocol,
+    )
+}
+
 /// Converts kernel millimetres to the requested STEP length unit.
 pub fn write_step_solids_in_unit(
     store: &BRepStore,
     solids: &[SolidId],
     model_name: &str,
     unit: StepLengthUnit,
+) -> KernelResult<String> {
+    write_step_solids_in_unit_with_protocol(store, solids, model_name, unit, StepProtocol::DEFAULT)
+}
+
+/// Converts kernel millimetres to the requested unit and STEP protocol.
+pub fn write_step_solids_in_unit_with_protocol(
+    store: &BRepStore,
+    solids: &[SolidId],
+    model_name: &str,
+    unit: StepLengthUnit,
+    protocol: StepProtocol,
 ) -> KernelResult<String> {
     if solids.is_empty() {
         return Err(KernelError::InvalidParameter {
@@ -465,7 +512,7 @@ pub fn write_step_solids_in_unit(
     } else {
         escape_step_string(model_name.trim())
     };
-    let mut emitter = StepEmitter::new(unit);
+    let mut emitter = StepEmitter::with_protocol(unit, protocol);
     let mut roots = Vec::with_capacity(solids.len());
     for &solid_id in solids {
         roots.push(emitter.emit_solid(store, solid_id, &name)?);
@@ -478,20 +525,10 @@ pub fn write_step_solids_in_unit(
 }
 
 pub(crate) fn finish(emitter: StepEmitter, name: &str) -> String {
+    let protocol = emitter.protocol;
+    let description = format!("occt-rs analytic B-Rep STEP {protocol} export");
     let mut out = String::new();
-    let _ = writeln!(out, "ISO-10303-21;");
-    let _ = writeln!(out, "HEADER;");
-    let _ = writeln!(
-        out,
-        "FILE_DESCRIPTION(('occt-rs analytic B-Rep STEP AP214 export'),'2;1');"
-    );
-    let _ = writeln!(
-        out,
-        "FILE_NAME('{name}.stp','2026-12-19T00:00:00',('occt-rs'),('occt-rs'),'occt-rs 0.1','occt-rs','');"
-    );
-    let _ = writeln!(out, "FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));");
-    let _ = writeln!(out, "ENDSEC;");
-    let _ = writeln!(out, "DATA;");
+    write_step_header(&mut out, name, &description, protocol);
     out.push_str(&emitter.data);
     let _ = writeln!(out, "ENDSEC;");
     let _ = writeln!(out, "END-ISO-10303-21;");
