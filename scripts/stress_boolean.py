@@ -107,13 +107,14 @@ def operand(rng, aligned, first):
         major = value(2.5, 5)
         return "torus", tuple(centre), z, x, [major, value(0.5, min(2.0, major - 0.5))]
     name = rng.choice(sorted(FIXTURES))
-    return name + ".stp", place(FIXTURES[name]), z, x, []
+    suffix = ".brep" if rng.random() < 0.3 else ".stp"
+    return name + suffix, place(FIXTURES[name]), z, x, []
 
 
 def make_case(seed):
     rng = random.Random(seed)
     aligned = rng.random() < 0.35
-    exchange = rng.choices(["none", "step", "iges"], [50, 30, 20])[0]
+    exchange = rng.choices(["none", "step", "iges", "brep"], [45, 25, 15, 15])[0]
     steps = [(None, operand(rng, aligned, True))]
     for _ in range(rng.randint(3, 6)):
         op = rng.choices(["fuse", "cut", "common"], [40, 45, 15])[0]
@@ -137,6 +138,7 @@ def case_line(case):
 
 def write_fixtures(directory):
     import step_reader_oracle as oracle
+    from OCP.BRepTools import BRepTools
     from OCP.STEPControl import STEPControl_AsIs, STEPControl_Writer
 
     renamed = {
@@ -148,14 +150,15 @@ def write_fixtures(directory):
         "nurbs_box": lambda: oracle.nurbs(oracle.box(10, 8, 6)),
     }
     for name in FIXTURES:
-        path = directory / f"{name}.stp"
-        if path.exists():
+        step, brep = directory / f"{name}.stp", directory / f"{name}.brep"
+        if step.exists() and brep.exists():
             continue
         maker = renamed.get(name) or getattr(oracle, name)
         shape = maker()
         writer = STEPControl_Writer()
         writer.Transfer(shape, STEPControl_AsIs)
-        writer.Write(str(path))
+        writer.Write(str(step))
+        BRepTools.Write_s(shape, str(brep))
 
 
 def shape_of(spec, fixtures, cache):
@@ -183,7 +186,8 @@ def shape_of(spec, fixtures, cache):
     if kind == "torus":
         return BRepPrimAPI_MakeTorus(ax, *p).Shape()
     if kind not in cache:
-        cache[kind] = read_step(fixtures / kind)
+        # Both files hold the same shape; the STEP one is the reference.
+        cache[kind] = read_step((fixtures / kind).with_suffix(".stp"))
     move = gp_Trsf()
     move.SetDisplacement(gp_Ax3(), gp_Ax3(gp_Pnt(*o), gp_Dir(*z), gp_Dir(*x)))
     return BRepBuilderAPI_Transform(cache[kind], move, True).Shape()

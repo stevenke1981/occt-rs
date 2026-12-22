@@ -9,7 +9,10 @@ use occt_rs::{
     bo::exact_solid_measure,
     boolean_solids_exact,
     core::{KernelError, KernelResult, TessellationParams},
-    io::{IgesWriteMode, read_iges_shapes, read_step_shapes, write_iges_shapes, write_step_solids},
+    io::{
+        IgesWriteMode, read_brep_solids, read_iges_shapes, read_step_shapes, write_brep_solids,
+        write_iges_shapes, write_step_solids,
+    },
     math::{Ax3, Dir3, Point3, Tolerance, Trsf, Vec3},
     mesh::analyze_mesh_quality,
     prim::{MakeBox, MakeCone, MakeCylinder, MakeSphere, MakeTorus},
@@ -62,7 +65,9 @@ fn operand(
                 files.insert(kind.to_owned(), text);
             }
             let text = &files[kind];
-            let solids = if kind.ends_with(".igs") {
+            let solids = if kind.ends_with(".brep") {
+                read_brep_solids(text, s)?
+            } else if kind.ends_with(".igs") {
                 read_iges_shapes(text, s)?.solids
             } else {
                 read_step_shapes(text, s)?.solids
@@ -116,7 +121,10 @@ fn exchange(
     format: &str,
 ) -> KernelResult<(BRepStore, Vec<SolidId>)> {
     let mut again = BRepStore::new();
-    let back = if format == "iges" {
+    let back = if format == "brep" {
+        let text = write_brep_solids(s, solids)?;
+        read_brep_solids(&text, &mut again)?
+    } else if format == "iges" {
         let text = write_iges_shapes(s, solids, &[], IgesWriteMode::BrepSolid)?;
         read_iges_shapes(&text, &mut again)?.solids
     } else {
