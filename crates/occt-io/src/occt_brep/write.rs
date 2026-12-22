@@ -359,17 +359,18 @@ impl Writer {
             plane_wires(frame, &wires)?
         } else {
             let placed = place(&target, &wires)?;
-            let all: Vec<&Placed> = placed.iter().flatten().collect();
-            for (i, first) in all.iter().enumerate() {
-                if all[..i].iter().any(|p| p.edge == first.edge) {
-                    continue;
+            // Group the uses by edge, keeping the order of first appearance.
+            let mut groups: Vec<Vec<&Placed>> = Vec::new();
+            let mut index = HashMap::new();
+            for used in placed.iter().flatten() {
+                let at = *index.entry(used.edge).or_insert(groups.len());
+                if at == groups.len() {
+                    groups.push(Vec::new());
                 }
-                let same: Vec<&Placed> = all
-                    .iter()
-                    .copied()
-                    .filter(|p| p.edge == first.edge)
-                    .collect();
-                match first.edge {
+                groups[at].push(used);
+            }
+            for same in groups {
+                match same[0].edge {
                     EdgeRef::Stored(edge) => {
                         self.add_representation(store, &target, surface, edge, &same)?;
                     }

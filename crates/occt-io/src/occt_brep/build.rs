@@ -11,12 +11,15 @@ use occt_topo::{
 
 use super::convert::{edge_curve, move_curve};
 use super::face::build_face;
+use super::geom::CurveDef;
 use super::lex::{bad, unsupported};
 use super::loc::{Chain, Locations, concat};
 use super::shapes::{Data, Kind, Orient, SubRef, Tables, item};
 
 /// Bound on shape instances visited, since shared sub-shapes can multiply.
 const MAX_VISITS: usize = 1_000_000;
+/// Bound on spline poles copied, since many shapes can share one large spline.
+const MAX_POLES: usize = 8_000_000;
 
 #[derive(Default)]
 pub(super) struct Loaded {
@@ -30,11 +33,12 @@ pub(super) struct Builder<'a> {
     pub tables: &'a Tables,
     pub locations: &'a Locations,
     pub store: &'a mut BRepStore,
-    pub trimmed: Vec<FaceId>,
+    pub unmeshable: Vec<FaceId>,
     vertices: HashMap<(usize, Chain), VertexId>,
     edges: HashMap<(usize, Chain), EdgeId>,
     faces: HashMap<(usize, Chain, Orient), FaceId>,
     visits: usize,
+    poles: usize,
 }
 
 impl<'a> Builder<'a> {
@@ -43,11 +47,12 @@ impl<'a> Builder<'a> {
             tables,
             locations,
             store,
-            trimmed: Vec::new(),
+            unmeshable: Vec::new(),
             vertices: HashMap::new(),
             edges: HashMap::new(),
             faces: HashMap::new(),
             visits: 0,
+            poles: 0,
         }
     }
 
@@ -55,6 +60,14 @@ impl<'a> Builder<'a> {
         self.visits = self.visits.saturating_add(n);
         if self.visits > MAX_VISITS {
             return Err(bad("shape tree expands beyond the supported size"));
+        }
+        Ok(())
+    }
+
+    pub fn charge(&mut self, poles: usize) -> KernelResult<()> {
+        self.poles = self.poles.saturating_add(poles);
+        if self.poles > MAX_POLES {
+            return Err(bad("shared splines expand beyond the supported size"));
         }
         Ok(())
     }
@@ -269,7 +282,11 @@ impl<'a> Builder<'a> {
             let rep = rep.ok_or_else(|| unsupported("edge without a 3D curve"))?;
             let curve_chain = concat(chain, self.locations.entry(rep.loc)?)?;
             let motion = self.locations.motion(&curve_chain);
-            let placed = move_curve(&motion, item(&tables.curves, rep.curve, "curve")?);
+            let def = item(&tables.curves, rep.curve, "curve")?;
+            if let CurveDef::Spline(s) = def {
+                self.charge(s.poles.len())?;
+            }
+            let placed = move_curve(&motion, def);
             let range = ParamRange::try_new(rep.first, rep.last)?;
             (Some(edge_curve(&placed, range)?), range)
         };

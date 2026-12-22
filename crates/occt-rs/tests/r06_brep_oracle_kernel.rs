@@ -3,6 +3,7 @@
 #![allow(clippy::expect_used)]
 
 use occt_core::{KernelResult, TessellationParams};
+use occt_geom::BSplineSurface;
 use occt_math::{Ax1, Ax3, Dir3, Point3, Tolerance, Trsf, Vec3};
 use occt_prim::*;
 use occt_rs::{BooleanOp, boolean_solids, boolean_solids_exact};
@@ -135,7 +136,121 @@ fn cases() -> Vec<(&'static str, Build)> {
             let b = MakeCylinder::new(low, 2.0, 6.0).build(s)?;
             exact(s, a, b, BooleanOp::Cut)
         }),
+        ("wedge", |s| {
+            MakeWedge::new(Point3::ORIGIN, 6.0, 5.0, 4.0, 2.0).build(s)
+        }),
+        ("loft", |s| {
+            let ring = |z: f64, r: f64| {
+                vec![
+                    Point3::new(-r, -r, z),
+                    Point3::new(r, -r, z),
+                    Point3::new(r, r, z),
+                    Point3::new(-r, r, z),
+                ]
+            };
+            MakeLoft::new(vec![ring(0.0, 3.0), ring(4.0, 1.5)]).build(s)
+        }),
+        ("pipe", |s| {
+            let profile = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+            let spine = [
+                Point3::ORIGIN,
+                Point3::new(0.0, 0.0, 5.0),
+                Point3::new(0.0, 0.0, 9.0),
+            ];
+            MakePipe::new(&profile, &spine).build(s)
+        }),
+        ("helix", |s| {
+            MakeHelixSweep::new(3.0, 0.35, 1.2, 2.0)
+                .with_resolution(6, 10)
+                .build(s)
+        }),
+        ("boolean_tee", |s| cylinders(s, 2.0, BooleanOp::Fuse)),
+        ("boolean_tee_cut", |s| cylinders(s, 2.0, BooleanOp::Cut)),
+        ("steinmetz", |s| cylinders(s, 3.0, BooleanOp::Common)),
+        ("sewn_nurbs", |s| {
+            let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+            let make = |point: &dyn Fn(f64, f64) -> Point3| {
+                let poles = (0..4)
+                    .map(|u| {
+                        (0..4)
+                            .map(|v| point(f64::from(u) / 3.0, f64::from(v) / 3.0))
+                            .collect()
+                    })
+                    .collect();
+                BSplineSurface::new(
+                    3,
+                    3,
+                    knots.clone(),
+                    knots.clone(),
+                    poles,
+                    vec![vec![1.0; 4]; 4],
+                )
+            };
+            let faces = [
+                make(&|u, v| {
+                    let inner = |t: f64| t > 0.1 && t < 0.9;
+                    let z = if inner(u) && inner(v) { 1.5 } else { 1.0 };
+                    Point3::new(u, v, z)
+                })?,
+                make(&|u, v| Point3::new(u, v, 0.0))?,
+                make(&|u, v| Point3::new(u, 0.0, v))?,
+                make(&|u, v| Point3::new(u, 1.0, v))?,
+                make(&|u, v| Point3::new(0.0, u, v))?,
+                make(&|u, v| Point3::new(1.0, u, v))?,
+            ];
+            let (store, solid, _) = sew_nurbs_solid(&faces, Tolerance::STANDARD)?;
+            *s = store;
+            Ok(solid)
+        }),
+        ("step_nut", |s| {
+            let id = MakeHexNut::new(Point3::ORIGIN, 8.0, 4.0, 2.0).build(s)?;
+            through_step(s, id)
+        }),
+        ("step_sphere", |s| {
+            let id = MakeSphere::new(Point3::new(1.0, 2.0, 3.0), 5.0).build(s)?;
+            through_step(s, id)
+        }),
+        ("step_cone", |s| {
+            let id = MakeCone::new(Ax3::STANDARD, 3.0, 0.0, 7.0).build(s)?;
+            through_step(s, id)
+        }),
+        ("step_torus", |s| {
+            let id = MakeTorus::new(Ax3::STANDARD, 10.0, 2.0).build(s)?;
+            through_step(s, id)
+        }),
+        ("step_cylinder", |s| {
+            let id = MakeCylinder::new(Ax3::STANDARD, 3.0, 7.0).build(s)?;
+            through_step(s, id)
+        }),
+        ("step_fillet", |s| {
+            let id = MakeFilletBox::new(Point3::ORIGIN, 10.0, 8.0, 6.0, 1.0).build(s)?;
+            through_step(s, id)
+        }),
+        ("step_tee", |s| {
+            let id = cylinders(s, 2.0, BooleanOp::Fuse)?;
+            through_step(s, id)
+        }),
     ]
+}
+
+/// The path of an imported model: kernel solid, STEP file, fresh store.
+fn through_step(s: &mut BRepStore, id: SolidId) -> KernelResult<SolidId> {
+    let text = occt_io::write_step_solids(s, &[id], "oracle")?;
+    *s = BRepStore::new();
+    Ok(occt_io::read_step_solids(&text, s)?[0])
+}
+
+/// A radius-3 cylinder along Z crossed by one along X.
+fn cylinders(s: &mut BRepStore, radius: f64, op: BooleanOp) -> KernelResult<SolidId> {
+    let upright = Ax3 {
+        origin: Point3::new(0.0, 0.0, -6.0),
+        ..Ax3::STANDARD
+    };
+    let across =
+        Ax3::try_from_origin_z_x(Point3::new(-6.0, 0.0, 0.0), Dir3::X, Dir3::Y).expect("frame");
+    let a = MakeCylinder::new(upright, 3.0, 12.0).build(s)?;
+    let b = MakeCylinder::new(across, radius, 12.0).build(s)?;
+    exact(s, a, b, op)
 }
 
 #[test]

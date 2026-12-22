@@ -47,7 +47,7 @@ fn check(name: &str, solids: usize, volume: f64, area: f64) -> (BRepStore, BrepI
 #[test]
 fn box_in_version_one() {
     let (_, import) = check("box_v1", 1, 480.0, 376.0);
-    assert!(import.trimmed_faces.is_empty());
+    assert!(import.unmeshable_faces.is_empty());
 }
 
 #[test]
@@ -71,7 +71,7 @@ fn primitives_with_poles_and_seams() {
 #[test]
 fn filleted_box_with_stored_triangulation() {
     let (_, import) = check("fillet_v2", 1, 460.737_458, 333.663_706);
-    assert!(import.trimmed_faces.is_empty());
+    assert!(import.unmeshable_faces.is_empty());
     check("cylinder_v3", 1, 197.920_337, 188.495_559);
 }
 
@@ -91,5 +91,5 @@ fn nested_locations_in_compounds() {
 fn intersection_trims_are_reported_not_hidden() {
     let (_, import) = load("cross_drill_v1");
     assert_eq!(import.solids.len(), 1);
-    assert_eq!(import.trimmed_faces.len(), 2);
+    assert_eq!(import.unmeshable_faces.len(), 2);
 }

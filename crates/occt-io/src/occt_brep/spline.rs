@@ -175,7 +175,12 @@ impl Flat {
             let mut poles = Vec::with_capacity(self.poles.len() + 1);
             poles.extend_from_slice(&self.poles[..=k - p]);
             for i in k - p + 1..=k {
-                let alpha = (u - self.knots[i]) / (self.knots[i + p] - self.knots[i]);
+                let span = self.knots[i + p] - self.knots[i];
+                let alpha = if span > 0.0 {
+                    (u - self.knots[i]) / span
+                } else {
+                    0.0
+                };
                 let mut q = [0.0; 4];
                 for (c, v) in q.iter_mut().enumerate() {
                     *v = alpha * self.poles[i][c] + (1.0 - alpha) * self.poles[i - 1][c];

@@ -1,14 +1,17 @@
 //! Face construction: p-curve sampling, wire ordering, domain and wrapping.
 
+use std::collections::HashMap;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use occt_core::{KernelResult, SurfaceDescriptor};
 use occt_math::Point3;
-use occt_topo::{Edge, EdgeId, Face, FaceId, Orientation, Oriented, VertexId, Wire, WireId};
+use occt_topo::{
+    BRepStore, Edge, EdgeId, Face, FaceId, Orientation, Oriented, VertexId, Wire, WireId,
+};
 
 use super::build::Builder;
 use super::convert::{face_surface, place_surface};
-use super::geom::SurfaceDef;
+use super::geom::{CurveDef, SurfaceDef};
 use super::lex::{bad, unsupported};
 use super::loc::{Chain, concat};
 use super::pcurve_eval::sample;
@@ -100,7 +103,9 @@ pub(super) fn build_face(
     let uv = bounds(wires.iter().flatten().flat_map(|u| &u.uv));
     let planar = matches!(def, SurfaceDef::Analytic(SurfaceDescriptor::Plane { .. }));
     let rectangular = !planar && wires.len() == 1 && covers_box(&wires[0], uv);
+    b.charge(surface_size(&def))?;
     let surface = face_surface(&def, uv, rectangular)?;
+    let flattened = flat_boundary(b.store, &wires, &def)?;
 
     let mut ids = Vec::with_capacity(wires.len());
     for wire in &wires {
@@ -126,10 +131,34 @@ pub(super) fn build_face(
         orientation,
         tolerance,
     });
-    if !planar && !rectangular && !is_flat(&def) {
-        b.trimmed.push(id);
+    if flattened || (!planar && !rectangular && !is_flat(&def)) {
+        b.unmeshable.push(id);
     }
     Ok(id)
+}
+
+fn surface_size(def: &SurfaceDef) -> usize {
+    match def {
+        SurfaceDef::Spline(s) => s.poles.iter().map(Vec::len).sum(),
+        _ => 1,
+    }
+}
+
+/// A curved free-form face bounded in one plane: the tessellator would
+/// triangulate the boundary and lose the bulge.
+fn flat_boundary(store: &BRepStore, wires: &[Vec<Use>], def: &SurfaceDef) -> KernelResult<bool> {
+    if matches!(def, SurfaceDef::Analytic(_)) || is_flat(def) {
+        return Ok(false);
+    }
+    let mut points = Vec::new();
+    for used in wires.iter().flatten() {
+        let edge = store.edge(used.edge)?;
+        points.push(store.vertex(edge.start)?.point);
+        if let Some(curve) = &edge.curve {
+            points.extend((1..8).map(|i| curve.point(edge.range.lerp(f64::from(i) / 8.0))));
+        }
+    }
+    Ok(coplanar(&points))
 }
 
 /// A free-form surface whose poles all lie in one plane meshes like a plane.
@@ -143,6 +172,10 @@ fn is_flat(def: &SurfaceDef) -> bool {
         .flatten()
         .map(|p| Point3::new(p[0] / p[3], p[1] / p[3], p[2] / p[3]))
         .collect();
+    coplanar(&points)
+}
+
+fn coplanar(points: &[Point3]) -> bool {
     let Some(&origin) = points.first() else {
         return false;
     };
@@ -184,6 +217,7 @@ fn edge_use(
     let mut forward = used == Orient::Forward;
     let mut uv = match rep {
         Some(rep) => {
+            b.charge(pcurve_size(b, rep))?;
             let index = match rep.closed {
                 Some(second) if !forward => second,
                 _ => rep.pcurve,
@@ -250,6 +284,13 @@ fn increasing(uv: &[[f64; 2]]) -> Option<bool> {
     Some(z[dim] >= a[dim])
 }
 
+fn pcurve_size(b: &Builder<'_>, rep: &PCurveRep) -> usize {
+    match item(&b.tables.curves2d, rep.pcurve, "p-curve") {
+        Ok(CurveDef::Spline(s)) => s.poles.len(),
+        _ => 1,
+    }
+}
+
 fn find_pcurve<'t>(
     b: &Builder<'_>,
     face: &FaceRef<'_>,
@@ -275,25 +316,40 @@ fn find_pcurve<'t>(
     Ok(None)
 }
 
+/// Longest wire accepted, and the most candidates compared at one vertex.
+const MAX_WIRE_EDGES: usize = 20_000;
+const MAX_CHOICES: usize = 64;
+
 /// Chains the edges of a wire end to start; the file may list them in any order.
-fn order(mut pool: Vec<Use>) -> KernelResult<Vec<Use>> {
+fn order(pool: Vec<Use>) -> KernelResult<Vec<Use>> {
+    if pool.len() > MAX_WIRE_EDGES {
+        return Err(unsupported("wire with more than 20000 edges"));
+    }
     let gap = |a: &Use, b: &Use| {
         let (Some(p), Some(q)) = (a.uv.last(), b.uv.first()) else {
             return f64::INFINITY;
         };
         (p[0] - q[0]).abs() + (p[1] - q[1]).abs()
     };
-    let mut ordered = vec![pool.remove(0)];
-    while !pool.is_empty() {
-        let last = &ordered[ordered.len() - 1];
-        let next = pool
-            .iter()
-            .enumerate()
-            .filter(|(_, u)| u.start == last.end)
-            .min_by(|a, b| gap(last, a.1).total_cmp(&gap(last, b.1)))
-            .map(|(i, _)| i);
+    let total = pool.len();
+    let mut rest = pool.into_iter();
+    let mut ordered: Vec<Use> = rest.next().into_iter().collect();
+    // Unused edges by start vertex, the earliest listed one last.
+    let mut pool: HashMap<VertexId, Vec<Use>> = HashMap::new();
+    for used in rest.rev() {
+        pool.entry(used.start).or_default().push(used);
+    }
+    while ordered.len() < total {
+        let Some(last) = ordered.last() else { break };
+        let next = pool.get_mut(&last.end).and_then(|at| {
+            let skip = at.len().saturating_sub(MAX_CHOICES);
+            let best = (skip..at.len())
+                .rev()
+                .min_by(|&i, &j| gap(last, &at[i]).total_cmp(&gap(last, &at[j])))?;
+            Some(at.remove(best))
+        });
         match next {
-            Some(i) => ordered.push(pool.remove(i)),
+            Some(used) => ordered.push(used),
             None => splice(&mut ordered, &mut pool)?,
         }
     }
@@ -308,23 +364,26 @@ fn order(mut pool: Vec<Use>) -> KernelResult<Vec<Use>> {
 }
 
 /// Inserts a loop that the greedy walk skipped at a vertex it passes through.
-fn splice(ordered: &mut Vec<Use>, pool: &mut Vec<Use>) -> KernelResult<()> {
-    let found = ordered.iter().enumerate().find_map(|(at, done)| {
-        pool.iter()
-            .position(|u| u.start == done.start)
-            .map(|i| (at, i))
-    });
-    let Some((at, i)) = found else {
-        return Err(unsupported("disconnected wire on a face"));
-    };
-    let mut cycle = vec![pool.remove(i)];
-    let home = cycle[0].start;
-    while let Some(last) = cycle.last().filter(|u| u.end != home) {
-        let end = last.end;
-        let Some(i) = pool.iter().position(|u| u.start == end) else {
-            return Err(unsupported("disconnected wire on a face"));
-        };
-        cycle.push(pool.remove(i));
+fn splice(ordered: &mut Vec<Use>, pool: &mut HashMap<VertexId, Vec<Use>>) -> KernelResult<()> {
+    let disconnected = || unsupported("disconnected wire on a face");
+    let (at, home) = ordered
+        .iter()
+        .enumerate()
+        .find(|(_, u)| pool.get(&u.start).is_some_and(|v| !v.is_empty()))
+        .map(|(at, u)| (at, u.start))
+        .ok_or_else(disconnected)?;
+    let mut cycle = Vec::new();
+    let mut vertex = home;
+    loop {
+        let used = pool
+            .get_mut(&vertex)
+            .and_then(Vec::pop)
+            .ok_or_else(disconnected)?;
+        vertex = used.end;
+        cycle.push(used);
+        if vertex == home {
+            break;
+        }
     }
     ordered.splice(at..at, cycle);
     Ok(())

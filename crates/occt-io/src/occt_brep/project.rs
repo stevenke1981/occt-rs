@@ -169,7 +169,9 @@ impl Target {
         };
         if let Some(hint) = hint.filter(|h| h.iter().all(|v| v.is_finite())) {
             let (error, uv) = refine(self.wrap(hint, *periods));
-            if error <= 1e-6 {
+            // A tolerant edge sits slightly off the surface; its nearest
+            // point is still the right one.
+            if error <= 1e-4 {
                 return uv;
             }
         }
@@ -331,6 +333,15 @@ pub(super) fn fit(target: &Target, curve: &dyn Curve3d, range: ParamRange) -> Ke
     let mut count = 16;
     loop {
         let uv = target.trace(curve, range, count);
+        // Give up at once on a curve that is nowhere near the surface.
+        let off = uv.iter().enumerate().any(|(i, &p)| {
+            let t = range.lerp(i as f64 / count as f64);
+            let gap = target.point(p).distance(curve.point(t));
+            gap.is_nan() || gap > 1e-3
+        });
+        if off {
+            return Err(unsupported("edge curve does not lie on the face surface"));
+        }
         let times: Vec<f64> = (0..=count)
             .map(|i| range.lerp(i as f64 / count as f64))
             .collect();

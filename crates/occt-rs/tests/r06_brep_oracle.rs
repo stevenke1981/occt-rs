@@ -49,7 +49,7 @@ fn measure_and_reexport() {
         report.push_str(&format!(
             "{name}\tok\t{}\t{volume:?}\t{area:?}\t{valid}\t{}\t{}\n",
             import.solids.len(),
-            import.trimmed_faces.len(),
+            import.unmeshable_faces.len(),
             mesh_error.unwrap_or_default(),
         ));
         match occt_io::write_brep_solids(&store, &import.solids) {

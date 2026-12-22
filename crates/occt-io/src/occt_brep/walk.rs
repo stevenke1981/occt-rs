@@ -9,7 +9,7 @@ use super::lex::unsupported;
 use super::project::{PCurve, Target, fit};
 
 /// A stored edge, or a pole edge the kernel's topology leaves out.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum EdgeRef {
     Stored(EdgeId),
     Pole(VertexId),
@@ -104,11 +104,20 @@ fn bridge(
 }
 
 /// Signed UV step a degenerate edge takes along U, in `(0, period]`.
-fn pole_step(item: &WireEdge, from: f64, to: f64, period: f64) -> f64 {
-    let sign = if item.forward { 1.0 } else { -1.0 };
+fn pole_step(sign: f64, from: f64, to: f64, period: f64) -> f64 {
     let step = ((to - from) * sign).rem_euclid(period);
     let step = if step <= 1e-7 { period } else { step };
     sign * step
+}
+
+/// Which way U runs along a degenerate edge.
+fn direction(item: &WireEdge) -> f64 {
+    if item.forward { 1.0 } else { -1.0 }
+}
+
+/// Whether all U meet at `uv`.
+fn singular(target: &Target, uv: [f64; 2], tolerance: f64) -> bool {
+    target.d1(uv).0.norm() <= 10.0 * tolerance.max(1e-6)
 }
 
 /// The pole edge the topology already has.
@@ -131,7 +140,7 @@ fn joint(
     if du <= 0.1 && dv <= 0.1 && su.norm() * du + sv.norm() * dv <= 10.0 * tolerance {
         return Ok(None);
     }
-    if su.norm() <= 10.0 * tolerance && dv <= 1e-6 {
+    if singular(target, from, previous.tolerance) && dv <= 1e-6 {
         return bridge(EdgeRef::Pole(previous.end), true, 0.0, from, to).map(Some);
     }
     Err(unsupported(
@@ -164,7 +173,14 @@ fn walk(target: &Target, wire: &[WireEdge]) -> KernelResult<Vec<Traced>> {
             for d in 0..2 {
                 let Some(period) = periods[d] else { continue };
                 let goal = match pole {
-                    Some(p) if d == 0 => from[0] + pole_step(p, from[0], at[0], period),
+                    Some(p) if d == 0 => from[0] + pole_step(direction(p), from[0], at[0], period),
+                    // A pole without an edge: an outer wire runs counter-clockwise,
+                    // so U falls at the top of the domain and rises at the bottom.
+                    None if d == 0 && singular(target, from, previous.tolerance) => {
+                        let rising = from[1] > last.ends[0][1];
+                        let sign = if rising { -1.0 } else { 1.0 };
+                        from[0] + pole_step(sign, from[0], at[0], period)
+                    }
                     _ => from[d],
                 };
                 by[d] = ((goal - at[d]) / period).round() * period;
@@ -185,7 +201,8 @@ fn walk(target: &Target, wire: &[WireEdge]) -> KernelResult<Vec<Traced>> {
     match pole {
         Some(p) => {
             if let Some(period) = periods[0] {
-                if (from[0] + pole_step(p, from[0], to[0], period) - to[0]).abs() > 1e-6 {
+                let step = pole_step(direction(p), from[0], to[0], period);
+                if (from[0] + step - to[0]).abs() > 1e-6 {
                     return Err(unsupported("wire does not close across a pole"));
                 }
             }
