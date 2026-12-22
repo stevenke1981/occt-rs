@@ -133,13 +133,13 @@ fn spline_quadrics_are_recognised() {
 }
 
 #[test]
-fn free_form_booleans_are_refused() {
+fn spline_extrusion_is_drilled_and_exported() {
+    let mut set = load("spline_prism_a.step");
+    let before = report(&mut set).expect("report").volume;
+    write_shapes(&mut set, 0..1, Format::Step, StepProtocol::Ap214).expect("STEP");
     let (mut set, left, right) = pair("spline_prism_a.step", "spline_prism_b.step");
-    let error = combine(&mut set, left, right, BooleanOp::Cut).expect_err("not supported");
-    assert!(
-        matches!(&error, KernelError::UnsupportedOperation { detail } if detail.contains("free-form")),
-        "{error}"
-    );
+    let out = combine(&mut set, left, right, BooleanOp::Cut).expect("cut");
+    close(out.volume, before - PI * 2.5 * 2.5 * 12.0, "drilled prism");
 }
 
 #[test]

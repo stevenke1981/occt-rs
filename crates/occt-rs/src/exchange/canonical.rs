@@ -9,7 +9,7 @@ use std::sync::Arc;
 use occt_core::{
     Curve3d, DescriptorSurface, KernelResult, ParamRange, Surface, SurfaceDescriptor, UvRange,
 };
-use occt_geom::{Circle3d, Line3d};
+use occt_geom::{BSplineSurface, Circle3d, Line3d};
 use occt_math::{Ax3, Dir3, Point3, Tolerance, Vec3};
 use occt_topo::{
     BRepStore, Edge, EdgeId, Face, Orientation, Oriented, Shell, ShellId, Solid, SolidId, Wire,
@@ -195,6 +195,103 @@ fn recognise_curve(edge: &Edge) -> Option<(Arc<dyn Curve3d>, ParamRange)> {
     Some((Arc::new(circle), range))
 }
 
+/// The B-spline surface equal to a linear extrusion of a spline, found from the
+/// face edge that carries the profile's poles.
+fn extrusion(store: &BRepStore, face: &Face) -> KernelResult<Option<BSplineSurface>> {
+    let surface = face.surface.as_ref();
+    if surface.descriptor().is_some() || surface.nurbs_surface_data().is_some() {
+        return Ok(None);
+    }
+    let domain = surface.domain();
+    let us: Vec<f64> = (0..=16)
+        .map(|i| domain.u.lerp(f64::from(i) / 16.0))
+        .collect();
+    let direction = surface.d1(us[0], domain.v.lerp(0.5)).1;
+    let square = direction.dot(direction);
+    let straight = us.iter().all(|&u| {
+        [0.1, 0.7]
+            .iter()
+            .all(|&f| (surface.d1(u, domain.v.lerp(f)).1 - direction).norm() <= 1e-12)
+    });
+    if !straight || !(square > 0.0) {
+        return Ok(None);
+    }
+    let mut profile = None;
+    let mut heights = Vec::new();
+    for &wire in std::iter::once(&face.outer_wire).chain(&face.inner_wires) {
+        for oriented in &store.wire(wire)?.edges {
+            let edge = store.edge(oriented.id)?;
+            let Some(curve) = edge.curve.as_ref() else {
+                continue;
+            };
+            let ends = [edge.range.start, edge.range.end].map(|t| curve.point(t));
+            for p in ends {
+                heights.push((p - surface.point(us[0], 0.0)).dot(direction) / square);
+            }
+            let Some(data) = curve.nurbs_curve_data() else {
+                continue;
+            };
+            let knots = &data.knots;
+            let whole = (knots[data.degree] - domain.u.start).abs() <= 1e-12
+                && (knots[knots.len() - 1 - data.degree] - domain.u.end).abs() <= 1e-12;
+            if !whole {
+                continue;
+            }
+            // The curve must be the profile moved along the direction.
+            let shift = (curve.point(us[0]) - surface.point(us[0], 0.0)).dot(direction) / square;
+            let size = data
+                .control_points
+                .iter()
+                .map(|p| p.distance(data.control_points[0]))
+                .fold(1.0_f64, f64::max);
+            if us
+                .iter()
+                .all(|&u| curve.point(u).distance(surface.point(u, shift)) <= 1e-9 * size)
+            {
+                profile = Some((data, shift));
+            }
+        }
+    }
+    let Some((data, shift)) = profile else {
+        return Ok(None);
+    };
+    let low = heights.iter().copied().fold(f64::INFINITY, f64::min);
+    let high = heights.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    if !(high - low > 1e-9) {
+        return Ok(None);
+    }
+    // Heights of edge ends bound the face only if no edge bulges past them.
+    let pad = 0.5 * (high - low);
+    let (low, high) = (low - pad, high + pad);
+    let grid = data
+        .control_points
+        .iter()
+        .map(|&p| {
+            vec![
+                p + direction * (low - shift),
+                p + direction * (high - shift),
+            ]
+        })
+        .collect();
+    let weights = data.weights.iter().map(|&w| vec![w, w]).collect();
+    BSplineSurface::new(
+        data.degree,
+        1,
+        data.knots.clone(),
+        vec![low, low, high, high],
+        grid,
+        weights,
+    )
+    .map(Some)
+}
+
+/// The solid as its STEP form loads, so that meshing, properties and writing
+/// treat it like any imported shape.
+pub(super) fn imported(store: &mut BRepStore, id: SolidId) -> KernelResult<SolidId> {
+    let text = occt_io::write_step_solids(store, &[id], "shape")?;
+    occt_io::read_step_solid(&text, store)
+}
+
 #[derive(Default)]
 struct Rebuild {
     edges: HashMap<EdgeId, EdgeId>,
@@ -240,7 +337,10 @@ impl Rebuild {
         let mut faces = Vec::with_capacity(shell.faces.len());
         for oriented in &shell.faces {
             let mut face: Face = store.face(oriented.id)?.clone();
-            if face.surface.descriptor().is_none() {
+            if let Some(spline) = extrusion(store, &face)? {
+                face.surface = Arc::new(spline);
+                self.changed = true;
+            } else if face.surface.descriptor().is_none() {
                 if let Some((descriptor, flipped)) = recognise(face.surface.as_ref()) {
                     let extent = UvRange::new(
                         ParamRange {
@@ -342,7 +442,8 @@ pub(super) fn close_sphere(store: &mut BRepStore, id: SolidId) -> KernelResult<S
 }
 
 /// A copy of `solid` with spline planes, cylinders, spheres, lines and circles
-/// replaced by analytic ones; `None` when there is nothing to replace.
+/// replaced by analytic ones and linear extrusions by B-splines; `None` when
+/// there is nothing to replace.
 pub(super) fn solid(store: &mut BRepStore, id: SolidId) -> KernelResult<Option<SolidId>> {
     let spline = store.solid_faces(id)?.iter().any(|f| {
         store
@@ -360,7 +461,9 @@ pub(super) fn solid(store: &mut BRepStore, id: SolidId) -> KernelResult<Option<S
         .iter()
         .map(|&s| rebuild.shell(store, s))
         .collect::<KernelResult<_>>()?;
-    Ok(rebuild
-        .changed
-        .then(|| store.add_solid(Solid::new(outer, inner))))
+    if !rebuild.changed {
+        return Ok(None);
+    }
+    let copy = store.add_solid(Solid::new(outer, inner));
+    imported(store, copy).map(Some)
 }

@@ -85,7 +85,10 @@ fn run(store: &mut BRepStore, a: &Item, b: &Item, op: BooleanOp) -> KernelResult
         .map_err(|error| explain(store, [a.id, b.id], error))?;
     let items = found
         .into_iter()
-        .map(|id| item(store, id))
+        .map(|id| {
+            let id = canonical::imported(store, id)?;
+            item(store, id)
+        })
         .collect::<KernelResult<Vec<_>>>()?;
     // A result outside these bounds is wrong, whatever produced it.
     let total: f64 = items.iter().map(|i| i.volume).sum();
@@ -115,10 +118,9 @@ fn explain(store: &BRepStore, solids: [SolidId; 2], error: KernelError) -> Kerne
         })
     });
     match error {
-        KernelError::UnsupportedOperation { .. } if spline => unsupported(
-            "exact booleans on solids with free-form, extruded or revolved faces \
-             are not supported",
-        ),
+        KernelError::UnsupportedOperation { detail } if spline => unsupported(format!(
+            "exact boolean on solids with free-form, extruded or revolved faces: {detail}"
+        )),
         other => other,
     }
 }
@@ -133,13 +135,6 @@ fn disjoint(store: &mut BRepStore, items: &[Item]) -> KernelResult<()> {
         }
     }
     Ok(())
-}
-
-/// The solid as its STEP form loads, so that meshing, properties and writing
-/// treat a result like any imported shape.
-fn imported(store: &mut BRepStore, id: SolidId) -> KernelResult<SolidId> {
-    let text = occt_io::write_step_solids(store, &[id], "result")?;
-    occt_io::read_step_solid(&text, store)
 }
 
 /// Combines the solids of parts `a` with those of parts `b`.
@@ -213,7 +208,7 @@ pub fn combine(
     }
     let mut out = Combined::default();
     for item in result {
-        let id = imported(&mut set.store, item.id)?;
+        let id = item.id;
         let topology = validate_solid(&set.store, id)?;
         if !topology.is_closed_manifold {
             return Err(unsupported("a boolean result is not a closed manifold"));

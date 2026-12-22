@@ -12,7 +12,7 @@ use occt_topo::{Assembly, AssemblyNode, BRepStore, SolidId};
 
 use super::load::{load_bytes, unsupported};
 use super::measure::measure;
-use super::{Body, Format, ShapeSet, brep};
+use super::{Body, Format, ShapeSet, brep, canonical};
 
 /// Largest result file, as in the Forma worker.
 pub const MAX_OUTPUT_BYTES: usize = 256 * 1024 * 1024;
@@ -97,6 +97,15 @@ pub fn write_shapes(
 ) -> KernelResult<String> {
     if parts.is_empty() || parts.end > set.parts.len() {
         return Err(unsupported("nothing to write"));
+    }
+    if format != Format::Brep {
+        for index in parts.clone() {
+            if let Body::Solid(id) = set.parts[index].body {
+                if let Some(copy) = canonical::solid(&mut set.store, id)? {
+                    set.parts[index].body = Body::Solid(copy);
+                }
+            }
+        }
     }
     let text = match format {
         Format::Step => step_text(set, parts.clone(), protocol)?,

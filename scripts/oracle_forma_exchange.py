@@ -16,6 +16,8 @@ from pathlib import Path
 
 from OCP.Bnd import Bnd_Box
 from OCP.BRep import BRep_Builder
+from OCP.BRepAdaptor import BRepAdaptor_Surface
+from OCP.GeomAbs import GeomAbs_SurfaceType
 from OCP.BRepBndLib import BRepBndLib
 from OCP.BRepAlgoAPI import (BRepAlgoAPI_Common, BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse,
                              BRepAlgoAPI_Section)
@@ -178,9 +180,12 @@ def read(path):
 
 
 def measure(shape, mode):
-    if mode == "info":
-        # Exact for the analytic shapes, and far more accurate than OCCT's
-        # own quadrature on surfaces of extrusion.
+    extruded = any(BRepAdaptor_Surface(TopoDS.Face_s(f)).GetType() ==
+                   GeomAbs_SurfaceType.GeomAbs_SurfaceOfExtrusion
+                   for f in children(shape, TopAbs_FACE))
+    if mode != "section" and extruded:
+        # OCCT's quadrature on surfaces of extrusion is only good to about
+        # 1e-4; the same surface as a NURBS integrates to full precision.
         shape = BRepBuilderAPI_NurbsConvert(shape, True).Shape()
     count = lambda kind: sum(1 for _ in children(shape, kind))
     out = {"valid": not shape.IsNull() and BRepCheck_Analyzer(shape).IsValid()}
