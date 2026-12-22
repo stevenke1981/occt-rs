@@ -1,12 +1,12 @@
 //! Convert sampled surface-surface intersection branches into clamped B-splines
 //! with arc-length resampling, closed-loop handling, and deviation diagnostics.
 
-use occt_core::{KernelError, KernelResult};
-use occt_math::{Point3, Tolerance};
+use occt_core::{Curve2d, KernelError, KernelResult, Surface};
+use occt_math::{Point2, Point3, Tolerance};
 
 use crate::projection::project_point_on_curve;
 use crate::surface_intersect::SurfaceIntersectionBranch;
-use crate::{BSplineCurve3d, fit_bspline_curve_least_squares};
+use crate::{BSplineCurve2d, BSplineCurve3d, fit_bspline_curve_least_squares};
 
 /// Controls adaptive least-squares conversion of an intersection branch.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -270,5 +270,208 @@ pub fn fit_intersection_branch(
         max_deviation,
         control_points,
         sample_count,
+    })
+}
+
+/// Clamped 2D B-spline p-curve fitted to one surface's UV samples along an intersection branch.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SurfacePcurveFit {
+    pub curve: BSplineCurve2d,
+    pub max_deviation_uv: f64,
+    pub max_surface_deviation: f64,
+    pub control_points: usize,
+}
+
+/// Synchronized 3D intersection curve and paired 2D surface p-curves.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SurfaceIntersectionFullFit {
+    pub curve_3d: SurfaceIntersectionFit,
+    pub pcurve_s1: SurfacePcurveFit,
+    pub pcurve_s2: SurfacePcurveFit,
+}
+
+fn curve3d_to_2d(c: &BSplineCurve3d) -> KernelResult<BSplineCurve2d> {
+    let cps: Vec<Point2> = c
+        .control_points()
+        .iter()
+        .map(|p| Point2::new(p.x, p.y))
+        .collect();
+    BSplineCurve2d::new(c.degree(), c.knots().to_vec(), cps, c.weights().to_vec())
+}
+
+fn wrap_to_domain(val: f64, start: f64, end: f64, periodic: bool) -> f64 {
+    if !periodic {
+        return val.clamp(start, end);
+    }
+    let period = end - start;
+    if period <= 0.0 {
+        return start;
+    }
+    let mut x = (val - start).rem_euclid(period) + start;
+    if x > end {
+        x = end;
+    }
+    x
+}
+
+fn uv_chord_params(uv_pts: &[[f64; 2]]) -> Vec<f64> {
+    let mut acc = Vec::with_capacity(uv_pts.len());
+    acc.push(0.0_f64);
+    let mut total = 0.0_f64;
+    for pair in uv_pts.windows(2) {
+        total += (pair[1][0] - pair[0][0]).hypot(pair[1][1] - pair[0][1]);
+        acc.push(total);
+    }
+    if total > 0.0 {
+        for v in &mut acc {
+            *v /= total;
+        }
+        if let Some(last) = acc.last_mut() {
+            *last = 1.0;
+        }
+    }
+    acc
+}
+
+fn evaluate_pcurve_errors(
+    pcurve: &BSplineCurve2d,
+    uv_pts: &[[f64; 2]],
+    ref_3d: &[Point3],
+    surface: &dyn Surface,
+) -> (f64, f64) {
+    let dom = surface.domain();
+    let up = surface.is_u_periodic();
+    let vp = surface.is_v_periodic();
+    let mut max_uv = 0.0_f64;
+    let mut max_3d = 0.0_f64;
+    let params = uv_chord_params(uv_pts);
+    for (i, (&uv, &alpha)) in uv_pts.iter().zip(&params).enumerate() {
+        let t = pcurve.domain().lerp(alpha);
+        let q = pcurve.point(t);
+        let du = q.x - uv[0];
+        let dv = q.y - uv[1];
+        max_uv = max_uv.max(du.hypot(dv));
+        let u_s = wrap_to_domain(q.x, dom.u.start, dom.u.end, up);
+        let v_s = wrap_to_domain(q.y, dom.v.start, dom.v.end, vp);
+        let ps = surface.point(u_s, v_s);
+        max_3d = max_3d.max(ps.distance(ref_3d[i]));
+    }
+    (max_uv, max_3d)
+}
+
+/// Fits a clamped 2D B-spline p-curve in `surface`'s parameter domain using the
+/// unwrapped `uv_samples` paired with `ref_3d` points.
+pub fn fit_intersection_pcurve(
+    uv_samples: &[[f64; 2]],
+    ref_3d: &[Point3],
+    surface: &dyn Surface,
+    options: SurfaceIntersectionFitOptions,
+) -> KernelResult<SurfacePcurveFit> {
+    validate_fit_options(options)?;
+    if uv_samples.len() < 2 || uv_samples.len() != ref_3d.len() {
+        return Err(KernelError::InvalidParameter {
+            context: "fit_intersection_pcurve",
+            detail: "uv_samples and ref_3d must have equal length >= 2".to_owned(),
+        });
+    }
+    if uv_samples
+        .iter()
+        .any(|uv| !uv[0].is_finite() || !uv[1].is_finite())
+    {
+        return Err(KernelError::InvalidParameter {
+            context: "fit_intersection_pcurve",
+            detail: "all UV coordinates must be finite".to_owned(),
+        });
+    }
+    let pts3: Vec<Point3> = uv_samples
+        .iter()
+        .map(|uv| Point3::new(uv[0], uv[1], 0.0))
+        .collect();
+    let m = pts3.len();
+    let degree = options.degree.min(m - 1);
+    if m == 2 {
+        let c = BSplineCurve2d::new(
+            1,
+            vec![0.0, 0.0, 1.0, 1.0],
+            vec![
+                Point2::new(uv_samples[0][0], uv_samples[0][1]),
+                Point2::new(uv_samples[1][0], uv_samples[1][1]),
+            ],
+            vec![1.0, 1.0],
+        )?;
+        let (max_deviation_uv, max_surface_deviation) =
+            evaluate_pcurve_errors(&c, uv_samples, ref_3d, surface);
+        return Ok(SurfacePcurveFit {
+            curve: c,
+            max_deviation_uv,
+            max_surface_deviation,
+            control_points: 2,
+        });
+    }
+    let max_ctrl = options.max_control_points.min(m).max(degree + 1);
+    let mut ctrl = (degree + 2).min(max_ctrl);
+    let mut best: Option<SurfacePcurveFit> = None;
+    loop {
+        match fit_bspline_curve_least_squares(&pts3, degree, ctrl) {
+            Ok(c3) => {
+                let c2 = curve3d_to_2d(&c3)?;
+                let (max_deviation_uv, max_surface_deviation) =
+                    evaluate_pcurve_errors(&c2, uv_samples, ref_3d, surface);
+                let cand = SurfacePcurveFit {
+                    curve: c2,
+                    max_deviation_uv,
+                    max_surface_deviation,
+                    control_points: ctrl,
+                };
+                if max_surface_deviation <= options.tolerance {
+                    return Ok(cand);
+                }
+                let replace = match &best {
+                    Some(prev) => cand.max_surface_deviation < prev.max_surface_deviation,
+                    None => true,
+                };
+                if replace {
+                    best = Some(cand);
+                }
+            }
+            Err(error) => {
+                if best.is_none() {
+                    return Err(error);
+                }
+                break;
+            }
+        }
+        if ctrl >= max_ctrl {
+            break;
+        }
+        ctrl = (ctrl * 3).div_ceil(2).max(ctrl + 1).min(max_ctrl);
+    }
+    best.ok_or(KernelError::ConvergenceFailure {
+        context: "fit_intersection_pcurve",
+        iterations: 0,
+    })
+}
+
+/// Fits a 3D intersection B-spline together with paired 2D B-spline p-curves on
+/// both participating surfaces.
+pub fn fit_intersection_branch_with_pcurves(
+    branch: &SurfaceIntersectionBranch,
+    s1: &dyn Surface,
+    s2: &dyn Surface,
+    options: SurfaceIntersectionFitOptions,
+) -> KernelResult<SurfaceIntersectionFullFit> {
+    if branch.uv1.len() != branch.points.len() || branch.uv2.len() != branch.points.len() {
+        return Err(KernelError::InvalidParameter {
+            context: "fit_intersection_branch_with_pcurves",
+            detail: "branch uv1 and uv2 must match points length".to_owned(),
+        });
+    }
+    let curve_3d = fit_intersection_branch(branch, options)?;
+    let pcurve_s1 = fit_intersection_pcurve(&branch.uv1, &branch.points, s1, options)?;
+    let pcurve_s2 = fit_intersection_pcurve(&branch.uv2, &branch.points, s2, options)?;
+    Ok(SurfaceIntersectionFullFit {
+        curve_3d,
+        pcurve_s1,
+        pcurve_s2,
     })
 }

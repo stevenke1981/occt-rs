@@ -1,4 +1,4 @@
-//! ISO 10303-21 STEP AP214 NURBS curve and surface serializer & parser
+//! ISO 10303-21 STEP NURBS curve and surface serializer & parser
 //! (`B_SPLINE_CURVE_WITH_KNOTS`, `RATIONAL_B_SPLINE_CURVE`,
 //!  `B_SPLINE_SURFACE_WITH_KNOTS`, `RATIONAL_B_SPLINE_SURFACE`).
 
@@ -11,7 +11,7 @@ use occt_core::{
 };
 use occt_math::Point3;
 
-use crate::step::{StepEntity, escape_step_string, parse_step};
+use crate::step::{StepEntity, StepProtocol, escape_step_string, parse_step, write_step_header};
 use crate::step_reader::{parse_f64_list, parse_ref_list, parse_vec3_tuple, split_top_level_args};
 
 /// Formats a `NurbsCurveData` as a STEP entity statement body using `emit_point` for control points.
@@ -122,7 +122,16 @@ pub(crate) fn format_nurbs_surface_entity(
 
 /// Writes a standalone ISO 10303-21 STEP document containing a single NURBS curve.
 pub fn write_step_nurbs_curve(data: &NurbsCurveData, name: &str) -> KernelResult<String> {
-    let mut out = step_header(name);
+    write_step_nurbs_curve_with_protocol(data, name, StepProtocol::DEFAULT)
+}
+
+/// Writes a standalone NURBS curve using the requested STEP protocol.
+pub fn write_step_nurbs_curve_with_protocol(
+    data: &NurbsCurveData,
+    name: &str,
+    protocol: StepProtocol,
+) -> KernelResult<String> {
+    let mut out = step_header(name, protocol);
     let mut next_id = 1u64;
     let mut cp_ids = Vec::with_capacity(data.control_points.len());
     for p in &data.control_points {
@@ -143,7 +152,16 @@ pub fn write_step_nurbs_curve(data: &NurbsCurveData, name: &str) -> KernelResult
 
 /// Writes a standalone ISO 10303-21 STEP document containing a single NURBS surface.
 pub fn write_step_nurbs_surface(data: &NurbsSurfaceData, name: &str) -> KernelResult<String> {
-    let mut out = step_header(name);
+    write_step_nurbs_surface_with_protocol(data, name, StepProtocol::DEFAULT)
+}
+
+/// Writes a standalone NURBS surface using the requested STEP protocol.
+pub fn write_step_nurbs_surface_with_protocol(
+    data: &NurbsSurfaceData,
+    name: &str,
+    protocol: StepProtocol,
+) -> KernelResult<String> {
+    let mut out = step_header(name, protocol);
     let mut next_id = 1u64;
     let mut grid_ids = Vec::with_capacity(data.control_grid.len());
     for row in &data.control_grid {
@@ -196,121 +214,240 @@ pub(crate) fn try_parse_nurbs_curve(
     ent: &StepEntity,
     entities: &HashMap<u64, &StepEntity>,
 ) -> KernelResult<Option<NurbsCurveData>> {
-    if ent.entity_type == "B_SPLINE_CURVE_WITH_KNOTS" {
-        let args = split_top_level_args(&ent.params);
-        let degree = parse_usize(args.get(1).copied().unwrap_or(""), "curve degree")?;
-        let cp_ids = parse_ref_list(args.get(2).copied().unwrap_or(""))?;
-        let mults = parse_usize_list(args.get(6).copied().unwrap_or(""))?;
-        let knots_u = parse_f64_list(args.get(7).copied().unwrap_or(""))?;
-        let control_points = load_points(&cp_ids, entities)?;
-        let knots = decode_knot_multiplicities(&knots_u, &mults)?;
-        let weights = vec![1.0; control_points.len()];
-        return Ok(Some(NurbsCurveData {
-            degree,
-            knots,
-            control_points,
-            weights,
-        }));
+    let args = split_top_level_args(&ent.params);
+    match ent.entity_type.as_str() {
+        "B_SPLINE_CURVE_WITH_KNOTS" => {
+            let degree = parse_usize(args.get(1).copied().unwrap_or(""), "curve degree")?;
+            let cp_ids = parse_ref_list(args.get(2).copied().unwrap_or(""))?;
+            let mults = parse_usize_list(args.get(6).copied().unwrap_or(""))?;
+            let knots_u = parse_f64_list(args.get(7).copied().unwrap_or(""))?;
+            let control_points = load_points(&cp_ids, entities)?;
+            let knots = decode_knot_multiplicities(&knots_u, &mults)?;
+            let weights = vec![1.0; control_points.len()];
+            return Ok(Some(NurbsCurveData {
+                degree,
+                knots,
+                control_points,
+                weights,
+            }));
+        }
+        "BEZIER_CURVE" | "QUASI_UNIFORM_CURVE" | "UNIFORM_CURVE" => {
+            let degree = parse_usize(args.get(1).copied().unwrap_or(""), "curve degree")?;
+            let cp_ids = parse_ref_list(args.get(2).copied().unwrap_or(""))?;
+            let control_points = load_points(&cp_ids, entities)?;
+            let knots = implicit_knots_for_type(&ent.entity_type, control_points.len(), degree)?;
+            let weights = vec![1.0; control_points.len()];
+            return Ok(Some(NurbsCurveData {
+                degree,
+                knots,
+                control_points,
+                weights,
+            }));
+        }
+        "" => {}
+        _ => return Ok(None),
     }
-    if ent.entity_type.is_empty() && ent.params.contains("B_SPLINE_CURVE_WITH_KNOTS") {
-        let parts = extract_complex_parts(&ent.params);
-        let bsc = parts
-            .get("B_SPLINE_CURVE")
-            .ok_or_else(|| io_err("missing B_SPLINE_CURVE"))?;
-        let knt = parts
-            .get("B_SPLINE_CURVE_WITH_KNOTS")
-            .ok_or_else(|| io_err("missing B_SPLINE_CURVE_WITH_KNOTS"))?;
-        let b_args = split_top_level_args(bsc);
+    if !ent.params.contains("B_SPLINE_CURVE") {
+        return Ok(None);
+    }
+    let parts = extract_complex_parts(&ent.params);
+    let Some(bsc) = parts.get("B_SPLINE_CURVE") else {
+        return Ok(None);
+    };
+    let b_args = split_top_level_args(bsc);
+    let degree = parse_usize(b_args.first().copied().unwrap_or(""), "curve degree")?;
+    let cp_ids = parse_ref_list(b_args.get(1).copied().unwrap_or(""))?;
+    let control_points = load_points(&cp_ids, entities)?;
+    let knots = if let Some(knt) = parts.get("B_SPLINE_CURVE_WITH_KNOTS") {
         let k_args = split_top_level_args(knt);
-        let degree = parse_usize(b_args.first().copied().unwrap_or(""), "curve degree")?;
-        let cp_ids = parse_ref_list(b_args.get(1).copied().unwrap_or(""))?;
         let mults = parse_usize_list(k_args.first().copied().unwrap_or(""))?;
         let knots_u = parse_f64_list(k_args.get(1).copied().unwrap_or(""))?;
-        let control_points = load_points(&cp_ids, entities)?;
-        let knots = decode_knot_multiplicities(&knots_u, &mults)?;
-        let weights = if let Some(rat) = parts.get("RATIONAL_B_SPLINE_CURVE") {
-            let r_args = split_top_level_args(rat);
-            parse_f64_list(r_args.first().copied().unwrap_or(""))?
-        } else {
-            vec![1.0; control_points.len()]
-        };
-        return Ok(Some(NurbsCurveData {
-            degree,
-            knots,
-            control_points,
-            weights,
-        }));
-    }
-    Ok(None)
+        decode_knot_multiplicities(&knots_u, &mults)?
+    } else if let Some(kind) = ["BEZIER_CURVE", "QUASI_UNIFORM_CURVE", "UNIFORM_CURVE"]
+        .into_iter()
+        .find(|k| parts.contains_key(k))
+    {
+        implicit_knots_for_type(kind, control_points.len(), degree)?
+    } else {
+        return Ok(None);
+    };
+    let weights = if let Some(rat) = parts.get("RATIONAL_B_SPLINE_CURVE") {
+        let r_args = split_top_level_args(rat);
+        let w = parse_f64_list(r_args.first().copied().unwrap_or(""))?;
+        if w.len() != control_points.len() {
+            return Err(io_err("rational B-spline curve weight count mismatch"));
+        }
+        w
+    } else {
+        vec![1.0; control_points.len()]
+    };
+    Ok(Some(NurbsCurveData {
+        degree,
+        knots,
+        control_points,
+        weights,
+    }))
 }
 
 pub(crate) fn try_parse_nurbs_surface(
     ent: &StepEntity,
     entities: &HashMap<u64, &StepEntity>,
 ) -> KernelResult<Option<NurbsSurfaceData>> {
-    if ent.entity_type == "B_SPLINE_SURFACE_WITH_KNOTS" {
-        let args = split_top_level_args(&ent.params);
-        let du = parse_usize(args.get(1).copied().unwrap_or(""), "degree_u")?;
-        let dv = parse_usize(args.get(2).copied().unwrap_or(""), "degree_v")?;
-        let grid = parse_point_grid(args.get(3).copied().unwrap_or(""), entities)?;
-        let mu = parse_usize_list(args.get(8).copied().unwrap_or(""))?;
-        let mv = parse_usize_list(args.get(9).copied().unwrap_or(""))?;
-        let ku = parse_f64_list(args.get(10).copied().unwrap_or(""))?;
-        let kv = parse_f64_list(args.get(11).copied().unwrap_or(""))?;
-        let weights = grid.iter().map(|r| vec![1.0; r.len()]).collect();
-        return Ok(Some(NurbsSurfaceData {
-            degree_u: du,
-            degree_v: dv,
-            knots_u: decode_knot_multiplicities(&ku, &mu)?,
-            knots_v: decode_knot_multiplicities(&kv, &mv)?,
-            control_grid: grid,
-            weights,
-        }));
+    let args = split_top_level_args(&ent.params);
+    match ent.entity_type.as_str() {
+        "B_SPLINE_SURFACE_WITH_KNOTS" => {
+            let du = parse_usize(args.get(1).copied().unwrap_or(""), "degree_u")?;
+            let dv = parse_usize(args.get(2).copied().unwrap_or(""), "degree_v")?;
+            let grid = parse_point_grid(args.get(3).copied().unwrap_or(""), entities)?;
+            let mu = parse_usize_list(args.get(8).copied().unwrap_or(""))?;
+            let mv = parse_usize_list(args.get(9).copied().unwrap_or(""))?;
+            let ku = parse_f64_list(args.get(10).copied().unwrap_or(""))?;
+            let kv = parse_f64_list(args.get(11).copied().unwrap_or(""))?;
+            let weights = grid.iter().map(|r| vec![1.0; r.len()]).collect();
+            return Ok(Some(NurbsSurfaceData {
+                degree_u: du,
+                degree_v: dv,
+                knots_u: decode_knot_multiplicities(&ku, &mu)?,
+                knots_v: decode_knot_multiplicities(&kv, &mv)?,
+                control_grid: grid,
+                weights,
+            }));
+        }
+        "BEZIER_SURFACE" | "QUASI_UNIFORM_SURFACE" | "UNIFORM_SURFACE" => {
+            let du = parse_usize(args.get(1).copied().unwrap_or(""), "degree_u")?;
+            let dv = parse_usize(args.get(2).copied().unwrap_or(""), "degree_v")?;
+            let grid = parse_point_grid(args.get(3).copied().unwrap_or(""), entities)?;
+            let (nu, nv) = validate_grid_dims(&grid)?;
+            let knots_u = implicit_knots_for_type(&ent.entity_type, nu, du)?;
+            let knots_v = implicit_knots_for_type(&ent.entity_type, nv, dv)?;
+            let weights = grid.iter().map(|r| vec![1.0; r.len()]).collect();
+            return Ok(Some(NurbsSurfaceData {
+                degree_u: du,
+                degree_v: dv,
+                knots_u,
+                knots_v,
+                control_grid: grid,
+                weights,
+            }));
+        }
+        "" => {}
+        _ => return Ok(None),
     }
-    if ent.entity_type.is_empty() && ent.params.contains("B_SPLINE_SURFACE_WITH_KNOTS") {
-        let parts = extract_complex_parts(&ent.params);
-        let bss = parts
-            .get("B_SPLINE_SURFACE")
-            .ok_or_else(|| io_err("missing B_SPLINE_SURFACE"))?;
-        let knt = parts
-            .get("B_SPLINE_SURFACE_WITH_KNOTS")
-            .ok_or_else(|| io_err("missing B_SPLINE_SURFACE_WITH_KNOTS"))?;
-        let b_args = split_top_level_args(bss);
+    if !ent.params.contains("B_SPLINE_SURFACE") {
+        return Ok(None);
+    }
+    let parts = extract_complex_parts(&ent.params);
+    let Some(bss) = parts.get("B_SPLINE_SURFACE") else {
+        return Ok(None);
+    };
+    let b_args = split_top_level_args(bss);
+    let du = parse_usize(b_args.first().copied().unwrap_or(""), "degree_u")?;
+    let dv = parse_usize(b_args.get(1).copied().unwrap_or(""), "degree_v")?;
+    let grid = parse_point_grid(b_args.get(2).copied().unwrap_or(""), entities)?;
+    let (nu, nv) = validate_grid_dims(&grid)?;
+    let (knots_u, knots_v) = if let Some(knt) = parts.get("B_SPLINE_SURFACE_WITH_KNOTS") {
         let k_args = split_top_level_args(knt);
-        let du = parse_usize(b_args.first().copied().unwrap_or(""), "degree_u")?;
-        let dv = parse_usize(b_args.get(1).copied().unwrap_or(""), "degree_v")?;
-        let grid = parse_point_grid(b_args.get(2).copied().unwrap_or(""), entities)?;
         let mu = parse_usize_list(k_args.first().copied().unwrap_or(""))?;
         let mv = parse_usize_list(k_args.get(1).copied().unwrap_or(""))?;
         let ku = parse_f64_list(k_args.get(2).copied().unwrap_or(""))?;
         let kv = parse_f64_list(k_args.get(3).copied().unwrap_or(""))?;
-        let weights = if let Some(rat) = parts.get("RATIONAL_B_SPLINE_SURFACE") {
-            let r_args = split_top_level_args(rat);
-            parse_f64_grid(r_args.first().copied().unwrap_or(""))?
-        } else {
-            grid.iter().map(|r| vec![1.0; r.len()]).collect()
-        };
-        return Ok(Some(NurbsSurfaceData {
-            degree_u: du,
-            degree_v: dv,
-            knots_u: decode_knot_multiplicities(&ku, &mu)?,
-            knots_v: decode_knot_multiplicities(&kv, &mv)?,
-            control_grid: grid,
-            weights,
-        }));
-    }
-    Ok(None)
+        (
+            decode_knot_multiplicities(&ku, &mu)?,
+            decode_knot_multiplicities(&kv, &mv)?,
+        )
+    } else if let Some(kind) = ["BEZIER_SURFACE", "QUASI_UNIFORM_SURFACE", "UNIFORM_SURFACE"]
+        .into_iter()
+        .find(|k| parts.contains_key(k))
+    {
+        (
+            implicit_knots_for_type(kind, nu, du)?,
+            implicit_knots_for_type(kind, nv, dv)?,
+        )
+    } else {
+        return Ok(None);
+    };
+    let weights = if let Some(rat) = parts.get("RATIONAL_B_SPLINE_SURFACE") {
+        let r_args = split_top_level_args(rat);
+        let w = parse_f64_grid(r_args.first().copied().unwrap_or(""))?;
+        if w.len() != nu || w.iter().any(|row| row.len() != nv) {
+            return Err(io_err("rational B-spline surface weight grid mismatch"));
+        }
+        w
+    } else {
+        grid.iter().map(|r| vec![1.0; r.len()]).collect()
+    };
+    Ok(Some(NurbsSurfaceData {
+        degree_u: du,
+        degree_v: dv,
+        knots_u,
+        knots_v,
+        control_grid: grid,
+        weights,
+    }))
 }
 
-fn step_header(name: &str) -> String {
+fn step_header(name: &str, protocol: StepProtocol) -> String {
     let escaped = escape_step_string(if name.trim().is_empty() {
         "occt_rs_nurbs"
     } else {
         name.trim()
     });
-    format!(
-        "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('occt-rs NURBS STEP export'),'2;1');\nFILE_NAME('{escaped}.stp','2026-12-19T00:00:00',('occt-rs'),('occt-rs'),'occt-rs 0.1','occt-rs','');\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n"
-    )
+    let mut out = String::new();
+    write_step_header(&mut out, &escaped, "occt-rs NURBS STEP export", protocol);
+    out
+}
+
+fn validate_grid_dims(grid: &[Vec<Point3>]) -> KernelResult<(usize, usize)> {
+    let Some(first) = grid.first() else {
+        return Err(io_err("B-spline surface control grid is empty"));
+    };
+    let nv = first.len();
+    if nv == 0 || grid.iter().any(|r| r.len() != nv) {
+        return Err(io_err("B-spline surface control grid must be rectangular"));
+    }
+    Ok((grid.len(), nv))
+}
+
+fn implicit_knots_for_type(
+    entity_type: &str,
+    n_ctrl: usize,
+    degree: usize,
+) -> KernelResult<Vec<f64>> {
+    if degree == 0 || n_ctrl <= degree {
+        return Err(io_err(&format!(
+            "invalid {entity_type}: need degree >= 1 and control points ({n_ctrl}) > degree ({degree})"
+        )));
+    }
+    if entity_type.starts_with("BEZIER_") {
+        if (n_ctrl - 1) % degree != 0 {
+            return Err(io_err(&format!(
+                "invalid {entity_type}: control point count {n_ctrl} incompatible with degree {degree}"
+            )));
+        }
+        let spans = (n_ctrl - 1) / degree;
+        let mut knots = Vec::with_capacity(n_ctrl + degree + 1);
+        knots.extend(std::iter::repeat_n(0.0, degree + 1));
+        for s in 1..spans {
+            knots.extend(std::iter::repeat_n(s as f64, degree));
+        }
+        knots.extend(std::iter::repeat_n(spans as f64, degree + 1));
+        Ok(knots)
+    } else if entity_type.starts_with("QUASI_UNIFORM_") {
+        let last = (n_ctrl - degree) as f64;
+        let mut knots = Vec::with_capacity(n_ctrl + degree + 1);
+        knots.extend(std::iter::repeat_n(0.0, degree + 1));
+        for i in 1..(n_ctrl - degree) {
+            knots.push(i as f64);
+        }
+        knots.extend(std::iter::repeat_n(last, degree + 1));
+        Ok(knots)
+    } else if entity_type.starts_with("UNIFORM_") {
+        Ok((0..(n_ctrl + degree + 1)).map(|i| i as f64).collect())
+    } else {
+        Err(io_err(&format!(
+            "unsupported implicit knot entity '{entity_type}'"
+        )))
+    }
 }
 
 fn load_points(ids: &[u64], entities: &HashMap<u64, &StepEntity>) -> KernelResult<Vec<Point3>> {
@@ -320,6 +457,12 @@ fn load_points(ids: &[u64], entities: &HashMap<u64, &StepEntity>) -> KernelResul
             .get(&id)
             .copied()
             .ok_or_else(|| io_err(&format!("missing point #{id}")))?;
+        if ent.entity_type != "CARTESIAN_POINT" {
+            return Err(io_err(&format!(
+                "expected CARTESIAN_POINT at #{id}, got '{}'",
+                ent.entity_type
+            )));
+        }
         let t = parse_vec3_tuple(&ent.params)?;
         out.push(Point3::new(t[0], t[1], t[2]));
     }
@@ -391,11 +534,23 @@ fn extract_complex_parts(s: &str) -> HashMap<&str, &str> {
         }
         let arg_start = i + 1;
         let mut depth = 1usize;
+        let mut in_quote = false;
         i += 1;
         while i < bytes.len() && depth > 0 {
-            if bytes[i] == b'(' {
+            let b = bytes[i];
+            if in_quote {
+                if b == b'\'' {
+                    if i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
+                        i += 1;
+                    } else {
+                        in_quote = false;
+                    }
+                }
+            } else if b == b'\'' {
+                in_quote = true;
+            } else if b == b'(' {
                 depth += 1;
-            } else if bytes[i] == b')' {
+            } else if b == b')' {
                 depth -= 1;
             }
             i += 1;

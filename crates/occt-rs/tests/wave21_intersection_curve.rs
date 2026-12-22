@@ -103,6 +103,8 @@ fn linear_branch_survives_with_full_precision() {
         .collect();
     let branch = SurfaceIntersectionBranch {
         points,
+        uv1: Vec::new(),
+        uv2: Vec::new(),
         closed: false,
         max_residual: 0.0,
     };
@@ -126,6 +128,8 @@ fn linear_branch_survives_with_full_precision() {
 fn invalid_branches_and_options_are_rejected() {
     let branch = SurfaceIntersectionBranch {
         points: vec![Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0)],
+        uv1: Vec::new(),
+        uv2: Vec::new(),
         closed: false,
         max_residual: 0.0,
     };
@@ -152,6 +156,8 @@ fn invalid_branches_and_options_are_rejected() {
     assert!(fit_intersection_branch(&branch, bad_samples).is_err());
     let empty = SurfaceIntersectionBranch {
         points: vec![Point3::ORIGIN],
+        uv1: Vec::new(),
+        uv2: Vec::new(),
         closed: false,
         max_residual: 0.0,
     };

@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     StepLengthUnit,
-    step::escape_step_string,
+    step::{StepProtocol, escape_step_string},
     step_brep::{StepEmitter, finish},
     step_nurbs::format_nurbs_curve_entity,
 };
@@ -461,8 +461,17 @@ impl SewnNurbsSolid<'_> {
     /// Exports a STEP AP214 solid with one 3D edge shared by its two oriented
     /// uses. Each edge carries the original two surface parameter curves.
     pub fn write_step(&self, name: &str) -> KernelResult<String> {
+        self.write_step_with_protocol(name, StepProtocol::DEFAULT)
+    }
+
+    /// Exports the same NURBS solid using the requested STEP protocol.
+    pub fn write_step_with_protocol(
+        &self,
+        name: &str,
+        protocol: StepProtocol,
+    ) -> KernelResult<String> {
         let name = escape_step_string(name);
-        let mut out = StepEmitter::new(StepLengthUnit::Millimetre);
+        let mut out = StepEmitter::with_protocol(StepLengthUnit::Millimetre, protocol);
         let context = out.context_with_accuracy(self.accuracy);
         let uv_context = out.emit("(GEOMETRIC_REPRESENTATION_CONTEXT(2) PARAMETRIC_REPRESENTATION_CONTEXT() REPRESENTATION_CONTEXT('2D SPACE',''))");
         let origin = out.axis2_placement(Ax3::STANDARD);

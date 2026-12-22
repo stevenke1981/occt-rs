@@ -11,6 +11,10 @@ use crate::trimmed::{intersection_tangent, refine_intersection_point};
 #[derive(Debug, Clone, PartialEq)]
 pub struct SurfaceIntersectionBranch {
     pub points: Vec<Point3>,
+    /// Unwrapped surface-1 `(u, v)` coordinates aligned 1:1 with `points`.
+    pub uv1: Vec<[f64; 2]>,
+    /// Unwrapped surface-2 `(u, v)` coordinates aligned 1:1 with `points`.
+    pub uv2: Vec<[f64; 2]>,
     pub closed: bool,
     pub max_residual: f64,
 }
@@ -119,34 +123,94 @@ fn trace_branch(
         return Ok(None);
     }
     let mut max_residual = forward.max_residual;
-    let (mut points, mut closed) = (forward.points.clone(), forward.closed);
+    let (mut points, mut uv1, mut uv2, mut closed) = (
+        forward.points.clone(),
+        forward.uv1.clone(),
+        forward.uv2.clone(),
+        forward.closed,
+    );
     if !closed {
         let backward = march_direction(s1, s2, start, u1, v1, u2, v2, -t0, opts, tol)?;
         max_residual = max_residual.max(backward.max_residual);
         if backward.points.len() >= 2 {
             let mut combined: Vec<Point3> = backward.points.iter().skip(1).rev().copied().collect();
             combined.extend(forward.points.iter().copied());
+            let mut c_uv1: Vec<[f64; 2]> = backward.uv1.iter().skip(1).rev().copied().collect();
+            append_unwrapped(&mut c_uv1, &forward.uv1, s1);
+            let mut c_uv2: Vec<[f64; 2]> = backward.uv2.iter().skip(1).rev().copied().collect();
+            append_unwrapped(&mut c_uv2, &forward.uv2, s2);
             if combined.len() > 4 {
                 let gap = combined[0].distance(combined[combined.len() - 1]);
                 if gap <= opts.step * 0.75 {
                     closed = true;
                     if gap > tol.confusion {
                         combined.push(combined[0]);
+                        let close1 = close_unwrapped(&c_uv1, s1);
+                        c_uv1.push(close1);
+                        let close2 = close_unwrapped(&c_uv2, s2);
+                        c_uv2.push(close2);
                     }
                 }
             }
             points = combined;
+            uv1 = c_uv1;
+            uv2 = c_uv2;
         }
     }
     Ok(Some(SurfaceIntersectionBranch {
         points,
+        uv1,
+        uv2,
         closed,
         max_residual,
     }))
 }
 
+fn unwrap_uv(s: &dyn Surface, prev: [f64; 2], mut curr: [f64; 2]) -> [f64; 2] {
+    let dom = s.domain();
+    if s.is_u_periodic() {
+        let period = dom.u.length();
+        if period > 0.0 {
+            let du = curr[0] - prev[0];
+            if du.abs() > 0.5 * period {
+                curr[0] -= (du / period).round() * period;
+            }
+        }
+    }
+    if s.is_v_periodic() {
+        let period = dom.v.length();
+        if period > 0.0 {
+            let dv = curr[1] - prev[1];
+            if dv.abs() > 0.5 * period {
+                curr[1] -= (dv / period).round() * period;
+            }
+        }
+    }
+    curr
+}
+
+fn append_unwrapped(dst: &mut Vec<[f64; 2]>, src: &[[f64; 2]], s: &dyn Surface) {
+    for &uv in src {
+        let next = if let Some(&prev) = dst.last() {
+            unwrap_uv(s, prev, uv)
+        } else {
+            uv
+        };
+        dst.push(next);
+    }
+}
+
+fn close_unwrapped(pts: &[[f64; 2]], s: &dyn Surface) -> [f64; 2] {
+    match (pts.first().copied(), pts.last().copied()) {
+        (Some(first), Some(last)) => unwrap_uv(s, last, first),
+        _ => [0.0, 0.0],
+    }
+}
+
 struct MarchResult {
     points: Vec<Point3>,
+    uv1: Vec<[f64; 2]>,
+    uv2: Vec<[f64; 2]>,
     closed: bool,
     max_residual: f64,
 }
@@ -164,7 +228,11 @@ fn march_direction(
     opts: &SurfaceIntersectionOptions,
     tol: Tolerance,
 ) -> KernelResult<MarchResult> {
+    let start_uv1 = [u1, v1];
+    let start_uv2 = [u2, v2];
     let mut points = vec![start];
+    let mut uv1_track = vec![start_uv1];
+    let mut uv2_track = vec![start_uv2];
     let mut cur = start;
     let mut prev_dir = Some(want_dir);
     let mut max_residual = 0.0_f64;
@@ -193,17 +261,27 @@ fn march_direction(
         if idx >= 2 && next.distance(start) <= step * 0.75 {
             closed = true;
             points.push(start);
+            let close1 = unwrap_uv(s1, *uv1_track.last().unwrap_or(&start_uv1), start_uv1);
+            let close2 = unwrap_uv(s2, *uv2_track.last().unwrap_or(&start_uv2), start_uv2);
+            uv1_track.push(close1);
+            uv2_track.push(close2);
             break;
         }
         let Some(chord) = occt_math::Dir3::try_from_vec(next - cur) else {
             break;
         };
+        let prev1 = *uv1_track.last().unwrap_or(&start_uv1);
+        let prev2 = *uv2_track.last().unwrap_or(&start_uv2);
+        uv1_track.push(unwrap_uv(s1, prev1, [u1, v1]));
+        uv2_track.push(unwrap_uv(s2, prev2, [u2, v2]));
         prev_dir = Some(chord.as_vec());
         points.push(next);
         cur = next;
     }
     Ok(MarchResult {
         points,
+        uv1: uv1_track,
+        uv2: uv2_track,
         closed,
         max_residual,
     })

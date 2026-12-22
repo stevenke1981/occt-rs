@@ -174,11 +174,16 @@ impl TracedBranch {
             .sum()
     }
 
-    /// The 3D polyline, for use with `fit_intersection_branch`.
+    /// The same curve as a [`SurfaceIntersectionBranch`], for
+    /// `fit_intersection_branch` and `fit_intersection_branch_with_pcurves`.
+    /// A p-curve cannot be fitted across the parameter jump at a pole; cut the
+    /// samples there first.
     #[must_use]
     pub fn to_intersection_branch(&self) -> SurfaceIntersectionBranch {
         SurfaceIntersectionBranch {
             points: self.samples.iter().map(|s| s.point).collect(),
+            uv1: self.samples.iter().map(|s| [s.uv1.x, s.uv1.y]).collect(),
+            uv2: self.samples.iter().map(|s| [s.uv2.x, s.uv2.y]).collect(),
             closed: self.closed,
             max_residual: self.max_residual,
         }

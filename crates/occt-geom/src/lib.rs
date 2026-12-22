@@ -34,8 +34,9 @@ pub use geom_ext::{
 pub use helix::{HelixCurve3d, SurfaceCurvature, surface_principal_curvatures};
 pub use interp::{extrema_curve_curve, interpolate_bspline_curve, uniform_abscissa};
 pub use intersection_curve::{
-    SurfaceIntersectionFit, SurfaceIntersectionFitOptions, fit_intersection_branch,
-    resample_intersection_branch,
+    SurfaceIntersectionFit, SurfaceIntersectionFitOptions, SurfaceIntersectionFullFit,
+    SurfacePcurveFit, fit_intersection_branch, fit_intersection_branch_with_pcurves,
+    fit_intersection_pcurve, resample_intersection_branch,
 };
 pub use nurbs::{BSplineCurve3d, BSplineSurface};
 pub use offsets::{OffsetCurve3d, OffsetSurface, interpolate_bspline_surface};

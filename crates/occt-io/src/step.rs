@@ -1,9 +1,125 @@
-//! Native STEP AP214 (ISO 10303-21) faceted B-Rep writer and entity parser.
+//! Native STEP (ISO 10303-21) protocol metadata, header helpers, faceted B-Rep
+//! writer, and entity parser for AP203, AP214, and AP242.
 
 use std::fmt::Write as _;
+use std::str::FromStr;
 
 use occt_core::{KernelError, KernelResult, TriangleMesh};
 use occt_math::Point3;
+
+/// ISO 10303 application protocol selected for STEP exchange.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StepProtocol {
+    /// ISO 10303-203 configuration controlled 3D designs.
+    Ap203,
+    /// ISO 10303-214 automotive design.
+    Ap214,
+    /// ISO 10303-242 managed model based 3D engineering.
+    Ap242,
+}
+
+impl StepProtocol {
+    /// Default protocol used by legacy APIs (AP214).
+    pub const DEFAULT: Self = Self::Ap214;
+
+    /// Human-readable protocol label such as `AP203`.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Ap203 => "AP203",
+            Self::Ap214 => "AP214",
+            Self::Ap242 => "AP242",
+        }
+    }
+
+    /// Schema identifier written inside `FILE_SCHEMA`.
+    #[must_use]
+    pub const fn file_schema(self) -> &'static str {
+        match self {
+            Self::Ap203 => "CONFIG_CONTROL_DESIGN",
+            Self::Ap214 => "AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }",
+            Self::Ap242 => {
+                "AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF { 1 0 10303 442 1 1 4 }"
+            }
+        }
+    }
+
+    /// `APPLICATION_CONTEXT` description for the selected protocol.
+    #[must_use]
+    pub const fn application_context(self) -> &'static str {
+        match self {
+            Self::Ap203 => "configuration controlled 3d designs of mechanical parts and assemblies",
+            Self::Ap214 => "core data for automotive mechanical design processes",
+            Self::Ap242 => "Managed model based 3d engineering",
+        }
+    }
+
+    /// `APPLICATION_PROTOCOL_DEFINITION` name for the selected protocol.
+    #[must_use]
+    pub const fn application_protocol(self) -> &'static str {
+        match self {
+            Self::Ap203 => "config_control_design",
+            Self::Ap214 => "automotive_design",
+            Self::Ap242 => "ap242_managed_model_based_3d_engineering",
+        }
+    }
+
+    /// Publication year recorded in `APPLICATION_PROTOCOL_DEFINITION`.
+    #[must_use]
+    pub const fn application_year(self) -> u32 {
+        match self {
+            Self::Ap203 => 1994,
+            Self::Ap214 => 2000,
+            Self::Ap242 => 2013,
+        }
+    }
+
+    /// Detects a protocol from a raw `FILE_SCHEMA` parameter string.
+    #[must_use]
+    pub fn from_file_schema(raw: &str) -> Option<Self> {
+        let upper = raw.to_ascii_uppercase();
+        if upper.contains("AP242") || upper.contains("MANAGED_MODEL_BASED_3D_ENGINEERING") {
+            Some(Self::Ap242)
+        } else if upper.contains("AUTOMOTIVE_DESIGN") {
+            Some(Self::Ap214)
+        } else if upper.contains("CONFIG_CONTROL_DESIGN") {
+            Some(Self::Ap203)
+        } else {
+            None
+        }
+    }
+}
+
+impl Default for StepProtocol {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+impl std::fmt::Display for StepProtocol {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.label())
+    }
+}
+
+impl FromStr for StepProtocol {
+    type Err = String;
+
+    fn from_str(input: &str) -> Result<Self, Self::Err> {
+        let normalized = input.trim().to_ascii_uppercase();
+        match normalized.as_str() {
+            "AP203" | "AP203IS" | "CONFIG_CONTROL_DESIGN" => Ok(Self::Ap203),
+            "AP214" | "AP214IS" | "AUTOMOTIVE_DESIGN" => Ok(Self::Ap214),
+            "AP242"
+            | "AP242DIS"
+            | "AP242_MANAGED_MODEL_BASED_3D_ENGINEERING"
+            | "AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF" => Ok(Self::Ap242),
+            _ => Err(format!(
+                "unknown STEP protocol '{input}' (expected ap203, ap214, or ap242)"
+            )),
+        }
+    }
+}
 
 /// Single parsed ISO 10303-21 DATA entity (`#<id> = <ENTITY_TYPE>(<params>);`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,30 +134,57 @@ pub struct StepEntity {
 pub struct StepDocument {
     pub header_description: String,
     pub header_name: String,
+    /// Raw `FILE_SCHEMA` statement captured from the header.
+    pub file_schema: String,
     pub entities: Vec<StepEntity>,
+}
+
+impl StepDocument {
+    /// Returns the recognized application protocol declared by `FILE_SCHEMA`.
+    #[must_use]
+    pub fn protocol(&self) -> Option<StepProtocol> {
+        StepProtocol::from_file_schema(&self.file_schema)
+    }
+}
+
+/// Writes the standard ISO-10303-21 header through `DATA;`.
+/// `escaped_name` must already be STEP-escaped; `description` must not contain quotes.
+pub(crate) fn write_step_header(
+    out: &mut String,
+    escaped_name: &str,
+    description: &str,
+    protocol: StepProtocol,
+) {
+    let _ = writeln!(out, "ISO-10303-21;");
+    let _ = writeln!(out, "HEADER;");
+    let _ = writeln!(out, "FILE_DESCRIPTION(('{description}'),'2;1');");
+    let _ = writeln!(
+        out,
+        "FILE_NAME('{escaped_name}.stp','2026-12-19T00:00:00',('occt-rs'),('occt-rs'),'occt-rs 0.1','occt-rs','');"
+    );
+    let _ = writeln!(out, "FILE_SCHEMA(('{}'));", protocol.file_schema());
+    let _ = writeln!(out, "ENDSEC;");
+    let _ = writeln!(out, "DATA;");
 }
 
 /// Emits a valid ISO-10303-21 STEP AP214 (`AUTOMOTIVE_DESIGN`) faceted B-Rep file from a `TriangleMesh`.
 pub fn write_step_from_mesh(mesh: &TriangleMesh, model_name: &str) -> KernelResult<String> {
+    write_step_from_mesh_with_protocol(mesh, model_name, StepProtocol::DEFAULT)
+}
+
+/// Emits a faceted B-Rep file using the requested STEP application protocol.
+pub fn write_step_from_mesh_with_protocol(
+    mesh: &TriangleMesh,
+    model_name: &str,
+    protocol: StepProtocol,
+) -> KernelResult<String> {
     let name = if model_name.trim().is_empty() {
         "occt_rs_model".to_owned()
     } else {
         escape_step_string(model_name.trim())
     };
     let mut out = String::new();
-    let _ = writeln!(out, "ISO-10303-21;");
-    let _ = writeln!(out, "HEADER;");
-    let _ = writeln!(
-        out,
-        "FILE_DESCRIPTION(('occt-rs native Rust STEP export'),'2;1');"
-    );
-    let _ = writeln!(
-        out,
-        "FILE_NAME('{name}.stp','2026-12-19T00:00:00',('occt-rs'),('occt-rs'),'occt-rs 0.1','occt-rs','');"
-    );
-    let _ = writeln!(out, "FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));");
-    let _ = writeln!(out, "ENDSEC;");
-    let _ = writeln!(out, "DATA;");
+    write_step_header(&mut out, &name, "occt-rs native Rust STEP export", protocol);
 
     let mut next_id = 1u64;
     let mut point_ids = Vec::with_capacity(mesh.positions.len());
@@ -110,6 +253,7 @@ pub fn parse_step(input: &str) -> KernelResult<StepDocument> {
 
     let mut header_description = String::new();
     let mut header_name = String::new();
+    let mut file_schema = String::new();
     let mut entities = Vec::new();
     let mut in_data = false;
 
@@ -128,6 +272,8 @@ pub fn parse_step(input: &str) -> KernelResult<StepDocument> {
                 header_description = s.to_owned();
             } else if s.starts_with("FILE_NAME") {
                 header_name = s.to_owned();
+            } else if s.starts_with("FILE_SCHEMA") {
+                file_schema = s.to_owned();
             }
             continue;
         }
@@ -162,6 +308,7 @@ pub fn parse_step(input: &str) -> KernelResult<StepDocument> {
     Ok(StepDocument {
         header_description,
         header_name,
+        file_schema,
         entities,
     })
 }
