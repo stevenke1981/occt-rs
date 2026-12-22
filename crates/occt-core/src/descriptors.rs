@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use occt_math::{Ax3, Dir3, Point3, Tolerance, Trsf, Vec3};
 
-use crate::{Curve3d, ParamRange, Surface, UvRange};
+use crate::{Curve3d, ParamRange, Surface, TrimDomain, UvRange};
 
 /// Analytic representation metadata for 3D curves (`STEP` export & specialized solvers).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -503,6 +503,15 @@ impl Surface for TransformedSurface {
         self.inner
             .descriptor()
             .and_then(|d| d.transformed(&self.trsf, Tolerance::STANDARD))
+    }
+
+    fn trim_domain(&self) -> Option<TrimDomain> {
+        self.inner.trim_domain()
+    }
+
+    fn parameters_of(&self, point: Point3, hint: Option<(f64, f64)>) -> Option<(f64, f64)> {
+        let local = self.trsf.try_inverse()?.apply_point(point);
+        self.inner.parameters_of(local, hint)
     }
 
     fn nurbs_surface_data(&self) -> Option<crate::NurbsSurfaceData> {

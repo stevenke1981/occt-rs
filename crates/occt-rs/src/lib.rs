@@ -158,6 +158,30 @@ pub fn tessellate_solid(
             detail: "require 1 <= min_subdivisions <= max_subdivisions".into(),
         });
     }
+    // Imported faces are bounded by their wires, not by a parameter rectangle. The
+    // structured result is kept for imported rim solids only when it closes them.
+    if occt_io::is_imported_rim_solid(store, solid_id)? {
+        let closed = |mesh: &TriangleMesh| {
+            occt_mesh::analyze_mesh_quality(mesh, Tolerance::STANDARD).is_watertight
+        };
+        match tessellate_structured(store, solid_id, params) {
+            Ok(mesh) if closed(&mesh) => return Ok(mesh),
+            Err(error @ occt_core::KernelError::InvalidParameter { .. }) => return Err(error),
+            _ => {}
+        }
+    }
+    if let Some(mesh) = occt_io::tessellate_trimmed_solid(store, solid_id, params)? {
+        return Ok(mesh);
+    }
+    tessellate_structured(store, solid_id, params)
+}
+
+/// Grid tessellation of faces whose parameter rectangle is the face.
+fn tessellate_structured(
+    store: &BRepStore,
+    solid_id: SolidId,
+    params: TessellationParams,
+) -> KernelResult<TriangleMesh> {
     if let Some(mesh) = occt_bo::tessellate_height_field(store, solid_id, params)? {
         return Ok(mesh);
     }

@@ -1,0 +1,379 @@
+//! Area and volume of B-Reps with arbitrarily trimmed faces, by Green's theorem over
+//! the wires in parameter space. No tessellation is involved.
+
+use std::collections::HashMap;
+
+use occt_core::{KernelError, KernelResult, ParamRange, Surface, TrimDomain};
+use occt_math::{Point3, Vec3};
+use occt_topo::{BRepStore, Face, FaceId, Orientation, ShellId, SolidId};
+
+use crate::trim_uv::{
+    Loop, Samples, Segment, Uv, face_loops, invert, near, trimmed_view, unsupported,
+};
+
+/// Exact-geometry mass properties in millimetre units.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct BrepProperties {
+    pub area: f64,
+    /// Signed by face orientations; zero for open shells measured by area only.
+    pub volume: f64,
+}
+
+const GAUSS: [(f64, f64); 8] = [
+    (-0.960_289_856_497_536_2, 0.101_228_536_290_376_26),
+    (-0.796_666_477_413_626_7, 0.222_381_034_453_374_47),
+    (-0.525_532_409_916_329, 0.313_706_645_877_887_27),
+    (-0.183_434_642_495_649_8, 0.362_683_783_378_362),
+    (0.183_434_642_495_649_8, 0.362_683_783_378_362),
+    (0.525_532_409_916_329, 0.313_706_645_877_887_27),
+    (0.796_666_477_413_626_7, 0.222_381_034_453_374_47),
+    (0.960_289_856_497_536_2, 0.101_228_536_290_376_26),
+];
+
+/// Ascending integration breakpoints of one parameter direction.
+fn breakpoints(knots: Option<&[f64]>, range: ParamRange) -> Vec<f64> {
+    let mut breaks = vec![range.start, range.end];
+    if let Some(knots) = knots {
+        breaks.extend(
+            knots
+                .iter()
+                .copied()
+                .filter(|&k| k > range.start && k < range.end),
+        );
+    }
+    breaks.sort_by(f64::total_cmp);
+    breaks.dedup_by(|a, b| (*a - *b).abs() <= 1e-12);
+    breaks
+}
+
+struct Field<'a> {
+    surface: &'a dyn Surface,
+    origin: Point3,
+    knots: [Vec<f64>; 2],
+    period: [Option<f64>; 2],
+}
+
+impl Field<'_> {
+    fn density(&self, uv: Uv) -> [f64; 2] {
+        let (du, dv) = self.surface.d1(uv[0], uv[1]);
+        let n = du.cross(dv);
+        let r: Vec3 = self.surface.point(uv[0], uv[1]) - self.origin;
+        [n.norm(), r.dot(n) / 3.0]
+    }
+
+    /// Integral of the densities along `axis` from `a` to `b`, the other parameter fixed.
+    fn line(&self, axis: usize, fixed: f64, a: f64, b: f64) -> [f64; 2] {
+        let (lo, hi) = (a.min(b), a.max(b));
+        let mut cuts = vec![lo];
+        let knots = &self.knots[axis];
+        match self.period[axis] {
+            _ if knots.is_empty() => {}
+            None => cuts.extend(knots.iter().copied().filter(|&k| k > lo && k < hi)),
+            Some(period) => {
+                let turns = ((lo - knots[0]) / period).floor() as i64;
+                for turn in turns..turns + 4 {
+                    let offset = turn as f64 * period;
+                    cuts.extend(
+                        knots
+                            .iter()
+                            .map(|k| k + offset)
+                            .filter(|&k| k > lo && k < hi),
+                    );
+                }
+            }
+        }
+        cuts.push(hi);
+        cuts.sort_by(f64::total_cmp);
+        let pieces = (12 / cuts.len()).max(1);
+        let mut sum = [0.0; 2];
+        for span in cuts.windows(2) {
+            let width = (span[1] - span[0]) / pieces as f64;
+            if width <= 0.0 {
+                continue;
+            }
+            for i in 0..pieces {
+                let mid = span[0] + (i as f64 + 0.5) * width;
+                for (x, w) in GAUSS {
+                    let s = mid + 0.5 * width * x;
+                    let uv = if axis == 0 { [s, fixed] } else { [fixed, s] };
+                    let f = self.density(uv);
+                    sum[0] += 0.5 * width * w * f[0];
+                    sum[1] += 0.5 * width * w * f[1];
+                }
+            }
+        }
+        let sign = if b >= a { 1.0 } else { -1.0 };
+        [sign * sum[0], sign * sum[1]]
+    }
+
+    fn whole(&self, trim: &TrimDomain) -> [f64; 2] {
+        let us = breakpoints(Some(&self.knots[0]), trim.natural.u);
+        let mut sum = [0.0; 2];
+        for span in us.windows(2) {
+            let pieces = (12 / us.len()).max(1);
+            let width = (span[1] - span[0]) / pieces as f64;
+            for i in 0..pieces {
+                let mid = span[0] + (i as f64 + 0.5) * width;
+                for (x, w) in GAUSS {
+                    let column = self.line(
+                        1,
+                        mid + 0.5 * width * x,
+                        trim.natural.v.start,
+                        trim.natural.v.end,
+                    );
+                    sum[0] += 0.5 * width * w * column[0];
+                    sum[1] += 0.5 * width * w * column[1];
+                }
+            }
+        }
+        sum
+    }
+}
+
+/// Which parameter the line integral advances in, and where its primitive vanishes.
+fn gauge(loops: &[Loop], trim: &TrimDomain) -> KernelResult<(usize, f64)> {
+    let net: i32 = loops.iter().map(|l| l.winding[0]).sum();
+    let u_winds = loops.iter().any(|l| l.winding[0] != 0);
+    let v_winds = loops.iter().any(|l| l.winding[1] != 0);
+    if u_winds && v_winds {
+        return Err(unsupported("face loops wind around both surface periods"));
+    }
+    let first = loops
+        .first()
+        .and_then(|l| l.segments.first())
+        .map_or([0.0, 0.0], |s| s.ends().0);
+    if v_winds {
+        return Ok((1, first[0]));
+    }
+    let pole = match net.signum() {
+        1 => trim.upper_pole,
+        -1 => trim.lower_pole,
+        _ => return Ok((0, first[1])),
+    };
+    pole.map(|v| (0, v))
+        .ok_or_else(|| unsupported("face loop winds without a closing pole"))
+}
+
+fn segment_integral(
+    store: &BRepStore,
+    field: &Field<'_>,
+    samples: &Samples,
+    segment: &Segment,
+    (axis, reference): (usize, f64),
+) -> KernelResult<[f64; 2]> {
+    // Du form: -F du with F integrated in v; Dv form: +G dv with G integrated in u.
+    let sign = if axis == 0 { -1.0 } else { 1.0 };
+    let primitive = |uv: Uv| {
+        if axis == 0 {
+            field.line(1, uv[0], reference, uv[1])
+        } else {
+            field.line(0, uv[1], reference, uv[0])
+        }
+    };
+    let (uv0, uv1) = segment.ends();
+    // Contribution per unit of the segment fraction `s`.
+    let integrand = |s: f64| -> KernelResult<[f64; 2]> {
+        let guess = [
+            uv0[0] + (uv1[0] - uv0[0]) * s,
+            uv0[1] + (uv1[1] - uv0[1]) * s,
+        ];
+        let (uv, rate) = match *segment {
+            Segment::Pole { .. } => (guess, [uv1[0] - uv0[0], uv1[1] - uv0[1]]),
+            Segment::Edge { edge, from, to, .. } => {
+                let curve = store
+                    .edge(edge)?
+                    .curve
+                    .as_ref()
+                    .ok_or_else(|| unsupported("face edge without a 3D curve"))?;
+                let params = &samples[&edge];
+                let span = params[to] - params[from];
+                let t = params[from] + span * s;
+                let found = invert(field.surface, curve.point(t), Some(guess))?;
+                let uv = [
+                    near(found[0], guess[0], field.period[0]),
+                    near(found[1], guess[1], field.period[1]),
+                ];
+                let (du, dv) = field.surface.d1(uv[0], uv[1]);
+                let c = curve.d1(t) * span;
+                let (e, f, g) = (du.dot(du), du.dot(dv), dv.dot(dv));
+                let (a, b) = (du.dot(c), dv.dot(c));
+                let det = e * g - f * f;
+                let rate = if det > 1e-12 * e * g && det > 0.0 {
+                    [(g * a - f * b) / det, (e * b - f * a) / det]
+                } else if g > e && g > 0.0 {
+                    [0.0, b / g]
+                } else if e > 0.0 {
+                    [a / e, 0.0]
+                } else {
+                    [0.0, 0.0]
+                };
+                (uv, rate)
+            }
+        };
+        let step = rate[axis];
+        if step == 0.0 {
+            return Ok([0.0; 2]);
+        }
+        let value = primitive(uv);
+        Ok([sign * value[0] * step, sign * value[1] * step])
+    };
+    let whole = gauss(&integrand, 0.0, 1.0)?;
+    adaptive(&integrand, (0.0, 1.0), whole, 0)
+}
+
+fn gauss(f: &dyn Fn(f64) -> KernelResult<[f64; 2]>, a: f64, b: f64) -> KernelResult<[f64; 2]> {
+    let half = 0.5 * (b - a);
+    let mut sum = [0.0; 2];
+    for (x, w) in GAUSS {
+        let value = f(a + half * (x + 1.0))?;
+        sum[0] += half * w * value[0];
+        sum[1] += half * w * value[1];
+    }
+    Ok(sum)
+}
+
+/// Bisects while the two halves disagree with the whole: speeds of spline
+/// boundaries can dip towards a cusp where a fixed rule is inaccurate.
+fn adaptive(
+    f: &dyn Fn(f64) -> KernelResult<[f64; 2]>,
+    (a, b): (f64, f64),
+    whole: [f64; 2],
+    depth: u8,
+) -> KernelResult<[f64; 2]> {
+    let mid = 0.5 * (a + b);
+    let left = gauss(f, a, mid)?;
+    let right = gauss(f, mid, b)?;
+    let sum = [left[0] + right[0], left[1] + right[1]];
+    let close = (0..2).all(|i| (sum[i] - whole[i]).abs() <= 1e-9 * (1.0 + sum[i].abs()));
+    if close || depth >= 10 {
+        return Ok(sum);
+    }
+    let left = adaptive(f, (a, mid), left, depth + 1)?;
+    let right = adaptive(f, (mid, b), right, depth + 1)?;
+    Ok([left[0] + right[0], left[1] + right[1]])
+}
+
+/// Integration pieces per edge, split at curve knots.
+fn measure_samples(store: &BRepStore, face: &Face, samples: &mut Samples) -> KernelResult<()> {
+    for wire in std::iter::once(face.outer_wire).chain(face.inner_wires.iter().copied()) {
+        for oriented in &store.wire(wire)?.edges {
+            let edge = store.edge(oriented.id)?;
+            let Some(curve) = &edge.curve else { continue };
+            if samples.contains_key(&oriented.id) {
+                continue;
+            }
+            let data = curve.nurbs_curve_data();
+            let breaks = breakpoints(data.as_ref().map(|d| d.knots.as_slice()), edge.range);
+            let pieces = (16 / (breaks.len() - 1).max(1)).max(3);
+            let mut params = vec![edge.range.start];
+            for span in breaks.windows(2) {
+                for i in 1..=pieces {
+                    params.push(span[0] + (span[1] - span[0]) * i as f64 / pieces as f64);
+                }
+            }
+            samples.insert(oriented.id, params);
+        }
+    }
+    Ok(())
+}
+
+fn face_integral(store: &BRepStore, face: FaceId, origin: Point3) -> KernelResult<[f64; 2]> {
+    let face = store.face(face)?;
+    let (surface, trim) = trimmed_view(face)?;
+    let data = surface.nurbs_surface_data();
+    let field = Field {
+        surface: surface.as_ref(),
+        origin,
+        knots: match &data {
+            Some(d) => [
+                breakpoints(Some(&d.knots_u), trim.natural.u),
+                breakpoints(Some(&d.knots_v), trim.natural.v),
+            ],
+            None => [Vec::new(), Vec::new()],
+        },
+        period: [trim.u_period, trim.v_period],
+    };
+    let mut samples = HashMap::new();
+    measure_samples(store, face, &mut samples)?;
+    let loops = face_loops(store, face, field.surface, &trim, &samples)?;
+    let closed = trim.u_period.is_some()
+        && (trim.v_period.is_some() || (trim.lower_pole.is_some() && trim.upper_pole.is_some()));
+    if loops.is_empty() {
+        if !closed {
+            return Err(unsupported("unbounded face without edges"));
+        }
+        return Ok(field.whole(&trim));
+    }
+    let gauge = gauge(&loops, &trim)?;
+    let mut sum = [0.0; 2];
+    for segment in loops.iter().flat_map(|l| &l.segments) {
+        let part = segment_integral(store, &field, &samples, segment, gauge)?;
+        sum[0] += part[0];
+        sum[1] += part[1];
+    }
+    if closed {
+        // On a closed surface the loops define the region modulo the whole surface.
+        let whole = field.whole(&trim);
+        if sum[0] <= 1e-9 * whole[0] {
+            sum[0] += whole[0];
+            sum[1] += whole[1];
+        }
+    }
+    if !(sum[0] > 0.0 && sum[1].is_finite()) {
+        return Err(KernelError::InvalidTopology {
+            detail: "face boundary does not enclose a positive area".into(),
+        });
+    }
+    Ok(sum)
+}
+
+fn reference_point(store: &BRepStore, shell: ShellId) -> KernelResult<Point3> {
+    for face in &store.shell(shell)?.faces {
+        let wire = store.wire(store.face(face.id)?.outer_wire)?;
+        if let Some(edge) = wire.edges.first() {
+            return Ok(store.vertex(store.edge(edge.id)?.start)?.point);
+        }
+    }
+    Ok(Point3::ORIGIN)
+}
+
+fn add_shell(
+    store: &BRepStore,
+    shell: ShellId,
+    origin: Point3,
+    into: &mut BrepProperties,
+) -> KernelResult<()> {
+    for oriented in &store.shell(shell)?.faces {
+        let [area, volume] = face_integral(store, oriented.id, origin)?;
+        let orientation = oriented
+            .orientation
+            .compose(store.face(oriented.id)?.orientation);
+        into.area += area;
+        into.volume += match orientation {
+            Orientation::Forward => volume,
+            Orientation::Reversed => -volume,
+        };
+    }
+    Ok(())
+}
+
+/// Surface area of a shell and, when it is closed, the volume it bounds.
+pub fn shell_properties(store: &BRepStore, shell: ShellId) -> KernelResult<BrepProperties> {
+    let mut out = BrepProperties::default();
+    add_shell(store, shell, reference_point(store, shell)?, &mut out)?;
+    if !store.shell(shell)?.is_closed {
+        out.volume = 0.0;
+    }
+    Ok(out)
+}
+
+/// Volume and boundary area of a solid, including its void shells.
+pub fn solid_properties(store: &BRepStore, solid: SolidId) -> KernelResult<BrepProperties> {
+    let solid = store.solid(solid)?;
+    let origin = reference_point(store, solid.outer_shell)?;
+    let mut out = BrepProperties::default();
+    for shell in std::iter::once(solid.outer_shell).chain(solid.inner_shells.iter().copied()) {
+        add_shell(store, shell, origin, &mut out)?;
+    }
+    Ok(out)
+}

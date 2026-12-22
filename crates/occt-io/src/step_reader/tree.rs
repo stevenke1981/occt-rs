@@ -1,9 +1,10 @@
 //! Resolve product definitions and context-dependent placements into a tree of
 //! occurrences. Shared part definitions keep a single local-space SolidId.
 use super::attrs::{StyleIndex, collect_attributes, unquote};
+use super::lexer::parse_exchange;
 use super::{
     BRepStore, KernelResult, SolidId, StepDocument, StepEntity, StepLoader, parse_ref,
-    parse_ref_list, parse_step, split_top_level_args,
+    parse_ref_list, split_top_level_args,
 };
 use crate::step_units::{component, field, invalid};
 use occt_math::Trsf;
@@ -15,7 +16,7 @@ pub use super::attrs::{LayerItems, StepAssemblyAttributes, StepMaterial};
 /// Reads the product tree. Geometry and local translations are in millimetres.
 /// Supports explicit B-Rep representations and rigid item-defined placements.
 pub fn read_step_assembly(input: &str, store: &mut BRepStore) -> KernelResult<Assembly> {
-    parse_step(input)?.load_assembly(store)
+    parse_exchange(input)?.load_assembly(store)
 }
 
 /// Reads the product tree along with presentation layers, materials, and face colors.
@@ -23,7 +24,7 @@ pub fn read_step_assembly_with_attributes(
     input: &str,
     store: &mut BRepStore,
 ) -> KernelResult<(Assembly, StepAssemblyAttributes)> {
-    parse_step(input)?.load_assembly_with_attributes(store)
+    parse_exchange(input)?.load_assembly_with_attributes(store)
 }
 
 pub(super) fn reference(e: &StepEntity, i: usize) -> KernelResult<u64> {
