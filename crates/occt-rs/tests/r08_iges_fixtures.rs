@@ -2,7 +2,7 @@
 //! surfaces (mode 0) and B-Rep solids (mode 1), with its volume and area.
 
 use occt_rs::core::{KernelResult, TessellationParams};
-use occt_rs::io::{read_iges_shapes, solid_properties};
+use occt_rs::io::{IgesWriteMode, read_iges_shapes, solid_properties, write_iges_shapes};
 use occt_rs::math::Tolerance;
 use occt_rs::mesh::{analyze_mesh_quality, compute_mass_properties};
 use occt_rs::tessellate_solid;
@@ -86,6 +86,33 @@ fn imported_solids_mesh_watertight() -> KernelResult<()> {
         }
         assert!(relative(v, volume) < 0.02, "{name} {v}");
         assert!(relative(a, area) < 0.02, "{name} {a}");
+    }
+    Ok(())
+}
+
+#[test]
+fn written_files_read_back_with_the_same_properties() -> KernelResult<()> {
+    for (name, text, solids, volume, area) in CASES {
+        let mut store = BRepStore::new();
+        let shapes = read_iges_shapes(text, &mut store)?;
+        for mode in [IgesWriteMode::BrepSolid, IgesWriteMode::TrimmedSurfaces] {
+            let written = write_iges_shapes(&store, &shapes.solids, &shapes.shells, mode)?;
+            for line in written.lines() {
+                assert!(line.len() == 80 && line.is_ascii(), "{name} {line}");
+            }
+            let mut back = BRepStore::new();
+            let again = read_iges_shapes(&written, &mut back)?;
+            assert_eq!(again.solids.len(), solids, "{name} {mode:?}");
+            let (mut v, mut a) = (0.0, 0.0);
+            for solid in again.solids {
+                assert!(validate_solid(&back, solid)?.is_closed_manifold, "{name}");
+                let found = solid_properties(&back, solid)?;
+                v += found.volume;
+                a += found.area;
+            }
+            assert!(relative(v, volume) < 1e-6, "{name} {mode:?} volume {v}");
+            assert!(relative(a, area) < 1e-6, "{name} {mode:?} area {a}");
+        }
     }
     Ok(())
 }
