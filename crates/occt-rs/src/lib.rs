@@ -16,6 +16,7 @@ pub use occt_prim as prim;
 pub use occt_topo as topo;
 
 pub mod draft;
+pub mod exchange;
 pub use draft::{analyze_solid_draft, face_draft_angle};
 pub mod gprop;
 mod trimmed_cylinder;
