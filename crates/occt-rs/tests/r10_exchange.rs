@@ -167,6 +167,13 @@ fn section_is_trimmed_to_both_faces() {
 }
 
 #[test]
+fn section_of_touching_faces_is_their_outline() {
+    let (mut set, left, right) = pair("face_touch_a.step", "face_touch_b.step");
+    let found = section(&mut set, left, right).expect("section");
+    close(found.length, 52.0, "shared face outline");
+}
+
+#[test]
 fn section_through_spline_faces() {
     let (mut set, left, right) = pair("nurbs_cyl_a.step", "nurbs_cyl_b.step");
     let found = section(&mut set, left, right).expect("section");

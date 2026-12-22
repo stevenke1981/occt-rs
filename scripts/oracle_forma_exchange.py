@@ -27,21 +27,29 @@ from OCP.BRepBuilderAPI import (BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace
 from OCP.BRepCheck import BRepCheck_Analyzer
 from OCP.BRepGProp import BRepGProp
 from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet
+from OCP.BRepOffsetAPI import BRepOffsetAPI_ThruSections
 from OCP.BRepPrimAPI import (BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCone,
                              BRepPrimAPI_MakeCylinder, BRepPrimAPI_MakePrism,
-                             BRepPrimAPI_MakeSphere, BRepPrimAPI_MakeTorus)
+                             BRepPrimAPI_MakeRevol, BRepPrimAPI_MakeSphere,
+                             BRepPrimAPI_MakeTorus)
 from OCP.Geom import Geom_BSplineCurve
 from OCP.GProp import GProp_GProps
 from OCP.IFSelect import IFSelect_RetDone
 from OCP.IGESControl import IGESControl_Reader, IGESControl_Writer
 from OCP.Interface import Interface_Static
+from OCP.STEPCAFControl import STEPCAFControl_Writer
 from OCP.STEPControl import STEPControl_AsIs, STEPControl_Reader, STEPControl_Writer
+from OCP.TCollection import TCollection_ExtendedString
+from OCP.TDataStd import TDataStd_Name
+from OCP.TDocStd import TDocStd_Document
+from OCP.TopLoc import TopLoc_Location
+from OCP.XCAFDoc import XCAFDoc_DocumentTool
 from OCP.TColgp import TColgp_Array1OfPnt
 from OCP.TColStd import TColStd_Array1OfInteger, TColStd_Array1OfReal
 from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_SOLID
 from OCP.TopExp import TopExp_Explorer
 from OCP.TopoDS import TopoDS, TopoDS_Compound
-from OCP.gp import gp_Ax1, gp_Ax2, gp_Dir, gp_Pnt, gp_Trsf, gp_Vec
+from OCP.gp import gp_Ax1, gp_Ax2, gp_Circ, gp_Dir, gp_Pnt, gp_Trsf, gp_Vec
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -149,7 +157,67 @@ def cases():
         ("iges_drill", "iges", base(), cylinder((10, 8, -2), 3, 14), every),
         ("iges_multi", "iges", compound(box(0, 0, 0, 10, 10, 6), box(20, 0, 0, 10, 10, 6)),
          box(5, 2, 2, 20, 4, 8), every),
+        ("steinmetz", "step", cylinder((0, 0, -8), 4, 16), cylinder((-8, 0, 0), 4, 16, (1, 0, 0)),
+         every),
+        ("contained", "step", base(), box(4, 4, 3, 6, 6, 4), every),
+        ("face_touch", "step", base(), box(20, 0, 0, 8, 16, 10), ("section", "add")),
+        ("coplanar", "step", base(), box(8, 6, 0, 20, 16, 10), every),
+        ("disjoint", "step", base(), box(40, 0, 0, 5, 5, 5), ("add", "cut")),
+        ("loft_drill", "step", loft(), cylinder((0, 0, -3), 2, 20), every),
+        ("loft_box", "step", loft(), box(-20, -1, 2, 40, 20, 3), every),
+        ("torus_cyl", "step", torus((0, 0, 0), 8, 3), cylinder((8, 0, -6), 2, 12), every),
+        ("revolved_box", "step", revolved(), box(-20, -20, 3, 40, 40, 4), every),
+        ("iges_spheres", "iges", sphere((0, 0, 0), 6), sphere((5, 2, 1), 4), every),
+        ("iges_nurbs", "iges", nurbs(cylinder((0, 0, 0), 5, 12)), box(-8, -8, 3, 16, 16, 4),
+         every),
     ]
+
+
+def loft():
+    """A solid lofted through three circles of different radii (B-spline side)."""
+    op = BRepOffsetAPI_ThruSections(True, False, 1e-7)
+    for z, r in ((0, 5), (5, 7), (10, 4)):
+        circle = gp_Circ(axis((0, 0, z)), r)
+        op.AddWire(BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(circle).Edge()).Wire())
+    op.Build()
+    return op.Shape()
+
+
+def revolved():
+    """A B-spline profile revolved about the z axis."""
+    points = [(6, 0), (9, 3), (5, 6), (7, 10)]
+    poles = TColgp_Array1OfPnt(1, 4)
+    for i, (x, z) in enumerate(points, 1):
+        poles.SetValue(i, gp_Pnt(x, 0, z))
+    knots, mults = TColStd_Array1OfReal(1, 2), TColStd_Array1OfInteger(1, 2)
+    for i, k in enumerate((0, 1), 1):
+        knots.SetValue(i, k)
+        mults.SetValue(i, 4)
+    wire = BRepBuilderAPI_MakeWire(
+        BRepBuilderAPI_MakeEdge(Geom_BSplineCurve(poles, knots, mults, 3)).Edge())
+    for a, b in (((7, 10), (0, 10)), ((0, 10), (0, 0)), ((0, 0), (6, 0))):
+        wire.Add(BRepBuilderAPI_MakeEdge(gp_Pnt(a[0], 0, a[1]), gp_Pnt(b[0], 0, b[1])).Edge())
+    face = BRepBuilderAPI_MakeFace(wire.Wire(), True).Face()
+    return BRepPrimAPI_MakeRevol(face, gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1))).Shape()
+
+
+def write_assembly(path):
+    """An XCAF assembly: one box placed twice and a cylinder, with names."""
+    doc = TDocStd_Document(TCollection_ExtendedString("doc"))
+    tool = XCAFDoc_DocumentTool.ShapeTool_s(doc.Main())
+    root = tool.NewShape()
+    part = tool.AddShape(box(0, 0, 0, 4, 3, 2), False)
+    pin = tool.AddShape(cylinder((0, 0, 0), 1, 5), False)
+    for label, name in ((part, "plate"), (pin, "pin")):
+        TDataStd_Name.Set_s(label, TCollection_ExtendedString(name))
+    for label, offset in ((part, (0, 0, 0)), (part, (10, 0, 0)), (pin, (0, 10, 0))):
+        tr = gp_Trsf()
+        tr.SetTranslation(gp_Vec(*offset))
+        tool.AddComponent(root, label, TopLoc_Location(tr))
+    tool.UpdateAssemblies()
+    writer = STEPCAFControl_Writer()
+    assert writer.Transfer(doc, STEPControl_AsIs)
+    assert writer.Write(str(path)) == IFSelect_RetDone
 
 
 def write(shape, path, kind):
@@ -371,6 +439,9 @@ def main():
                 rows[-1] = rows[-1][:2] + ("MISMATCH " + rows[-1][2],) + rows[-1][3:]
     if not args.gen and not args.only:
         failures += check_sew(args.exe, work, rows)
+        assembly = work / "assembly.step"
+        write_assembly(assembly)
+        failures += check_info_and_convert(args.exe, assembly, work, rows)
     unsupported = sum(row[2].startswith("ERROR") for row in rows)
     for row in rows:
         print(f"{row[0]:14} {row[1]:9} ours {row[2]:48} occt {row[3]:48} {row[4]:.2e}")

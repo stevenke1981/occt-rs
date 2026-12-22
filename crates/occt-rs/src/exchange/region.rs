@@ -304,15 +304,21 @@ impl FaceRegion {
         // At a corner two rims are equally near; the clearer one decides.
         for &(_, t, i) in nearest.iter().take_while(|n| n.0 <= distance + tol) {
             let rim = &self.rims[i];
-            let q = rim.curve.point(t);
-            let tangent = rim.curve.d1(t);
-            let across = self.normal_at(q)?.cross(tangent);
-            let across = across * (1.0 / across.norm().max(f64::MIN_POSITIVE));
+            let across_at = |t: f64| {
+                let q = rim.curve.point(t);
+                let across = self.normal_at(q)?.cross(rim.curve.d1(t));
+                Some((q, across * (1.0 / across.norm().max(f64::MIN_POSITIVE))))
+            };
+            // Which way the material lies is read off the mesh away from the
+            // corners, where only this rim's own boundary segments are near.
+            let inset = 0.02 * (rim.b - rim.a);
+            let (inner, across) = across_at(t.clamp(rim.a + inset, rim.b - inset))?;
             let [a, b, c] = *self.border.iter().min_by(|x, y| {
-                segment_distance(q, x[0], x[1]).total_cmp(&segment_distance(q, y[0], y[1]))
+                segment_distance(inner, x[0], x[1]).total_cmp(&segment_distance(inner, y[0], y[1]))
             })?;
             let mid = a + (b - a) * 0.5;
             let material = (c - mid).dot(across);
+            let (q, across) = across_at(t)?;
             let value = (p - q).dot(across);
             if best.is_none_or(|b| value.abs() > b.0) {
                 best = Some((value.abs(), value * material > 0.0));
