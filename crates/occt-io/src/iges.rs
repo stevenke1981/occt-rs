@@ -1,12 +1,24 @@
 //! Pure-Rust IGES 5.3 fixed 80-column writer & reader (`TKIGES`).
 //!
-//! Supports Entity Types:
-//! - `110`: Line
-//! - `100`: Circular Arc (in XY plane `Z = ZT`)
-//! - `126`: Rational B-Spline Curve
-//! - `128`: Rational B-Spline Surface
+//! [`read_iges_shapes`] loads B-Rep solids, trimmed surfaces and subfigures.
+//! The curve and surface lists below are the low level interface for types
+//! 100, 110, 126 and 128.
+
+mod curve;
+mod export;
+mod nurbs;
+mod parse;
+mod revolution;
+mod shapes;
+mod solid;
+mod surface;
+mod topology;
+mod write;
 
 use std::fmt::Write as _;
+
+pub use export::{IgesWriteMode, write_iges_shapes};
+pub use shapes::{IgesShapes, read_iges_shapes};
 
 use occt_core::{
     KernelError, KernelResult, NurbsCurveData, NurbsSurfaceData, validate_nurbs_knots,
@@ -319,68 +331,26 @@ impl PropStr for i32 {
 }
 
 fn iges_err(detail: impl Into<String>) -> KernelError {
-    KernelError::IoFormatError {
-        format: "IGES",
-        detail: detail.into(),
-    }
+    parse::bad(detail)
 }
 
 fn parse_iges_entities(src: &str) -> KernelResult<Vec<(u32, Vec<String>)>> {
-    let mut d_raw = Vec::new();
-    let mut p_raw = Vec::new();
-    let mut saw_terminate = false;
+    Ok(parse::parse(src)?
+        .entries
+        .into_iter()
+        .map(|e| (e.etype, e.fields))
+        .collect())
+}
 
-    for (line_no, raw) in src.lines().enumerate() {
-        let line = raw.trim_end_matches('\r');
-        if line.len() != 80 {
-            return Err(iges_err(format!(
-                "line {} length {} != 80",
-                line_no + 1,
-                line.len()
-            )));
-        }
-        let section = line.as_bytes()[72] as char;
-        match section {
-            'S' | 'G' => {}
-            'D' => d_raw.push(line),
-            'P' => p_raw.push(&line[..64]),
-            'T' => saw_terminate = true,
-            other => return Err(iges_err(format!("unknown section '{other}'"))),
-        }
+/// Rejects counts that the record cannot hold before anything is allocated.
+fn holds(fields: &[String], counts: &[usize]) -> KernelResult<()> {
+    let product = counts
+        .iter()
+        .try_fold(1usize, |a, &n| a.checked_mul(n.checked_add(1)?));
+    match product {
+        Some(p) if p <= fields.len().saturating_mul(2) => Ok(()),
+        _ => Err(iges_err("control point count exceeds the record")),
     }
-    if !saw_terminate {
-        return Err(iges_err("missing terminate (T) section"));
-    }
-    if d_raw.len() % 2 != 0 {
-        return Err(iges_err("directory entry (D) section has odd line count"));
-    }
-
-    let mut out = Vec::with_capacity(d_raw.len() / 2);
-    for pair in d_raw.chunks_exact(2) {
-        let etype: u32 = pair[0][0..8]
-            .trim()
-            .parse()
-            .map_err(|_| iges_err("invalid D entity type"))?;
-        let p_start: usize = pair[0][8..16]
-            .trim()
-            .parse()
-            .map_err(|_| iges_err("invalid D parameter pointer"))?;
-        let p_count: usize = pair[1][24..32]
-            .trim()
-            .parse()
-            .map_err(|_| iges_err("invalid D parameter line count"))?;
-        if p_start == 0 || p_start - 1 + p_count > p_raw.len() {
-            return Err(iges_err("parameter slice out of bounds"));
-        }
-        let mut joined = String::new();
-        for &chunk in &p_raw[p_start - 1..p_start - 1 + p_count] {
-            joined.push_str(chunk);
-        }
-        let record = joined.split(';').next().unwrap_or("");
-        let fields: Vec<String> = record.split(',').map(|s| s.trim().to_owned()).collect();
-        out.push((etype, fields));
-    }
-    Ok(out)
 }
 
 fn parse_f(fields: &[String], idx: usize) -> KernelResult<f64> {
@@ -440,6 +410,8 @@ fn decode_arc(fields: &[String]) -> KernelResult<IgesCurve> {
 fn decode_nurbs_curve(fields: &[String]) -> KernelResult<NurbsCurveData> {
     let k = parse_u(fields, 1)?;
     let m = parse_u(fields, 2)?;
+    holds(fields, &[k])?;
+    holds(fields, &[m])?;
     let n_ctrl = k + 1;
     let n_knots = n_ctrl + m + 1;
     let mut idx = 7usize;
@@ -476,6 +448,9 @@ fn decode_nurbs_surface(fields: &[String]) -> KernelResult<NurbsSurfaceData> {
     let k2 = parse_u(fields, 2)?;
     let m1 = parse_u(fields, 3)?;
     let m2 = parse_u(fields, 4)?;
+    holds(fields, &[k1, k2])?;
+    holds(fields, &[m1])?;
+    holds(fields, &[m2])?;
     let nu = k1 + 1;
     let nv = k2 + 1;
     let mut idx = 10usize;
