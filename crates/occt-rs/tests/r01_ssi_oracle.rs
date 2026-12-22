@@ -134,6 +134,7 @@ fn close_branches_and_small_loops_match_occt() {
         "close_circles",
         "small_loop",
         "apex_near_cylinder",
+        "apex_inside_sphere",
     ]);
 }
 

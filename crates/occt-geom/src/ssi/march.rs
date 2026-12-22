@@ -5,6 +5,7 @@ use occt_math::{Point3, Vec3};
 
 use super::BranchEnd;
 use super::critical::{self, basis, numeric_jacobian};
+use super::seeds::project;
 use super::surf::{Pair, Params, Surf, exceeds, newton, uv1, uv2};
 
 #[derive(Clone, Copy)]
@@ -139,6 +140,38 @@ impl Marcher<'_> {
         out
     }
 
+    /// Whether the step `a -> b` passes from one nappe of a surface to the
+    /// other (a cone apex inside the parameter range) away from the curve's
+    /// only way through: an apex lying on the other surface.
+    fn skips_apex(&self, a: &Sample, b: &Sample) -> bool {
+        let sides = [(self.pair.a, self.pair.b), (self.pair.b, self.pair.a)];
+        sides.iter().enumerate().any(|(side, (surf, other))| {
+            let uv = |x: &Params| if side == 0 { uv1(x) } else { uv2(x) };
+            // Signed `|du|`: negative where the declared normal opposes `du x dv`.
+            let signed = |at: [f64; 2]| {
+                let (_, du, dv) = surf.eval(at);
+                let c = surf.canon(at);
+                let n = surf.s.normal(c[0], c[1])?;
+                Some(du.norm() * du.cross(dv).dot(n.as_vec()).signum())
+            };
+            let (from, to) = (uv(&a.x), uv(&b.x));
+            let Some((ra, rb)) = signed(from).zip(signed(to)) else {
+                return false;
+            };
+            if ra * rb >= 0.0 {
+                return false;
+            }
+            let s = ra / (ra - rb);
+            let apex = surf.point([from[0], from[1] + s * (to[1] - from[1])]);
+            let chord = b.p - a.p;
+            let t = ((apex - a.p).dot(chord) / chord.norm_squared()).clamp(0.0, 1.0);
+            let beside = (a.p + chord * t).distance(apex);
+            let near = 2.0 * self.chord + 10.0 * self.tol;
+            let start = if side == 0 { uv2(&a.x) } else { uv1(&a.x) };
+            beside > near || project(other, apex, start).1 > self.tol
+        })
+    }
+
     /// Checks that the parameter path between two samples stays on the chord.
     fn continuous(&self, a: &Sample, b: &Sample, h: f64) -> bool {
         let m: Params = std::array::from_fn(|k| 0.5 * (a.x[k] + b.x[k]));
@@ -183,6 +216,7 @@ impl Marcher<'_> {
             || h * turn / 8.0 > self.chord
             || !self.continuous(cur, &next, h)
             || !self.on_chord(cur, &next)
+            || self.skips_apex(cur, &next)
         {
             return Step::Reject;
         }
@@ -223,6 +257,9 @@ impl Marcher<'_> {
             free[i] = false;
             let gap = self.pair.solve(&mut y, free, None, self.target());
             if exceeds(gap, self.tol) || !self.violations(&y).is_empty() {
+                continue;
+            }
+            if self.skips_apex(cur, &self.sample(y, cur.t)) {
                 continue;
             }
             let p = self.pair.mid(&y);
@@ -510,7 +547,11 @@ impl Marcher<'_> {
             };
             let next = self.sample(x, dir * sign);
             let chord = next.p - cur.p;
-            if chord.dot(t) > 0.5 * d && chord.norm() < 3.0 * d && self.continuous(cur, &next, d) {
+            if chord.dot(t) > 0.5 * d
+                && chord.norm() < 3.0 * d
+                && self.continuous(cur, &next, d)
+                && !self.skips_apex(cur, &next)
+            {
                 return Some(next);
             }
         }

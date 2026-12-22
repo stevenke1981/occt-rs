@@ -30,7 +30,7 @@ from OCP.Geom import (
 )
 from OCP.GeomAdaptor import GeomAdaptor_Curve
 from OCP.GeomAPI import GeomAPI_IntSS, GeomAPI_ProjectPointOnSurf
-from OCP.gp import gp_Ax3, gp_Dir, gp_Pnt
+from OCP.gp import gp_Ax3, gp_Dir, gp_Pnt, gp_Vec
 from OCP.TColgp import TColgp_Array2OfPnt
 from OCP.TColStd import TColStd_Array1OfInteger, TColStd_Array1OfReal, TColStd_Array2OfReal
 
@@ -211,6 +211,12 @@ def cases():
             ("cylinder", [-0.21234465110170397, 1.185211230665591, -0.9522052802131681, -0.49016298756937887, 0.2770000028769742, 0.8264449431288313, 0.6297381072669795, 0.7680891891808919, 0.11605564923450357], [1.1382782976985795], [0.0, TAU, -4.0, 4.0]),
             ("cone", [0.3064412090393829, 0.7334041686351953, -0.018927394063478875, -0.145481983224006, -0.8376765759698959, -0.5264341807183129, 0.9875586739831862, -0.15505509482823762, -0.026187458990461217], [0.26517278675045547, 0.5439259659170019], [0.0, TAU, -1.0, 4.0]),
         ),
+        # The apex just inside a sphere: the two nappes carry separate curves.
+        (
+            "apex_inside_sphere",
+            ("cone", [-1.0896280448120652, 0.7453067131286235, -0.28632258104877994, 0.6509513940464458, 0.6611514485523137, 0.3730161453156767, -0.2751845805628734, 0.6634769699916896, -0.6957526549795423], [0.29972285372435165, 0.5715106458013617], [0.0, TAU, -1.0, 4.0]),
+            ("sphere", [0.8636508231557432, -0.6677382661312316, -0.6400165032510685, -0.46653715989911176, -0.35828286283573496, -0.8086881157971227, -0.8494964031441143, -0.07316801629788647, 0.5224962224133723], [2.5219065488291417], [0.0, TAU, -HALF, HALF]),
+        ),
     ]
     return out
 
@@ -324,6 +330,34 @@ def size_of(surf):
     return 2 * sum(shape[: 2 if kind == "torus" else 1]) or (dom[3] - dom[2])
 
 
+def distance(p, s):
+    """Distance to a bounded surface. The projector reports perpendicular feet
+    only and can miss the nearest one, so doubtful values are re-measured by a
+    grid search refined with Gauss-Newton."""
+    proj = GeomAPI_ProjectPointOnSurf(p, s)
+    found = proj.LowerDistance() if proj.NbPoints() else math.inf
+    if found <= 1e-7:
+        return found
+    u0, u1, v0, v1 = s.Bounds()
+    _, u, v = min(
+        (s.Value(u, v).Distance(p), u, v)
+        for u in (u0 + (u1 - u0) * i / 200 for i in range(201))
+        for v in (v0 + (v1 - v0) * j / 200 for j in range(201))
+    )
+    at, du, dv = gp_Pnt(), gp_Vec(), gp_Vec()
+    for _ in range(20):
+        s.D1(u, v, at, du, dv)
+        r = gp_Vec(at, p)
+        a, b, c = du.Dot(du), du.Dot(dv), dv.Dot(dv)
+        det = a * c - b * b
+        if det <= 0:
+            break
+        g, h = du.Dot(r), dv.Dot(r)
+        u = min(u1, max(u0, u + (c * g - b * h) / det))
+        v = min(v1, max(v0, v + (a * h - b * g) / det))
+    return min(found, s.Value(u, v).Distance(p))
+
+
 def check(dump):
     """Worst distance of the dumped Rust points from both surfaces, per case."""
     table = {name: (build(a), build(b)) for name, a, b in cases()}
@@ -332,9 +366,7 @@ def check(dump):
         name, *xyz = line.split()
         p = gp_Pnt(*map(float, xyz))
         for s in table[name]:
-            proj = GeomAPI_ProjectPointOnSurf(p, s)
-            if proj.NbPoints():
-                worst[name] = max(worst.get(name, 0.0), proj.LowerDistance())
+            worst[name] = max(worst.get(name, 0.0), distance(p, s))
     for name, value in worst.items():
         print(f"{name:24s} {value:.2e}")
 
