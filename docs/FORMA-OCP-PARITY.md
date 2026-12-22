@@ -25,7 +25,7 @@ Evidence:
 | Single-product / single-solid check | `exchange::report` (`solids`, `valid`) | native | oracle `info` |
 | Rootless `occt-rs` STEP (`read_single_occt_solid`) | `exchange::load_bytes` | native | probe: product structure removed, one solid loaded |
 | `TopExp_Explorer` counts | `exchange::report` | native | test, oracle face counts |
-| `BRepCheck_Analyzer` | `exchange::report`, `topo::validate_solid`, `validate_solid_geometry` | partial | no self-intersection check: a bow-tie prism is reported valid (probe) |
+| `BRepCheck_Analyzer` | `analysis::check_shape`, `exchange::deep_report` (`exchange::report` stays topological) | partial | `r13_check.rs`: 12 invalid shapes reported (two of them OCCT calls valid: a reversed solid and a cavity crossing the outer shell), 12 valid OCCT shapes and 7 boolean results clean. Analytic, NURBS and spline-sweep faces; a test that cannot finish is listed as unchecked |
 | `BRepGProp` volume and area | `exchange::report`, `Combined` | native | oracle |
 | `BRepBndLib.AddOptimal` | `exchange::body_bbox`, `set_bbox` | native | oracle box within 1e-5 |
 | `BRepMesh_IncrementalMesh`, per-face triangulation | `exchange::display_mesh` | partial | watertight per face (test). Chord tolerance only, no angular deflection |
@@ -54,9 +54,10 @@ Evidence:
 | `BRepOffsetAPI_ThruSections` | `prim::MakeLoft` | partial | polygon sections only, triangulated sides; no circles, no smooth surface |
 | `BRepOffsetAPI_MakePipeShell`, right corner, NURBS rail | `prim::MakePipe` | partial | polyline rail only, no roll. Corners are mitred exactly (`r10_pipe.rs`); one too sharp for the profile is an error |
 | `twist_rail` (`BRepAdaptor_CompCurve`, `GCPnts_UniformAbscissa`, loft) | `geom::uniform_abscissa` covers only the sampling | missing | |
-| `BRepExtrema_DistShapeShape` | `occt_rs::solid_distance` | partial | measured on meshes: 9.20749 instead of 9.20656 |
+| `BRepExtrema_DistShapeShape` | `analysis::distance`, `PreparedShape::distance` (`solid_distance` stays mesh based) | native | 28 cases within 1e-7 of OCCT (`r13_oracle.rs`), with witnesses and supports. Analytic, NURBS and spline-sweep faces; other surfaces are refused |
+| `BRepClass3d_SolidClassifier` | `analysis::classify_point`, `PreparedShape::classify` | native | 540 points agree with OCCT (`r13_oracle.rs`), same surfaces |
 | `BRepAlgoAPI_Common` volume for contact or overlap | `exchange::combine(.., BooleanOp::Common)` | native | probe: contact and disjoint give "the boolean result is empty" |
-| `Bnd_Box` median BVH | `exchange::body_bbox` and a pairwise loop | partial | no BVH over bodies |
+| `Bnd_Box` median BVH | `analysis::interference_audit` | native | `r13_interference.rs`. Solids only; no CLI entry |
 
 ## Enclosure (`cad_enclosure.py`)
 
@@ -71,7 +72,7 @@ Evidence:
 | Helix sweep of a trapezoid (M3 thread) | `prim::MakeHelixSweep` | missing | round section only, and faceted: volume 12.52 instead of 14.67 |
 | `BRepMesh_IncrementalMesh(.035, .29)` | `exchange::display_mesh` or `tessellate_solid` | partial | no angular deflection |
 | STEP compound, reread, volume within 1e-5 | `exchange::write_shapes` | native | oracle multi-solid convert |
-| Interference audit by common volume | `exchange::combine(.., BooleanOp::Common)` | native | as above |
+| Interference audit by common volume | `analysis::interference_audit` | native | `r13_interference.rs`: clearance, contact, overlap volume; a failed boolean is `Unknown` |
 
 ## Boolean coverage for imported solids
 
@@ -88,4 +89,4 @@ Evidence:
 
 Threads (helix sweep), general pipe sweeps and `twist_rail`, smooth and
 circular lofts, partial revolutions, non-uniform scaling, general fillets,
-exact distance, self-intersection checking, STEP export of open surfaces.
+STEP export of open surfaces.
