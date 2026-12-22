@@ -300,3 +300,13 @@ Rust 1.95.0 release，基準與本次版本各預熱一次後，交替執行 7 �
 | 方盒與凸出圓柱凸台精確聯集 | 新增 [boss.rs](crates/occt-bo/src/exact/round/boss.rs) 並接入 [round.rs](crates/occt-bo/src/exact/round.rs)：支援軸對齊方盒與徑向完全位於盒內、軸向凸出頂面和／或底面的圓柱 `Fuse`（雙向操作數皆可），維持解析 `Plane`、`Cylinder`、共用接縫邊與水密外殼。 | PASS |
 | 測試與 OCP 交叉驗證 | [wave22_boss.rs](crates/occt-rs/tests/wave22_boss.rs) 驗證單面／雙面凸台與雙向操作數、拓撲封閉、STEP 保留 `CYLINDRICAL_SURFACE` 並通過往返水密與體積檢查，以及凸出圓柱的 `Cut`／`Common` 保持精確。新增案例至 [verify_ocp_interop.py](scripts/verify_ocp_interop.py)（`box-fuse-top`、`box-fuse-bottom`、`box-fuse-both`、`top-fuse-box`），完整腳本 exit `0`。 | PASS |
 | 工作區 | `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` 全數通過；README 更新精確布林能力。 | PASS |
+
+## Wave 23
+
+基準 `2671ef6`。Windows x86-64 MSVC、Intel Core i7-11800H、rustc 1.95.0。
+
+| 目標 | 觀察與證據 | 狀態 |
+| --- | --- | --- |
+| 縫合方向一致化與診斷 | [sewing.rs](crates/occt-topo/src/sewing.rs) 僅對非退化邊追蹤面與邊的合成方向（段階邊組成二部圖），以廣度優先逐連通分量翻轉殼層面參照方向（`Oriented<Face>`）使共用邊方向相反且不變更原輸入面，並回傳 `flipped_faces`、`non_manifold_edges`、`inconsistent_edges`；非定向閉環不會再被誤判為封閉流形。 | PASS |
+| 回歸測試 | 新增 [wave23_sewing.rs](crates/occt-rs/tests/wave23_sewing.rs) 驗證反置單一盒面會被翻正且外殼體積維持正向 `+8`、三面共邊回報 `non_manifold_edges == 1`、Möbius 三角剖分回報 `inconsistent_edges == 1` 與正確自由邊數。 | PASS |
+| 工作區 | `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` 全數通過；README 更新 `occt-topo` 能力說明。 | PASS |

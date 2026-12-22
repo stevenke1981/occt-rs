@@ -1,13 +1,15 @@
 //! Face sewing (`BRepBuilderAPI_Sewing`) and deep topological solid cloning (`BRepBuilderAPI_Copy`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 
-use occt_core::{KernelError, KernelResult};
+use occt_core::{KernelError, KernelResult, Surface};
 use occt_math::{Point3, Tolerance};
 
 use crate::store::BRepStore;
 use crate::types::{
-    Edge, EdgeId, Face, FaceId, Oriented, Shell, ShellId, Solid, SolidId, VertexId, Wire, WireId,
+    Edge, EdgeId, Face, FaceId, Orientation, Oriented, Shell, ShellId, Solid, SolidId, VertexId,
+    Wire, WireId,
 };
 
 struct CanonicalEdge {
@@ -27,6 +29,21 @@ pub struct SewResult {
     pub welded_vertices: usize,
     pub merged_edges: usize,
     pub free_edges: usize,
+    /// Canonical edges referenced by more than two face-edge occurrences.
+    pub non_manifold_edges: usize,
+    /// Faces whose orientation was reversed to make shared edge uses opposite.
+    pub flipped_faces: usize,
+    /// Shared two-face edges that remain same-sense after orientation propagation
+    /// (for example, a non-orientable cycle).
+    pub inconsistent_edges: usize,
+}
+
+struct PendingFace {
+    surface: Arc<dyn Surface>,
+    outer_wire: WireId,
+    inner_wires: Vec<WireId>,
+    orientation: Orientation,
+    tolerance: f64,
 }
 
 /// Welds coincident vertices and merges duplicate shared edges across `face_ids`,
@@ -58,12 +75,16 @@ pub fn sew_faces(
 
     let mut new_faces = Vec::with_capacity(face_ids.len());
     let mut edge_use_count: HashMap<EdgeId, usize> = HashMap::new();
+    let mut edge_uses: HashMap<EdgeId, Vec<(usize, Orientation)>> = HashMap::new();
 
     for &fid in face_ids {
         let face = store.face(fid)?.clone();
+        let face_index = new_faces.len();
         let new_outer = sew_wire(
             store,
             face.outer_wire,
+            face.orientation,
+            face_index,
             eps_sq,
             inv_cell_width,
             &mut v_cells,
@@ -73,12 +94,15 @@ pub fn sew_faces(
             &mut e_remap,
             &mut merged_edges,
             &mut edge_use_count,
+            &mut edge_uses,
         )?;
         let mut new_inners = Vec::with_capacity(face.inner_wires.len());
         for iw in face.inner_wires {
             new_inners.push(sew_wire(
                 store,
                 iw,
+                face.orientation,
+                face_index,
                 eps_sq,
                 inv_cell_width,
                 &mut v_cells,
@@ -88,22 +112,43 @@ pub fn sew_faces(
                 &mut e_remap,
                 &mut merged_edges,
                 &mut edge_use_count,
+                &mut edge_uses,
             )?);
         }
-        let new_fid = store.add_face(Face {
+        new_faces.push(PendingFace {
             surface: face.surface,
             outer_wire: new_outer,
             inner_wires: new_inners,
             orientation: face.orientation,
             tolerance: face.tolerance.max(eps),
         });
-        new_faces.push(Oriented::forward(new_fid));
     }
 
     let free_edges = edge_use_count.values().filter(|&&c| c == 1).count();
-    let non_manifold = edge_use_count.values().filter(|&&c| c > 2).count();
-    let is_closed_manifold = free_edges == 0 && non_manifold == 0;
-    let shell = store.add_shell(Shell::new(new_faces, is_closed_manifold));
+    let non_manifold_edges = edge_use_count.values().filter(|&&c| c > 2).count();
+    let (flips, flipped_faces, inconsistent_edges) =
+        propagate_consistent_orientation(new_faces.len(), &edge_uses);
+    let oriented_faces = new_faces
+        .into_iter()
+        .enumerate()
+        .map(|(index, face)| {
+            let fid = store.add_face(Face {
+                surface: face.surface,
+                outer_wire: face.outer_wire,
+                inner_wires: face.inner_wires,
+                orientation: face.orientation,
+                tolerance: face.tolerance,
+            });
+            let orientation = if flips[index] {
+                Orientation::Reversed
+            } else {
+                Orientation::Forward
+            };
+            Oriented::new(fid, orientation)
+        })
+        .collect();
+    let is_closed_manifold = free_edges == 0 && non_manifold_edges == 0 && inconsistent_edges == 0;
+    let shell = store.add_shell(Shell::new(oriented_faces, is_closed_manifold));
 
     Ok(SewResult {
         shell,
@@ -111,6 +156,9 @@ pub fn sew_faces(
         welded_vertices,
         merged_edges,
         free_edges,
+        non_manifold_edges,
+        flipped_faces,
+        inconsistent_edges,
     })
 }
 
@@ -143,6 +191,8 @@ pub fn clone_solid(store: &mut BRepStore, solid_id: SolidId) -> KernelResult<Sol
 fn sew_wire(
     store: &mut BRepStore,
     wire_id: WireId,
+    face_orientation: Orientation,
+    face_index: usize,
     eps_sq: f64,
     inv_cell_width: f64,
     v_cells: &mut HashMap<[i64; 3], Vec<(Point3, VertexId)>>,
@@ -152,6 +202,7 @@ fn sew_wire(
     e_remap: &mut HashMap<EdgeId, (EdgeId, bool)>,
     merged_edges: &mut usize,
     edge_use_count: &mut HashMap<EdgeId, usize>,
+    edge_uses: &mut HashMap<EdgeId, Vec<(usize, Orientation)>>,
 ) -> KernelResult<WireId> {
     let wire = store.wire(wire_id)?.clone();
     let mut new_edges = Vec::with_capacity(wire.edges.len());
@@ -245,10 +296,76 @@ fn sew_wire(
             oe.orientation
         };
         *edge_use_count.entry(canonical_e).or_insert(0) += 1;
+        if !store.edge(oe.id)?.is_degenerated {
+            edge_uses
+                .entry(canonical_e)
+                .or_default()
+                .push((face_index, orient.compose(face_orientation)));
+        }
         new_edges.push(Oriented::new(canonical_e, orient));
     }
 
     Ok(store.add_wire(Wire::new(new_edges, wire.is_closed)))
+}
+
+/// Makes each two-face shared edge use opposite directions by flipping whole faces
+/// along connected components. Returns `(flipped_faces, inconsistent_edges)`.
+fn propagate_consistent_orientation(
+    count: usize,
+    edge_uses: &HashMap<EdgeId, Vec<(usize, Orientation)>>,
+) -> (Vec<bool>, usize, usize) {
+    let mut adjacency: Vec<Vec<(usize, bool)>> = vec![Vec::new(); count];
+    for uses in edge_uses.values() {
+        if uses.len() != 2 || uses[0].0 == uses[1].0 {
+            continue;
+        }
+        let (left, left_dir) = uses[0];
+        let (right, right_dir) = uses[1];
+        // Opposite edge directions need equal flip flags; same directions need one flip.
+        let parity = left_dir == right_dir;
+        adjacency[left].push((right, parity));
+        adjacency[right].push((left, parity));
+    }
+    let mut flips: Vec<Option<bool>> = vec![None; count];
+    for root in 0..count {
+        if flips[root].is_some() {
+            continue;
+        }
+        flips[root] = Some(false);
+        let mut queue = VecDeque::from([root]);
+        while let Some(current) = queue.pop_front() {
+            let current_flip = flips[current].unwrap_or(false);
+            for &(next, parity) in &adjacency[current] {
+                let required = current_flip ^ parity;
+                if flips[next].is_none() {
+                    flips[next] = Some(required);
+                    queue.push_back(next);
+                }
+            }
+        }
+    }
+    let flips: Vec<bool> = flips
+        .into_iter()
+        .map(|flip| flip.unwrap_or(false))
+        .collect();
+    let flipped_faces = flips.iter().filter(|&&flip| flip).count();
+    let mut inconsistent_edges = 0usize;
+    for uses in edge_uses.values() {
+        if uses.len() != 2 || uses[0].0 == uses[1].0 {
+            continue;
+        }
+        let resolved = |index: usize, direction: Orientation| {
+            if flips[index] {
+                direction.flip()
+            } else {
+                direction
+            }
+        };
+        if resolved(uses[0].0, uses[0].1) == resolved(uses[1].0, uses[1].1) {
+            inconsistent_edges += 1;
+        }
+    }
+    (flips, flipped_faces, inconsistent_edges)
 }
 
 fn weld_vertex(
