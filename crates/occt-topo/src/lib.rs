@@ -4,7 +4,10 @@
 //! transforms, and Euler/manifold validation replacing Open CASCADE `TKBRep` and `BRepCheck_*`.
 
 pub mod assembly;
+pub mod boundary;
 mod convex;
+mod copy;
+mod curve_match;
 pub mod explore;
 pub mod heal;
 pub mod pattern;
@@ -16,11 +19,13 @@ pub mod types;
 pub mod validate;
 
 pub use assembly::{Assembly, AssemblyInstance, AssemblyNode, ColorRgb};
+pub use boundary::{FreeBoundary, free_boundaries};
 pub use convex::sew_convex_solid;
+pub use copy::clone_solid;
 pub use explore::{TopExp, make_planar_face, make_polygon_wire, solid_optimal_bbox};
 pub use heal::{HealOptions, HealShellResult, HealSolidResult, heal_shell, heal_solid};
 pub use pattern::{circular_pattern, linear_pattern, mirror_solid};
-pub use sewing::{SewResult, clone_solid, sew_faces};
+pub use sewing::{SewOptions, SewResult, sew_faces, sew_faces_with};
 pub use store::BRepStore;
 pub use tolerance::{ToleranceStats, analyze_solid_tolerance, limit_solid_tolerance};
 pub use transform::{reverse_shell_orientation, transform_solid};
