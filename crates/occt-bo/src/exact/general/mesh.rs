@@ -208,24 +208,31 @@ fn spacing(surf: &Surf, loops: &[Vec<Node>], params: TessellationParams) -> ([f6
     match surf.kind {
         Kind::Plane => ([1.0, 1.0], [0.0, 0.0]),
         Kind::Nurbs(ref n) => {
-            // Cells follow the turning of the normal along the middle isolines.
-            let mid = [0.5 * (n.lo[0] + n.hi[0]), 0.5 * (n.lo[1] + n.hi[1])];
+            // Cells follow the turning of the normal along isolines. One is
+            // not enough: along the crest of a revolved profile the normal
+            // does not turn at all.
             let step = |k: usize| {
                 let span = n.hi[k] - n.lo[k];
-                let (mut turn, mut length) = (0.0, 0.0);
-                for i in 0..32 {
+                let (mut turn, mut length) = (0.0_f64, 0.0_f64);
+                for across in [0.07, 0.29, 0.5, 0.71, 0.93] {
+                    let other = n.lo[1 - k] + (n.hi[1 - k] - n.lo[1 - k]) * across;
                     let at = |i: usize| {
-                        let mut q = mid;
+                        let mut q = [other; 2];
                         q[k] = n.lo[k] + span * (i as f64 + 0.01) / 32.02;
                         q
                     };
-                    let (a, b) = (at(i), at(i + 1));
-                    turn += n
-                        .normal(a[0], a[1])
-                        .dot(n.normal(b[0], b[1]))
-                        .clamp(-1.0, 1.0)
-                        .acos();
-                    length += n.point(a[0], a[1]).distance(n.point(b[0], b[1]));
+                    let (mut along, mut way) = (0.0, 0.0);
+                    for i in 0..32 {
+                        let (a, b) = (at(i), at(i + 1));
+                        along += n
+                            .normal(a[0], a[1])
+                            .dot(n.normal(b[0], b[1]))
+                            .clamp(-1.0, 1.0)
+                            .acos();
+                        way += n.point(a[0], a[1]).distance(n.point(b[0], b[1]));
+                    }
+                    turn = turn.max(along);
+                    length = length.max(way);
                 }
                 let cells = (turn / angle(0.25 * n.size)).ceil().clamp(8.0, 256.0);
                 (span / cells, length.max(1e-6) / span)
