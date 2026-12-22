@@ -136,9 +136,9 @@ fn split(surf: &Surf, center: Point3, u: f64, a: f64, b: f64, count: usize) -> [
         let from = a + (b - a) * i as f64 / count as f64;
         let to = a + (b - a) * (i + 1) as f64 / count as f64;
         let part = gauss(from, to, &mut |w| {
-            let (su, sv) = surf.d1(u, w);
+            let (at, su, sv) = surf.point_d1(u, w);
             let n = su.cross(sv);
-            [(surf.point(u, w) - center).dot(n) / 3.0, n.norm()]
+            [(at - center).dot(n) / 3.0, n.norm()]
         });
         sum[0] += part[0];
         sum[1] += part[1];

@@ -168,6 +168,14 @@ impl Surf {
         }
     }
 
+    pub fn point_d1(&self, u: f64, v: f64) -> (Point3, Vec3, Vec3) {
+        if let Kind::Nurbs(n) = &self.kind {
+            return n.point_d1(u, v);
+        }
+        let (su, sv) = self.d1(u, v);
+        (self.point(u, v), su, sv)
+    }
+
     pub fn d1(&self, u: f64, v: f64) -> (Vec3, Vec3) {
         let f = &self.frame;
         let z = f.z_dir.as_vec();

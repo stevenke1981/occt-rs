@@ -13,6 +13,7 @@ use super::unsupported;
 #[derive(Debug)]
 pub(super) struct Nurbs {
     pub surface: Arc<dyn Surface>,
+    spline: Arc<BSplineSurface>,
     pub data: NurbsSurfaceData,
     pub lo: [f64; 2],
     pub hi: [f64; 2],
@@ -36,7 +37,7 @@ impl Nurbs {
             bbox.expand_point(p);
         }
         let size = bbox.max.distance(bbox.min);
-        let surface: Arc<dyn Surface> = Arc::new(BSplineSurface::new(
+        let spline = Arc::new(BSplineSurface::new(
             data.degree_u,
             data.degree_v,
             data.knots_u.clone(),
@@ -44,6 +45,7 @@ impl Nurbs {
             data.control_grid.clone(),
             data.weights.clone(),
         )?);
+        let surface: Arc<dyn Surface> = spline.clone();
         // The data's own parameters: the source surface may count differently.
         let domain = surface.domain();
         let lo = [domain.u.start, domain.v.start];
@@ -97,6 +99,8 @@ impl Nurbs {
         }
         Ok(Self {
             surface,
+
+            spline,
             data,
             lo,
             hi,
@@ -125,6 +129,11 @@ impl Nurbs {
     pub fn point(&self, u: f64, v: f64) -> Point3 {
         let q = self.wrap([u, v]);
         self.surface.point(q[0], q[1])
+    }
+
+    pub fn point_d1(&self, u: f64, v: f64) -> (Point3, Vec3, Vec3) {
+        let q = self.wrap([u, v]);
+        self.spline.point_d1(q[0], q[1])
     }
 
     pub fn d1(&self, u: f64, v: f64) -> (Vec3, Vec3) {
@@ -156,14 +165,15 @@ impl Nurbs {
 
     /// Damped Gauss-Newton descent on the squared distance to `p`.
     fn descend(&self, p: Point3, mut q: [f64; 2]) -> ([f64; 2], f64) {
-        let mut value = self.point(q[0], q[1]).distance_squared(p);
+        let mut at = self.point(q[0], q[1]);
+        let mut value = at.distance_squared(p);
         let mut lambda = 1e-8;
         for _ in 0..60 {
             if value < 1e-22 {
                 break;
             }
             let (su, sv) = self.d1(q[0], q[1]);
-            let r = self.point(q[0], q[1]) - p;
+            let r = at - p;
             let (a, b, c) = (su.dot(su), su.dot(sv), sv.dot(sv));
             let (g, h) = (su.dot(r), sv.dot(r));
             let damp = lambda * (a + c).max(1e-12);
@@ -177,10 +187,11 @@ impl Nurbs {
             if (next[0] - q[0]).abs() + (next[1] - q[1]).abs() < 1e-13 {
                 break;
             }
-            let trial = self.point(next[0], next[1]).distance_squared(p);
+            let there = self.point(next[0], next[1]);
+            let trial = there.distance_squared(p);
             if trial < value {
                 let done = value - trial < 1e-16 * value;
-                (q, value) = (next, trial);
+                (q, at, value) = (next, there, trial);
                 lambda *= 0.2;
                 if done {
                     break;
@@ -204,29 +215,39 @@ impl Nurbs {
                 return found;
             }
         }
-        let mut ranked: Vec<(f64, [f64; 2])> = self
-            .seeds
-            .iter()
-            .map(|&(q, s)| (s.distance_squared(p), q))
-            .collect();
-        ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
         // Neighbouring seeds fall into the same valley, so start from seeds
         // that are apart in the parameters.
         let apart = |a: [f64; 2], b: [f64; 2]| {
             (0..2).any(|k| (a[k] - b[k]).abs() > 0.12 * (self.hi[k] - self.lo[k]))
         };
+        let distances: Vec<f64> = self
+            .seeds
+            .iter()
+            .map(|&(_, s)| s.distance_squared(p))
+            .collect();
         let mut out = ([0.0; 2], f64::INFINITY);
         let mut tried: Vec<[f64; 2]> = Vec::new();
-        for (_, q) in ranked {
-            if tried.iter().all(|&t| apart(t, q)) {
-                tried.push(q);
-                let found = self.descend(p, q);
-                if found.1 < out.1 {
-                    out = found;
-                }
-                if out.1 < 1e-9 || tried.len() == 8 {
-                    break;
-                }
+        // Picking the nearest remaining seed each time beats sorting them all:
+        // the first start usually reaches the point.
+        while tried.len() < 8 {
+            let next = self
+                .seeds
+                .iter()
+                .zip(&distances)
+                .filter(|((q, _), d)| {
+                    tried.iter().all(|&t| apart(t, *q)) && d.total_cmp(&f64::INFINITY).is_lt()
+                })
+                .min_by(|a, b| a.1.total_cmp(b.1));
+            let Some((&(q, _), _)) = next else {
+                break;
+            };
+            tried.push(q);
+            let found = self.descend(p, q);
+            if found.1 < out.1 {
+                out = found;
+            }
+            if out.1 < 1e-9 {
+                break;
             }
         }
         out
