@@ -143,10 +143,16 @@ fn spline_extrusion_is_drilled_and_exported() {
 }
 
 #[test]
-fn revolved_spline_is_cut_and_exported() {
+fn revolved_spline_is_exported() {
+    let mut set = load("revolved_box_a.step");
+    write_shapes(&mut set, 0..1, Format::Step, StepProtocol::Ap214).expect("STEP");
+}
+
+#[test]
+#[ignore = "about a minute in debug; run with --release -- --ignored"]
+fn revolved_spline_is_cut() {
     let mut set = load("revolved_box_a.step");
     let before = report(&mut set).expect("report").volume;
-    write_shapes(&mut set, 0..1, Format::Step, StepProtocol::Ap214).expect("STEP");
     let (n, above, _) = volume("revolved_box_a.step", "revolved_box_b.step", BooleanOp::Cut);
     let (_, inside, _) = volume(
         "revolved_box_a.step",
@@ -212,6 +218,30 @@ fn loose_iges_faces_sew_into_a_solid() {
     );
     let error = sew(&mut set, 1e-6).expect_err("a solid cannot be sewn");
     assert!(matches!(error, KernelError::UnsupportedOperation { .. }));
+}
+
+#[test]
+fn brep_is_read_written_and_combined() {
+    let mut set = load("box_box_a.step");
+    let text = write_shapes(&mut set, 0..1, Format::Brep, StepProtocol::Ap214).expect("BREP");
+    let mut set = load_bytes(text.as_bytes(), None).expect("reload");
+    assert_eq!(set.format, Format::Brep);
+    close(report(&mut set).expect("report").volume, 3200.0, "volume");
+    let text = std::fs::read(data("box_box_b.step")).expect("operand");
+    let right = set.append_bytes(&text, None).expect("append");
+    let out = combine(&mut set, 0..1, right.clone(), BooleanOp::Common).expect("common");
+    close(out.volume, 12.0 * 10.0 * 6.0, "common");
+    let found = section(&mut set, 0..1, right).expect("section");
+    close(found.length, 56.0, "section");
+}
+
+#[test]
+fn brep_spline_prism_round_trips() {
+    let mut set = load("spline_prism_a.step");
+    let before = report(&mut set).expect("report").volume;
+    let text = write_shapes(&mut set, 0..1, Format::Brep, StepProtocol::Ap214).expect("BREP");
+    let mut set = load_bytes(text.as_bytes(), None).expect("reload");
+    close(report(&mut set).expect("report").volume, before, "volume");
 }
 
 #[test]

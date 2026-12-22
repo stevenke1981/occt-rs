@@ -98,12 +98,10 @@ pub fn write_shapes(
     if parts.is_empty() || parts.end > set.parts.len() {
         return Err(unsupported("nothing to write"));
     }
-    if format != Format::Brep {
-        for index in parts.clone() {
-            if let Body::Solid(id) = set.parts[index].body {
-                if let Some(copy) = canonical::solid(&mut set.store, id)? {
-                    set.parts[index].body = Body::Solid(copy);
-                }
+    for index in parts.clone() {
+        if let Body::Solid(id) = set.parts[index].body {
+            if let Some(copy) = canonical::solid(&mut set.store, id)? {
+                set.parts[index].body = Body::Solid(copy);
             }
         }
     }

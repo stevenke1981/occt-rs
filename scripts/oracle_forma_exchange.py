@@ -1,6 +1,6 @@
 """Oracle for the `occt-exchange` CLI against Open CASCADE (OCP 7.9).
 
-Writes operand pairs with OCCT (STEP and IGES), runs section/cut/add/intersect
+Writes operand pairs with OCCT (STEP, IGES and BREP), runs section/cut/add/intersect
 through both kernels, reads our result files back with OCCT and compares
 validity, solid count, volume, area and section length.
 
@@ -19,6 +19,7 @@ from OCP.BRep import BRep_Builder
 from OCP.BRepAdaptor import BRepAdaptor_Surface
 from OCP.GeomAbs import GeomAbs_SurfaceType
 from OCP.BRepBndLib import BRepBndLib
+from OCP.BRepTools import BRepTools
 from OCP.BRepAlgoAPI import (BRepAlgoAPI_Common, BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse,
                              BRepAlgoAPI_Section)
 from OCP.BRepBuilderAPI import (BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace,
@@ -48,7 +49,7 @@ from OCP.TColgp import TColgp_Array1OfPnt
 from OCP.TColStd import TColStd_Array1OfInteger, TColStd_Array1OfReal
 from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_SOLID
 from OCP.TopExp import TopExp_Explorer
-from OCP.TopoDS import TopoDS, TopoDS_Compound
+from OCP.TopoDS import TopoDS, TopoDS_Compound, TopoDS_Shape
 from OCP.gp import gp_Ax1, gp_Ax2, gp_Circ, gp_Dir, gp_Pnt, gp_Trsf, gp_Vec
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -170,6 +171,16 @@ def cases():
         ("iges_spheres", "iges", sphere((0, 0, 0), 6), sphere((5, 2, 1), 4), every),
         ("iges_nurbs", "iges", nurbs(cylinder((0, 0, 0), 5, 12)), box(-8, -8, 3, 16, 16, 4),
          every),
+        ("brep_drill", "brep", base(), cylinder((10, 8, -2), 3, 14), every),
+        ("brep_cyl_cyl", "brep", cylinder((0, 0, -10), 5, 20),
+         cylinder((-10, 0, 0), 3, 20, (1, 0, 0)), every),
+        ("brep_multi", "brep", compound(box(0, 0, 0, 10, 10, 6), box(20, 0, 0, 10, 10, 6)),
+         compound(cylinder((5, 5, -2), 3, 10), cylinder((25, 5, 3), 2, 8)), every),
+        ("brep_fillet", "brep", filleted(base(), 2), cylinder((10, 8, -2), 3, 14), every),
+        ("brep_sphere", "brep", base(), sphere((20, 16, 10), 6), every),
+        ("brep_nurbs", "brep", nurbs(cylinder((0, 0, 0), 5, 12)), box(-8, -8, 3, 16, 16, 4),
+         every),
+        ("brep_spline", "brep", spline_prism(), cylinder((8, 3, -3), 2.5, 20), every),
     ]
 
 
@@ -220,8 +231,13 @@ def write_assembly(path):
     assert writer.Write(str(path)) == IFSelect_RetDone
 
 
+SUFFIX = {"step": ".step", "iges": ".igs", "brep": ".brep"}
+
+
 def write(shape, path, kind):
-    if kind == "step":
+    if kind == "brep":
+        assert BRepTools.Write_s(shape, str(path))
+    elif kind == "step":
         writer = STEPControl_Writer()
         assert writer.Transfer(shape, STEPControl_AsIs) == IFSelect_RetDone
         assert writer.Write(str(path)) == IFSelect_RetDone
@@ -241,6 +257,10 @@ def write_faces(shape, path):
 
 
 def read(path):
+    if path.suffix == ".brep":
+        shape = TopoDS_Shape()
+        assert BRepTools.Read_s(shape, str(path), BRep_Builder()), f"OCCT cannot read {path}"
+        return shape
     reader = STEPControl_Reader() if path.suffix == ".step" else IGESControl_Reader()
     assert reader.ReadFile(str(path)) == IFSelect_RetDone, f"OCCT cannot read {path}"
     reader.TransferRoots()
@@ -328,12 +348,13 @@ def check_info_and_convert(exe, path, work, rows):
                  f"f={got['faces']} V={got['volume']:.8g} box={box_error:.1e}",
                  f"n={expected['solids']} f={faces} V={expected['volume']:.8g}", error))
     failures = 0 if ok else 1
-    for suffix, extra in ((".step", ("--protocol", "ap242")), (".step", ("--protocol", "ap203")),
-                          (".igs", ())):
-        out = work / f"{path.stem}_{(extra or ('', 'iges'))[1]}{suffix}"
+    for target, suffix, extra in (("ap242", ".step", ("--protocol", "ap242")),
+                                  ("ap203", ".step", ("--protocol", "ap203")),
+                                  ("iges", ".igs", ()), ("brep", ".brep", ())):
+        out = work / f"{path.stem}_{path.suffix[1:]}_{target}{suffix}"
         out.unlink(missing_ok=True)
         code, got = run_cli(exe, "convert", path, out, *extra)
-        label = "to " + out.name.rsplit("_", 1)[1]
+        label = "to " + target
         if code:
             refused = got["error"].get("kind") == "unsupported"
             rows.append((path.name, label, ("ERROR " if refused else "MISMATCH ")
@@ -357,12 +378,16 @@ def check_info_and_convert(exe, path, work, rows):
 def check_sew(exe, work, rows):
     """Six loose faces of a box and of a capped cylinder, sewn into solids."""
     failures = 0
-    for name, shape in (("sew_box", box(0, 0, 0, 7, 5, 3)),
-                        ("sew_cyl", cylinder((1, 2, 3), 4, 6))):
+    solids = (("sew_box", box(0, 0, 0, 7, 5, 3)), ("sew_cyl", cylinder((1, 2, 3), 4, 6)))
+    for (name, shape), kind in [(s, k) for s in solids for k in ("iges", "brep")]:
+        name = f"{name}_{kind}"
         inputs = []
         for i, face in enumerate(children(shape, TopAbs_FACE)):
-            path = work / f"{name}_{i}.igs"
-            write_faces(face, path)
+            path = work / f"{name}_{i}{SUFFIX[kind]}"
+            if kind == "iges":
+                write_faces(face, path)
+            else:
+                write(face, path, kind)
             inputs.append(path)
         out = work / f"{name}.step"
         out.unlink(missing_ok=True)
@@ -394,7 +419,7 @@ def main():
     for name, kind, shape_a, shape_b, modes in cases():
         if args.only and name not in args.only.split(","):
             continue
-        suffix = ".step" if kind == "step" else ".igs"
+        suffix = SUFFIX[kind]
         pa, pb = work / f"{name}_a{suffix}", work / f"{name}_b{suffix}"
         write(shape_a, pa, kind)
         write(shape_b, pb, kind)

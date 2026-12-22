@@ -205,11 +205,12 @@ impl ShapeSet {
                 }
             }
             Format::Brep => {
-                let (solids, shells) = brep::read(text, &mut self.store)?;
-                for id in solids {
+                let shapes = brep::read(text, &mut self.store)?;
+                self.skipped += shapes.skipped;
+                for id in shapes.solids {
                     push(self, Body::Solid(id), String::new());
                 }
-                for id in shells {
+                for id in shapes.shells {
                     push(self, Body::Shell(id), String::new());
                 }
             }
