@@ -319,9 +319,15 @@ impl StepEmitter {
             refs.push(format!("#{oe_id}"));
         }
         if refs.is_empty() {
-            return Err(KernelError::InvalidTopology {
-                detail: format!("wire {wid:?} has no non-degenerate edges for STEP export"),
-            });
+            // A loop that is only a pole or an apex, as on a whole sphere.
+            let edge = wire
+                .edges
+                .first()
+                .ok_or_else(|| KernelError::InvalidTopology {
+                    detail: format!("wire {wid:?} has no edges for STEP export"),
+                })?;
+            let vertex = self.vertex_point(store, store.edge(edge.id)?.start)?;
+            return Ok(self.emit(&format!("VERTEX_LOOP('',#{vertex})")));
         }
         Ok(self.emit(&format!("EDGE_LOOP('',({}))", refs.join(","))))
     }

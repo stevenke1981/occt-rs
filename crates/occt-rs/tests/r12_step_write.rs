@@ -138,3 +138,30 @@ fn each_protocol_has_its_product_structure() -> KernelResult<()> {
     }
     Ok(())
 }
+
+#[test]
+fn a_spherical_cavity_is_written_again() -> KernelResult<()> {
+    // A cylinder of radius 5 and height 10 with a ball of radius 3 cut out.
+    let expected = std::f64::consts::PI * (250.0 - 36.0);
+    let data = include_bytes!("r12_data/occt_sphere_void.step");
+    let mut set = occt_rs::exchange::load_bytes(data, None)?;
+    let solid = match set.parts[0].body {
+        occt_rs::exchange::Body::Solid(id) => id,
+        other => panic!("{other:?}"),
+    };
+    let text = occt_rs::io::write_step_solid(&set.store, solid, "hollow")?;
+    assert!(
+        text.contains("VERTEX_LOOP"),
+        "the cavity is one face without edges"
+    );
+    let again = occt_rs::exchange::load_bytes(text.as_bytes(), None)?;
+    set = again;
+    let report = occt_rs::exchange::report(&mut set)?;
+    assert!(report.valid, "{:?}", report.bodies);
+    assert!(
+        (report.volume - expected).abs() < 1e-9 * expected,
+        "{} != {expected}",
+        report.volume
+    );
+    Ok(())
+}
