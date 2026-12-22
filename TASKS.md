@@ -320,3 +320,37 @@ Rust 1.95.0 release，基準與本次版本各預熱一次後，交替執行 7 �
 | 拓撲修復與修復 | 新增 [heal.rs](crates/occt-topo/src/heal.rs)：`heal_shell` 與 `heal_solid` 以 `HealOptions` 控制縫合公差、移除焊接後端點重合的塌縮邊、修復面方向、選擇性夾限頂點／邊／面公差，並回報自由邊、非流形邊與方向不一致邊。`heal_solid` 逐殼層修復以保留內腔 `inner_shells`，且不改動原輸入幾何；[tolerance.rs](crates/occt-topo/src/tolerance.rs) 新增殼層級公差夾限輔助函式。 | PASS |
 | 回歸測試 | 新增 [wave24_heal.rs](crates/occt-rs/tests/wave24_heal.rs) 驗證小裂縫焊接、塌縮邊移除、破損方向盒面修復與公差夾限、含內腔空心盒的雙殼層保留與體積不變，以及非法選項拒絕。 | PASS |
 | 工作區 | `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` 全數通過；README 更新 `occt-topo` 修復能力。 | PASS |
+
+## Wave 25
+
+基準 `2135e1e`。Windows x86-64 MSVC、Intel Core i7-11800H、rustc 1.95.0。
+
+| 目標 | 觀察與證據 | 狀態 |
+| --- | --- | --- |
+| STEP 協定模型與標頭 | 新增 `StepProtocol`（`Ap203`、`Ap214`、`Ap242`）及 `FromStr`／`Display`／`Default`，提供各協定的 `FILE_SCHEMA`、`APPLICATION_CONTEXT`、`APPLICATION_PROTOCOL_DEFINITION` 名稱與年份；`StepDocument` 新增 `file_schema` 並可透過 `protocol()` 辨識來源協定。抽出共用 `write_step_header`，統一所有 STEP 寫入器的標頭格式並保留單引號轉義。 | PASS |
+| 全 writer 協定傳遞 | `StepEmitter` 改為 `with_protocol` 並傳遞至 analytic B-Rep、assembly／attributes、NURBS 曲線／曲面、trimmed NURBS 與 faceted mesh；所有既有 API 維持預設 AP214，新增 `*_with_protocol` 變體。`occt-io` 匯出全部新 API。 | PASS |
+| CLI `--protocol` | `convert`、`boolean` 與各 primitive／model 建構命令支援 `--protocol ap203|ap214|ap242`，驗證未知協定、非 STEP 輸出搭配 `--protocol`，並在 usage 中說明。 | PASS |
+| 回歸測試與 OCP 交叉驗證 | 新增 [wave25_step_protocols.rs](crates/occt-rs/tests/wave25_step_protocols.rs) 4 項測試，驗證協定別名／schema 辨識、三協定 analytic 與 faceted 匯出讀回、assembly 單位往返、CLI `convert`／`boolean`／primitive `--protocol` 與錯誤拒絕。[verify_ocp_interop.py](scripts/verify_ocp_interop.py) 新增 `check_protocols`，以 OCP 讀取三協定輸出並檢查單位轉換、BRepCheck 與體積／面積／質心，完整腳本 exit `0`。 | PASS |
+| 工作區 | `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` 全數通過；README 更新 STEP 協定說明。 | PASS |
+
+## Wave 26
+
+基準 `4ef8f41`。Windows x86-64 MSVC、Intel Core i7-11800H、rustc 1.95.0。
+
+| 目標 | 觀察與證據 | 狀態 |
+| --- | --- | --- |
+| STEP B-spline 家族相容性 | [step_nurbs.rs](crates/occt-io/src/step_nurbs.rs) 新增支援 `BEZIER_CURVE`、`QUASI_UNIFORM_CURVE`、`UNIFORM_CURVE`、`BEZIER_SURFACE`、`QUASI_UNIFORM_SURFACE`、`UNIFORM_SURFACE`（含獨立實體與 `RATIONAL_B_SPLINE_*` 複合實體），自動推導標準分段 Bézier／clamped 準均勻／非 clamped 均勻節點向量。 | PASS |
+| 解析器強健性 | `extract_complex_parts` 改為引號安全（處理字串內的括號與 `''` 跳脫）；`load_points` 驗證實體類型必須為 `CARTESIAN_POINT`；複合有理實體驗證權重陣列與控制點維度相符。 | PASS |
+| 回歸測試 | 新增 [wave26_step_bspline.rs](crates/occt-rs/tests/wave26_step_bspline.rs) 4 項測試，涵蓋 AP203／AP214／AP242 標頭下的單段／雙段 Bézier、準均勻、均勻曲線與曲面、有理複合實體引號括號名稱及無效定義拒絕。 | PASS |
+| 工作區 | `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` 全數通過。 | PASS |
+
+## Wave 27
+
+基準 `d1cc943`。Windows x86-64 MSVC、Intel Core i7-11800H、rustc 1.95.0。
+
+| 目標 | 觀察與證據 | 狀態 |
+| --- | --- | --- |
+| 雙曲面 UV p-curve 追蹤與週期展開 | [surface_intersect.rs](crates/occt-geom/src/surface_intersect.rs) 在 `SurfaceIntersectionBranch` 新增與 `points` 一一對齊的 `uv1` 與 `uv2`，於雙向行進與閉環拼接時對週期性曲面（`u`/`v`）進行接縫展開（unwrap），消除 `0 ↔ 2π` 跳躍。 | PASS |
+| 2D/3D 同步 B-spline 擬合 | [intersection_curve.rs](crates/occt-geom/src/intersection_curve.rs) 新增 `SurfacePcurveFit`、`SurfaceIntersectionFullFit`、`fit_intersection_pcurve` 與 `fit_intersection_branch_with_pcurves`，並以 chord-length 參數評估 UV 誤差與曲面 3D 回投誤差（`max_surface_deviation`）。 | PASS |
+| 回歸測試 | 新增 [wave27_intersection_pcurves.rs](crates/occt-rs/tests/wave27_intersection_pcurves.rs) 3 項測試，驗證圓柱－球面雙閉環（無週期跳躍、兩條 p-curve 與 3D 曲線一致、誤差 `< 1e-3`）、B-spline 穹頂－平面交線雙 p-curve 擬合及無效輸入拒絕。同步更新 `wave21_intersection_curve.rs`。 | PASS |
+| 工作區 | `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` 全數通過。 | PASS |

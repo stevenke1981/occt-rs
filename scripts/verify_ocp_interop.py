@@ -366,6 +366,42 @@ def check_exchange(tmp):
     print("PASS inch parent, 90 degree rotation, millimetre pin and mass properties")
 
 
+def check_protocols(tmp):
+    from OCP.BRepCheck import BRepCheck_Analyzer
+    from OCP.IFSelect import IFSelect_RetDone
+    from OCP.STEPControl import STEPControl_Reader
+
+    base = tmp / "protocol_base.step"
+    cli("box", "2", "3", "4", str(base))
+    expected_properties = (24.0, 52.0, 1.0, 1.5, 2.0)
+    schemas = {
+        "ap203": ("CONFIG_CONTROL_DESIGN", "configuration controlled 3d designs"),
+        "ap214": ("AUTOMOTIVE_DESIGN", "core data for automotive mechanical design"),
+        "ap242": ("AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF",
+                  "Managed model based 3d engineering"),
+    }
+    for protocol, (schema, context) in schemas.items():
+        out = tmp / f"protocol_{protocol}.step"
+        cli("convert", str(base), str(out), "--protocol", protocol, "--unit", "in")
+        text = out.read_text(encoding="ascii")
+        require(f"FILE_SCHEMA(('{schema}" in text,
+                f"missing {schema} declaration in {out}")
+        require(f"APPLICATION_CONTEXT('{context}" in text,
+                f"missing application context in {out}")
+        require("APPLICATION_PROTOCOL_DEFINITION(" in text,
+                f"missing application protocol definition in {out}")
+        require("LENGTH_MEASURE_WITH_UNIT(25.4" in text,
+                f"missing inch conversion in {out}")
+        reader = STEPControl_Reader()
+        require(reader.ReadFile(str(out)) == IFSelect_RetDone, f"read failed {out}")
+        count = reader.NbRootsForTransfer()
+        require(count > 0 and reader.TransferRoots() == count, f"incomplete transfer {out}")
+        shape = reader.OneShape()
+        require(BRepCheck_Analyzer(shape).IsValid(), f"invalid B-Rep {out}")
+        close(protocol, properties(shape, protocol), expected_properties)
+        print(f"PASS STEP {protocol} schema, header, unit conversion and mass properties")
+
+
 def check_booleans(tmp):
     from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
     from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
@@ -562,6 +598,7 @@ def main():
     print("OCP", OCP.__version__)
     with tempfile.TemporaryDirectory() as tmp:
         check_exchange(Path(tmp))
+        check_protocols(Path(tmp))
         check_booleans(Path(tmp))
     return 0
 

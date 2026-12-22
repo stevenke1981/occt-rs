@@ -7,11 +7,13 @@ use std::process::ExitCode;
 
 use occt_rs::core::{KernelError, KernelResult, TessellationParams, TriangleMesh};
 use occt_rs::io::{
-    StepLengthUnit, SvgOptions, ViewDir, parse_step, read_obj, read_ply, read_step_assembly,
-    read_step_faceted_mesh, read_stl_ascii, read_stl_binary, render_contours_svg, render_mesh_svg,
-    write_3mf, write_dxf_contours, write_gltf, write_iges_solid_wireframe, write_obj,
-    write_ply_binary, write_step_assembly_with_attributes_in_unit, write_step_from_mesh,
-    write_step_solid, write_step_solids_in_unit, write_stl_ascii, write_stl_binary,
+    StepLengthUnit, StepProtocol, SvgOptions, ViewDir, parse_step, read_obj, read_ply,
+    read_step_assembly, read_step_faceted_mesh, read_stl_ascii, read_stl_binary,
+    render_contours_svg, render_mesh_svg, write_3mf, write_dxf_contours, write_gltf,
+    write_iges_solid_wireframe, write_obj, write_ply_binary,
+    write_step_assembly_with_attributes_in_unit_and_protocol, write_step_from_mesh_with_protocol,
+    write_step_solid_with_protocol, write_step_solids_in_unit_with_protocol,
+    write_step_solids_with_protocol, write_stl_ascii, write_stl_binary,
 };
 use occt_rs::math::{Ax3, Dir3, Point3, Tolerance};
 use occt_rs::mesh::{
@@ -117,12 +119,27 @@ fn build_and_export<F>(args: &[String], num_params: usize, builder: F) -> Kernel
 where
     F: FnOnce(&mut BRepStore, &[f64]) -> KernelResult<SolidId>,
 {
-    if args.len() != num_params + 1 {
-        return Err(KernelError::InvalidParameter {
-            context: "cli",
-            detail: format!("expected {num_params} numeric params + <output_path>"),
-        });
-    }
+    let base_len = num_params + 1;
+    let (protocol, has_protocol) = match args.len() {
+        n if n == base_len => (StepProtocol::DEFAULT, false),
+        n if n == base_len + 2 && args[base_len] == "--protocol" => {
+            let parsed = args[base_len + 1]
+                .parse::<StepProtocol>()
+                .map_err(|detail| KernelError::InvalidParameter {
+                    context: "cli",
+                    detail,
+                })?;
+            (parsed, true)
+        }
+        _ => {
+            return Err(KernelError::InvalidParameter {
+                context: "cli",
+                detail: format!(
+                    "expected {num_params} numeric params + <output_path> [--protocol ap203|ap214|ap242]"
+                ),
+            });
+        }
+    };
     let mut vals = Vec::with_capacity(num_params);
     for raw in &args[..num_params] {
         let v = raw
@@ -134,16 +151,28 @@ where
         vals.push(v);
     }
     let out_path = Path::new(&args[num_params]);
+    if has_protocol && !is_step(out_path) {
+        return Err(KernelError::InvalidParameter {
+            context: "cli",
+            detail: "--protocol requires a .step or .stp output path".into(),
+        });
+    }
     let mut store = BRepStore::new();
     let solid = builder(&mut store, &vals)?;
     let name = out_path
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("occt_rs_model");
-    export_solid(&store, solid, out_path, name)
+    export_solid(&store, solid, out_path, name, protocol)
 }
 
-fn export_solid(store: &BRepStore, solid: SolidId, path: &Path, name: &str) -> KernelResult<()> {
+fn export_solid(
+    store: &BRepStore,
+    solid: SolidId,
+    path: &Path,
+    name: &str,
+    protocol: StepProtocol,
+) -> KernelResult<()> {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -151,7 +180,7 @@ fn export_solid(store: &BRepStore, solid: SolidId, path: &Path, name: &str) -> K
         .to_ascii_lowercase();
     match ext.as_str() {
         "step" | "stp" => {
-            let text = write_step_solid(store, solid, name)?;
+            let text = write_step_solid_with_protocol(store, solid, name, protocol)?;
             write_text(path, &text)
         }
         "igs" | "iges" => {
@@ -166,6 +195,15 @@ fn export_solid(store: &BRepStore, solid: SolidId, path: &Path, name: &str) -> K
 }
 
 fn export_mesh(mesh: &TriangleMesh, path: &Path, name: &str) -> KernelResult<()> {
+    export_mesh_with_protocol(mesh, path, name, StepProtocol::DEFAULT)
+}
+
+fn export_mesh_with_protocol(
+    mesh: &TriangleMesh,
+    path: &Path,
+    name: &str,
+    protocol: StepProtocol,
+) -> KernelResult<()> {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -191,7 +229,10 @@ fn export_mesh(mesh: &TriangleMesh, path: &Path, name: &str) -> KernelResult<()>
             std::fs::write(path, write_3mf(&indexed)?).map_err(io_err)
         }
         "gltf" => write_text(path, &write_gltf(mesh, name, None)?),
-        "step" | "stp" => write_text(path, &write_step_from_mesh(mesh, name)?),
+        "step" | "stp" => write_text(
+            path,
+            &write_step_from_mesh_with_protocol(mesh, name, protocol)?,
+        ),
         other => Err(KernelError::UnsupportedOperation {
             detail: format!("unsupported output extension '.{other}'"),
         }),
@@ -296,16 +337,27 @@ fn cmd_inspect(args: &[String]) -> KernelResult<()> {
 }
 
 fn cmd_boolean(args: &[String]) -> KernelResult<()> {
-    use occt_rs::{
-        BooleanOp, boolean_solids_exact,
-        io::{read_step_solids, write_step_solids},
-    };
-    let usage = || KernelError::InvalidParameter {
+    use occt_rs::{BooleanOp, boolean_solids_exact, io::read_step_solids};
+    let usage = || {
+        KernelError::InvalidParameter {
         context: "cli boolean",
-        detail: "usage: occt-rs boolean <cut|fuse|common> <a.step> <b.step> <output.step>".into(),
+        detail: "usage: occt-rs boolean <cut|fuse|common> <a.step> <b.step> <output.step> [--protocol ap203|ap214|ap242]".into(),
+    }
     };
-    let [op, left, right, out] = args else {
-        return Err(usage());
+    let (op, left, right, out, protocol) = match args {
+        [op, left, right, out] => (op, left, right, out, StepProtocol::DEFAULT),
+        [op, left, right, out, flag, raw] if flag == "--protocol" => (
+            op,
+            left,
+            right,
+            out,
+            raw.parse::<StepProtocol>()
+                .map_err(|e| KernelError::InvalidParameter {
+                    context: "cli boolean",
+                    detail: e,
+                })?,
+        ),
+        _ => return Err(usage()),
     };
     let op = match op.as_str() {
         "cut" => BooleanOp::Cut,
@@ -338,7 +390,10 @@ fn cmd_boolean(args: &[String]) -> KernelResult<()> {
             detail: "empty Boolean result, no solid STEP file written".into(),
         });
     }
-    write_text(Path::new(out), &write_step_solids(&store, &ids, "boolean")?)?;
+    write_text(
+        Path::new(out),
+        &write_step_solids_with_protocol(&store, &ids, "boolean", protocol)?,
+    )?;
     println!("Exact {op:?}: {} solid(s)", ids.len());
     Ok(())
 }
@@ -387,26 +442,59 @@ fn is_step(path: &Path) -> bool {
         .is_some_and(|s| s.eq_ignore_ascii_case("step") || s.eq_ignore_ascii_case("stp"))
 }
 
+fn convert_usage() -> KernelError {
+    KernelError::InvalidParameter {
+        context: "cli convert",
+        detail: "usage: occt-rs convert <input> <output> [--unit mm|cm|m|in|ft] [--protocol ap203|ap214|ap242] (flags apply to STEP output; units require analytic STEP input)".into(),
+    }
+}
+
+fn parse_convert_args(
+    args: &[String],
+) -> KernelResult<(&str, &str, Option<StepLengthUnit>, Option<StepProtocol>)> {
+    if args.len() < 2 {
+        return Err(convert_usage());
+    }
+    let mut unit = None;
+    let mut protocol = None;
+    let mut i = 2;
+    while i < args.len() {
+        let Some(value) = args.get(i + 1) else {
+            return Err(convert_usage());
+        };
+        match args[i].as_str() {
+            "--unit" if unit.is_none() => {
+                unit = Some(match value.as_str() {
+                    "mm" => StepLengthUnit::Millimetre,
+                    "cm" => StepLengthUnit::Centimetre,
+                    "m" => StepLengthUnit::Metre,
+                    "in" => StepLengthUnit::Inch,
+                    "ft" => StepLengthUnit::Foot,
+                    _ => return Err(convert_usage()),
+                });
+            }
+            "--protocol" if protocol.is_none() => {
+                protocol = Some(value.parse::<StepProtocol>().map_err(|e| {
+                    KernelError::InvalidParameter {
+                        context: "cli convert",
+                        detail: e,
+                    }
+                })?);
+            }
+            _ => return Err(convert_usage()),
+        }
+        i += 2;
+    }
+    Ok((&args[0], &args[1], unit, protocol))
+}
+
 fn cmd_convert(args: &[String]) -> KernelResult<()> {
-    let usage = || {
-        KernelError::InvalidParameter{context:"cli convert",detail:"usage: occt-rs convert <input> <output> [--unit mm|cm|m|in|ft] (units require analytic STEP input and output)".into()}
-    };
-    let ([in_str, out_str], unit) = match args {
-        [i, o] => ([i, o], None),
-        [i, o, flag, unit] if flag == "--unit" => (
-            [i, o],
-            Some(match unit.as_str() {
-                "mm" => StepLengthUnit::Millimetre,
-                "cm" => StepLengthUnit::Centimetre,
-                "m" => StepLengthUnit::Metre,
-                "in" => StepLengthUnit::Inch,
-                "ft" => StepLengthUnit::Foot,
-                _ => return Err(usage()),
-            }),
-        ),
-        _ => return Err(usage()),
-    };
+    let (in_str, out_str, unit, protocol) = parse_convert_args(args)?;
+    let protocol = protocol.unwrap_or_default();
     let out_path = Path::new(out_str);
+    if args.iter().any(|arg| arg == "--protocol") && !is_step(out_path) {
+        return Err(convert_usage());
+    }
     let name = out_path
         .file_stem()
         .and_then(|s| s.to_str())
@@ -432,11 +520,12 @@ fn cmd_convert(args: &[String]) -> KernelResult<()> {
             let (asm, attrs) = doc.load_assembly_with_attributes(&mut store)?;
             return write_text(
                 out_path,
-                &write_step_assembly_with_attributes_in_unit(
+                &write_step_assembly_with_attributes_in_unit_and_protocol(
                     &store,
                     &asm,
                     &attrs,
                     unit.unwrap_or_default(),
+                    protocol,
                 )?,
             );
         }
@@ -449,12 +538,18 @@ fn cmd_convert(args: &[String]) -> KernelResult<()> {
             let ids = doc.load_solids(&mut store)?;
             return write_text(
                 out_path,
-                &write_step_solids_in_unit(&store, &ids, name, unit.unwrap_or_default())?,
+                &write_step_solids_in_unit_with_protocol(
+                    &store,
+                    &ids,
+                    name,
+                    unit.unwrap_or_default(),
+                    protocol,
+                )?,
             );
         }
     }
     if unit.is_some() {
-        return Err(usage());
+        return Err(convert_usage());
     }
     let (_, mesh) = load_mesh(input)?;
     let ext = out_path
@@ -465,7 +560,7 @@ fn cmd_convert(args: &[String]) -> KernelResult<()> {
     if ext == "stl-ascii" {
         return write_text(out_path, &write_stl_ascii(&mesh, name)?);
     }
-    export_mesh(&mesh, out_path, name)
+    export_mesh_with_protocol(&mesh, out_path, name, protocol)
 }
 
 fn cmd_slice(args: &[String]) -> KernelResult<()> {
@@ -652,6 +747,7 @@ fn print_usage() {
            occt-rs slot-plate <dx> <dy> <dz> <slot_length> <slot_width> <out>\n\
            occt-rs angle-bracket <width> <leg_x> <leg_z> <thickness> <out>\n\
            occt-rs counterbore-washer <outer_r> <through_r> <cbore_r> <height> <depth> <out>\n\
+           (primitive commands also accept [--protocol ap203|ap214|ap242] for STEP output)\n\
            occt-rs draft <input> <dx> <dy> <dz> <min_degrees>\n\
            occt-rs collide <input_a> <input_b>\n\
            occt-rs slice <input> <z> [out.svg]\n\
@@ -659,8 +755,8 @@ fn print_usage() {
            occt-rs principal <input>\n\
            occt-rs render <input> <out.svg> [iso|front|top|right]\n\
            occt-rs inspect <input.(step|stp|stl|obj|ply)>\n\
-           occt-rs boolean <cut|fuse|common> <a.step> <b.step> <output.step>\n\
+           occt-rs boolean <cut|fuse|common> <a.step> <b.step> <output.step> [--protocol ap203|ap214|ap242]\n\
            occt-rs assembly <input.step>\n\
-           occt-rs convert <input> <output> [--unit mm|cm|m|in|ft] (units for STEP to STEP, .3mf export supported)"
+           occt-rs convert <input> <output> [--unit mm|cm|m|in|ft] [--protocol ap203|ap214|ap242] (units for STEP to STEP, .3mf export supported)"
     );
 }
