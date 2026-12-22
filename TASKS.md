@@ -343,3 +343,14 @@ Rust 1.95.0 release，基準與本次版本各預熱一次後，交替執行 7 �
 | 解析器強健性 | `extract_complex_parts` 改為引號安全（處理字串內的括號與 `''` 跳脫）；`load_points` 驗證實體類型必須為 `CARTESIAN_POINT`；複合有理實體驗證權重陣列與控制點維度相符。 | PASS |
 | 回歸測試 | 新增 [wave26_step_bspline.rs](crates/occt-rs/tests/wave26_step_bspline.rs) 4 項測試，涵蓋 AP203／AP214／AP242 標頭下的單段／雙段 Bézier、準均勻、均勻曲線與曲面、有理複合實體引號括號名稱及無效定義拒絕。 | PASS |
 | 工作區 | `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` 全數通過。 | PASS |
+
+## Wave 27
+
+基準 `d1cc943`。Windows x86-64 MSVC、Intel Core i7-11800H、rustc 1.95.0。
+
+| 目標 | 觀察與證據 | 狀態 |
+| --- | --- | --- |
+| 雙曲面 UV p-curve 追蹤與週期展開 | [surface_intersect.rs](crates/occt-geom/src/surface_intersect.rs) 在 `SurfaceIntersectionBranch` 新增與 `points` 一一對齊的 `uv1` 與 `uv2`，於雙向行進與閉環拼接時對週期性曲面（`u`/`v`）進行接縫展開（unwrap），消除 `0 ↔ 2π` 跳躍。 | PASS |
+| 2D/3D 同步 B-spline 擬合 | [intersection_curve.rs](crates/occt-geom/src/intersection_curve.rs) 新增 `SurfacePcurveFit`、`SurfaceIntersectionFullFit`、`fit_intersection_pcurve` 與 `fit_intersection_branch_with_pcurves`，並以 chord-length 參數評估 UV 誤差與曲面 3D 回投誤差（`max_surface_deviation`）。 | PASS |
+| 回歸測試 | 新增 [wave27_intersection_pcurves.rs](crates/occt-rs/tests/wave27_intersection_pcurves.rs) 3 項測試，驗證圓柱－球面雙閉環（無週期跳躍、兩條 p-curve 與 3D 曲線一致、誤差 `< 1e-3`）、B-spline 穹頂－平面交線雙 p-curve 擬合及無效輸入拒絕。同步更新 `wave21_intersection_curve.rs`。 | PASS |
+| 工作區 | `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` 全數通過。 | PASS |

@@ -68,6 +68,7 @@ cargo run -- convert box.step box_ap242.step --protocol ap242
 
 ## Solid operations and interchange
 
+- `intersect_surfaces_all` traces multi-branch surface-surface intersections together with unwrapped per-surface `(u, v)` tracks (`uv1`, `uv2`), and `fit_intersection_branch_with_pcurves` fits synchronized clamped 3D and 2D B-spline p-curves with surface deviation diagnostics.
 - `linear_pattern` and `circular_pattern` return the original seed followed by independent transformed copies. The count includes the seed. A circular step of `TAU / count` covers a full turn. `mirror_solid` returns one reflected copy with outward orientation.
 - `face_draft_angle` returns signed radians for a face occurrence from `store.solid_faces(id)?`. As in [OCCT Draft::Angle](https://dev.opencascade.org/doc/refman/html/class_draft.html), planes accept any direction, while cylinders and cones require axial pull. `analyze_solid_draft` and the CLI take a threshold in degrees and count tessellated triangles, including a separate degenerate count.
 - `collide` tests for interior interference between closed, outward-wound meshes. Contact alone is excluded. Curved surfaces and narrow clearances depend on tessellation and tolerance.
