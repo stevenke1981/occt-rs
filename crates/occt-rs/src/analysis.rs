@@ -11,6 +11,7 @@ mod bezier;
 mod cell;
 mod check;
 mod classify;
+mod interference;
 mod model;
 mod param;
 mod poly;
@@ -20,6 +21,7 @@ mod trim;
 
 pub use check::{CheckReport, Problem, ProblemKind, check_shape};
 pub use classify::PointState;
+pub use interference::{Audit, Interference, InterferenceStatus, interference_audit};
 
 use occt_core::{KernelError, KernelResult};
 use occt_math::Point3;

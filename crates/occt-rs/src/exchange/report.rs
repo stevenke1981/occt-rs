@@ -6,6 +6,8 @@ use occt_core::KernelResult;
 use occt_math::{BBox3, Tolerance};
 use occt_topo::{BRepStore, free_boundaries, validate_solid, validate_solid_geometry};
 
+use crate::analysis::{Problem, Shape, check_shape};
+
 use super::bbox::body_bbox;
 use super::facemesh::{body_faces, body_shells};
 use super::measure::measure;
@@ -19,6 +21,8 @@ pub struct BodyReport {
     /// Every edge is used twice with opposite directions.
     pub closed: bool,
     pub issues: Vec<String>,
+    /// Geometric faults found by [`deep_report`].
+    pub problems: Vec<Problem>,
     /// Signed by face orientation; absent for open shells.
     pub volume: Option<f64>,
     pub area: Option<f64>,
@@ -109,8 +113,41 @@ fn examine(store: &mut BRepStore, body: Body, out: &mut BodyReport) -> KernelRes
     Ok(())
 }
 
+/// Geometric checks: crossing wires and faces, entities off their surfaces,
+/// shell orientation and cavity placement.
+fn examine_geometry(store: &BRepStore, body: Body, out: &mut BodyReport) {
+    let shape = match body {
+        Body::Solid(id) => Shape::Solid(id),
+        Body::Shell(id) => Shape::Shell(id),
+    };
+    match check_shape(store, shape) {
+        Ok(found) => {
+            out.issues.extend(found.problems.iter().map(|p| {
+                format!(
+                    "{:?}: faces {:?}, edges {:?}, vertices {:?}",
+                    p.kind, p.faces, p.edges, p.vertices
+                )
+            }));
+            out.issues
+                .extend(found.unchecked.iter().map(|u| format!("not checked: {u}")));
+            out.problems = found.problems;
+        }
+        Err(error) => out.issues.push(format!("not checked: {error}")),
+    }
+}
+
 /// Examines every part. Problems are recorded per body, not returned as errors.
 pub fn report(set: &mut ShapeSet) -> KernelResult<Report> {
+    examine_parts(set, false)
+}
+
+/// [`report`] with the geometric checks of [`crate::analysis::check_shape`].
+/// A test that could not run also leaves a body invalid.
+pub fn deep_report(set: &mut ShapeSet) -> KernelResult<Report> {
+    examine_parts(set, true)
+}
+
+fn examine_parts(set: &mut ShapeSet, deep: bool) -> KernelResult<Report> {
     let mut out = Report {
         valid: true,
         ..Report::default()
@@ -123,6 +160,9 @@ pub fn report(set: &mut ShapeSet) -> KernelResult<Report> {
             ..BodyReport::default()
         };
         examine(&mut set.store, body, &mut one)?;
+        if deep {
+            examine_geometry(&set.store, body, &mut one);
+        }
         one.valid = one.issues.is_empty();
         out.valid &= one.valid;
         if one.solid {
