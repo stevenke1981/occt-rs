@@ -15,6 +15,7 @@ pub mod nurbs;
 pub mod nurbs_ops;
 pub mod offsets;
 pub mod projection;
+pub mod ssi;
 mod surface_distance;
 pub mod surface_intersect;
 pub mod surfaces;
@@ -41,6 +42,11 @@ pub use offsets::{OffsetCurve3d, OffsetSurface, interpolate_bspline_surface};
 pub use projection::{
     intersect_line_cylinder, intersect_line_plane, intersect_line_sphere, project_point_on_curve,
     project_point_on_surface,
+};
+pub use ssi::{
+    BranchEnd, BranchKind, ContactKind, ContactPoint, IntersectionStatus, OverlapRegion,
+    SurfaceSample, SurfaceTraceOptions, TracedBranch, TracedIntersection,
+    intersect_surfaces_traced, intersect_surfaces_traced_with_options,
 };
 pub use surface_distance::{
     BezierFace, BezierTrim, BoundedSurfaceClosestPair, SurfaceClosestPair, closest_bezier_faces,
