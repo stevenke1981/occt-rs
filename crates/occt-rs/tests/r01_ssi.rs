@@ -9,8 +9,9 @@ use std::sync::Arc;
 use occt_rs::core::{Surface, TransformedSurface};
 use occt_rs::geom::{
     BSplineSurface, BranchEnd, BranchKind, Cone, ContactKind, Cylinder, IntersectionStatus, Plane,
-    RectangularTrimmedSurface, Sphere, SurfaceTraceOptions, Torus, TracedIntersection,
-    intersect_surfaces_traced, intersect_surfaces_traced_with_options,
+    RectangularTrimmedSurface, Sphere, SurfaceIntersectionFitOptions, SurfaceTraceOptions, Torus,
+    TracedIntersection, fit_intersection_branch_with_pcurves, intersect_surfaces_traced,
+    intersect_surfaces_traced_with_options,
 };
 use occt_rs::math::{Ax3, Dir3, Point3, Tolerance, Trsf};
 use r01_common::{total_length, uv, worst_residual};
@@ -177,6 +178,31 @@ fn periodic_parameters_are_continuous_and_split_at_seams() {
     assert!((first.uv1.x - last.uv1.x).abs() == TAU);
     assert!(first.point.distance(last.point) < 1e-9);
     assert!((piece.length() - branch.length()).abs() < 1e-6 * branch.length());
+}
+
+#[test]
+fn traced_branches_feed_the_pcurve_fitter() {
+    let tube = cylinder(1.5, Ax3::STANDARD);
+    let ball = sphere([1.0, 0.0, 0.0], 3.0);
+    let result = run(&tube, &ball);
+    assert!(!result.branches.is_empty());
+    let options = SurfaceIntersectionFitOptions {
+        tolerance: 1e-3,
+        max_control_points: 128,
+        ..SurfaceIntersectionFitOptions::default()
+    };
+    for branch in &result.branches {
+        let fit = fit_intersection_branch_with_pcurves(
+            &branch.to_intersection_branch(),
+            &tube,
+            &ball,
+            options,
+        )
+        .unwrap_or_else(|e| panic!("fit: {e}"));
+        assert!(fit.curve_3d.max_deviation <= options.tolerance);
+        assert!(fit.pcurve_s1.max_surface_deviation <= options.tolerance);
+        assert!(fit.pcurve_s2.max_surface_deviation <= options.tolerance);
+    }
 }
 
 #[test]
