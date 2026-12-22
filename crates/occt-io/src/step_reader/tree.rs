@@ -31,6 +31,98 @@ pub(super) fn reference(e: &StepEntity, i: usize) -> KernelResult<u64> {
     parse_ref(field(&split_top_level_args(&e.params), i)?)
 }
 
+pub(super) struct GraphProduct {
+    pub name: String,
+    /// Representations of the product, including plainly related ones.
+    pub reps: Vec<u64>,
+}
+
+/// Product definitions of a file and where their occurrences are placed.
+pub(super) struct Graph {
+    /// Product definitions in file order.
+    pub order: Vec<u64>,
+    pub products: HashMap<u64, GraphProduct>,
+    /// Usage occurrence to its context dependent representation and relationship.
+    pub placements: HashMap<u64, (u64, u64)>,
+}
+
+pub(super) fn product_graph(
+    loader: &StepLoader<'_>,
+    entities: &[StepEntity],
+) -> KernelResult<Graph> {
+    let mut products: HashMap<u64, GraphProduct> = HashMap::new();
+    let mut order = Vec::new();
+    let mut placements: HashMap<u64, (u64, u64)> = HashMap::new();
+    let mut owned_reps: HashMap<u64, u64> = HashMap::new();
+    let mut extra_links: Vec<(u64, u64)> = Vec::new();
+    for e in entities {
+        match e.entity_type.as_str() {
+            "SHAPE_DEFINITION_REPRESENTATION" => {
+                let shape = loader.entity(reference(e, 0)?)?;
+                if shape.entity_type != "PRODUCT_DEFINITION_SHAPE" {
+                    continue;
+                }
+                let def = loader.entity(reference(shape, 2)?)?;
+                if def.entity_type != "PRODUCT_DEFINITION" {
+                    continue;
+                }
+                let formation = loader.entity(reference(def, 2)?)?;
+                let prod = loader.entity(reference(formation, 2)?)?;
+                let args = split_top_level_args(&prod.params);
+                let mut title = unquote(field(&args, 1)?);
+                if title.is_empty() {
+                    title = unquote(field(&args, 0)?);
+                }
+                let rep_id = reference(e, 1)?;
+                owned_reps.insert(rep_id, def.id);
+                let entry = products.entry(def.id).or_insert_with(|| {
+                    order.push(def.id);
+                    GraphProduct {
+                        name: title,
+                        reps: Vec::new(),
+                    }
+                });
+                if !entry.reps.contains(&rep_id) {
+                    entry.reps.push(rep_id);
+                }
+            }
+            "SHAPE_REPRESENTATION_RELATIONSHIP" => {
+                extra_links.push((reference(e, 2)?, reference(e, 3)?));
+            }
+            "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION" => {
+                let shape = loader.entity(reference(e, 1)?)?;
+                let usage = reference(shape, 2)?;
+                if shape.entity_type != "PRODUCT_DEFINITION_SHAPE"
+                    || loader.entity(usage)?.entity_type != "NEXT_ASSEMBLY_USAGE_OCCURRENCE"
+                {
+                    return Err(invalid(format!("invalid placement occurrence #{usage}")));
+                }
+                if placements.insert(usage, (e.id, reference(e, 0)?)).is_some() {
+                    return Err(invalid("duplicate assembly placement"));
+                }
+            }
+            _ => {}
+        }
+    }
+    for (r1, r2) in extra_links {
+        let (owner, target) = match (owned_reps.get(&r1), owned_reps.get(&r2)) {
+            (Some(&def), None) => (def, r2),
+            (None, Some(&def)) => (def, r1),
+            _ => continue,
+        };
+        if let Some(entry) = products.get_mut(&owner) {
+            if !entry.reps.contains(&target) {
+                entry.reps.push(target);
+            }
+        }
+    }
+    Ok(Graph {
+        order,
+        products,
+        placements,
+    })
+}
+
 struct Product {
     name: String,
     reps: Vec<u64>,
@@ -86,95 +178,36 @@ impl StepDocument {
     ) -> KernelResult<(Assembly, StepAssemblyAttributes)> {
         let mut loader = StepLoader::new(self)?;
         let styles = StyleIndex::from_loader(&loader, &self.entities)?;
+        let graph = product_graph(&loader, &self.entities)?;
+        let Graph {
+            order,
+            products: defined,
+            placements,
+        } = graph;
         let mut products: HashMap<u64, Product> = HashMap::new();
-        let mut order = Vec::new();
-        let mut placements: HashMap<u64, (u64, u64)> = HashMap::new();
         let mut solids: HashMap<u64, SolidId> = HashMap::new();
         let mut loaded_faces = strict_attributes.then(HashMap::new);
-        let mut owned_reps: HashMap<u64, u64> = HashMap::new();
-        let mut extra_links: Vec<(u64, u64)> = Vec::new();
-
-        for e in &self.entities {
-            match e.entity_type.as_str() {
-                "SHAPE_DEFINITION_REPRESENTATION" => {
-                    let shape = loader.entity(reference(e, 0)?)?;
-                    if shape.entity_type != "PRODUCT_DEFINITION_SHAPE" {
-                        continue;
-                    }
-                    let def = loader.entity(reference(shape, 2)?)?;
-                    if def.entity_type != "PRODUCT_DEFINITION" {
-                        continue;
-                    }
-                    let formation = loader.entity(reference(def, 2)?)?;
-                    let prod = loader.entity(reference(formation, 2)?)?;
-                    let args = split_top_level_args(&prod.params);
-                    let mut title = unquote(field(&args, 1)?);
-                    if title.is_empty() {
-                        title = unquote(field(&args, 0)?);
-                    }
-                    let rep_id = reference(e, 1)?;
-                    owned_reps.insert(rep_id, def.id);
-                    let entry = products.entry(def.id).or_insert_with(|| {
-                        order.push(def.id);
-                        Product {
-                            name: title,
-                            reps: Vec::new(),
-                            solid_entities: HashSet::new(),
-                            solids: Vec::new(),
-                            children: Vec::new(),
-                        }
-                    });
-                    if !entry.reps.contains(&rep_id) {
-                        entry.reps.push(rep_id);
-                    }
-                    append_rep_solids(
-                        &mut loader,
-                        rep_id,
-                        &styles,
-                        store,
-                        &mut solids,
-                        loaded_faces.as_mut(),
-                        entry,
-                    )?;
-                }
-                "SHAPE_REPRESENTATION_RELATIONSHIP" => {
-                    extra_links.push((reference(e, 2)?, reference(e, 3)?));
-                }
-                "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION" => {
-                    let shape = loader.entity(reference(e, 1)?)?;
-                    let usage = reference(shape, 2)?;
-                    if shape.entity_type != "PRODUCT_DEFINITION_SHAPE"
-                        || loader.entity(usage)?.entity_type != "NEXT_ASSEMBLY_USAGE_OCCURRENCE"
-                    {
-                        return Err(invalid(format!("invalid placement occurrence #{usage}")));
-                    }
-                    if placements.insert(usage, (e.id, reference(e, 0)?)).is_some() {
-                        return Err(invalid("duplicate assembly placement"));
-                    }
-                }
-                _ => {}
-            }
-        }
-        for (r1, r2) in extra_links {
-            let (owner, target) = match (owned_reps.get(&r1), owned_reps.get(&r2)) {
-                (Some(&def), None) => (def, r2),
-                (None, Some(&def)) => (def, r1),
-                _ => continue,
+        for id in &order {
+            let GraphProduct { name, reps } = &defined[id];
+            let mut entry = Product {
+                name: name.clone(),
+                reps: reps.clone(),
+                solid_entities: HashSet::new(),
+                solids: Vec::new(),
+                children: Vec::new(),
             };
-            if let Some(entry) = products.get_mut(&owner) {
-                if !entry.reps.contains(&target) {
-                    entry.reps.push(target);
-                }
+            for &rep in reps {
                 append_rep_solids(
                     &mut loader,
-                    target,
+                    rep,
                     &styles,
                     store,
                     &mut solids,
                     loaded_faces.as_mut(),
-                    entry,
+                    &mut entry,
                 )?;
             }
+            products.insert(*id, entry);
         }
         if self.entities.iter().any(|e| {
             matches!(
@@ -310,7 +343,7 @@ fn append_rep_solids(
     Ok(())
 }
 
-fn placement(
+pub(super) fn placement(
     loader: &mut StepLoader<'_>,
     rel: u64,
     child_reps: &[u64],

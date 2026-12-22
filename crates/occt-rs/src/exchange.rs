@@ -8,6 +8,7 @@ mod bbox;
 mod boolean;
 mod brep;
 mod canonical;
+mod csg;
 mod facemesh;
 pub mod json;
 mod load;
@@ -24,13 +25,17 @@ pub use bbox::{body_bbox, set_bbox};
 pub use boolean::{Combined, combine};
 pub use facemesh::{DisplayMesh, FaceMesh, MAX_TRIANGLES, MAX_VERTICES, display_mesh};
 pub use load::{MAX_INPUT_BYTES, detect_format, load_bytes, load_path, unsupported};
-pub use report::{BodyReport, Report, report};
+pub use report::{BodyReport, PropertyCheck, Report, report};
 pub use section::{Section, SectionCurve, SectionGeometry, section};
 pub use sew::{SewReport, sew};
 pub use write::{MAX_OUTPUT_BYTES, write_new_file, write_shapes};
 pub use write_curves::write_step_curves;
 
-use occt_topo::{BRepStore, ColorRgb, ShellId, SolidId};
+use std::collections::HashMap;
+
+use occt_core::TriangleMesh;
+use occt_io::{StepMaterial, StepValidation};
+use occt_topo::{BRepStore, ColorRgb, FaceId, ShellId, SolidId};
 
 /// Exchange file family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,6 +84,32 @@ pub struct ShapeSet {
     pub source_units: Vec<String>,
     /// Entities of the source that carry no faces and were left out.
     pub skipped: usize,
+    /// Tessellated geometry. It is not exact and takes no part in any operation.
+    pub meshes: Vec<MeshBody>,
+    /// Materials, layers and declared properties by part index.
+    pub details: HashMap<usize, PartDetails>,
+    pub face_colors: HashMap<FaceId, ColorRgb>,
+    /// Attributes of the source that could not be read.
+    pub warnings: Vec<String>,
+}
+
+/// Triangles read from a tessellated representation.
+#[derive(Debug, Clone)]
+pub struct MeshBody {
+    pub name: String,
+    pub color: Option<ColorRgb>,
+    /// The source calls it a solid.
+    pub solid: bool,
+    pub mesh: TriangleMesh,
+}
+
+/// What a source file says about a part besides its name and colour.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PartDetails {
+    pub materials: Vec<StepMaterial>,
+    pub layers: Vec<String>,
+    /// Validation properties declared by the file, in millimetres.
+    pub validation: Option<StepValidation>,
 }
 
 impl ShapeSet {

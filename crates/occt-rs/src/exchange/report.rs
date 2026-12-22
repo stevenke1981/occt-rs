@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 
 use occt_core::KernelResult;
+use occt_io::StepValidation;
 use occt_math::{BBox3, Tolerance};
 use occt_topo::{BRepStore, free_boundaries, validate_solid, validate_solid_geometry};
 
@@ -28,6 +29,18 @@ pub struct BodyReport {
     pub wires: usize,
     pub edges: usize,
     pub vertices: usize,
+    /// Values the source file declares, beside those of the loaded geometry.
+    pub validation: Vec<PropertyCheck>,
+}
+
+/// A declared validation property and its exact counterpart.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PropertyCheck {
+    /// `"volume"`, `"area"` or `"centroid"`; the centroid compares distance.
+    pub quantity: &'static str,
+    pub declared: f64,
+    pub computed: f64,
+    pub relative_error: f64,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -109,6 +122,29 @@ fn examine(store: &mut BRepStore, body: Body, out: &mut BodyReport) -> KernelRes
     Ok(())
 }
 
+/// Compares the declared properties of a part with what was measured.
+fn declared(store: &BRepStore, body: Body, values: StepValidation, out: &mut BodyReport) {
+    let mut add = |quantity, declared: f64, computed: f64, scale: f64| {
+        out.validation.push(PropertyCheck {
+            quantity,
+            declared,
+            computed,
+            relative_error: (computed - declared).abs() / scale.abs().max(1e-12),
+        });
+    };
+    if let (Some(a), Some(b)) = (values.volume, out.volume) {
+        add("volume", a, b, a);
+    }
+    if let (Some(a), Some(b)) = (values.area, out.area) {
+        add("area", a, b, a);
+    }
+    if let (Some(centre), Body::Solid(id)) = (values.centroid, body) {
+        if let (Ok(found), Some(volume)) = (occt_io::solid_centroid(store, id), out.volume) {
+            add("centroid", 0.0, found.distance(centre), volume.abs().cbrt());
+        }
+    }
+}
+
 /// Examines every part. Problems are recorded per body, not returned as errors.
 pub fn report(set: &mut ShapeSet) -> KernelResult<Report> {
     let mut out = Report {
@@ -123,6 +159,9 @@ pub fn report(set: &mut ShapeSet) -> KernelResult<Report> {
             ..BodyReport::default()
         };
         examine(&mut set.store, body, &mut one)?;
+        if let Some(values) = set.details.get(&index).and_then(|d| d.validation) {
+            declared(&set.store, body, values, &mut one);
+        }
         one.valid = one.issues.is_empty();
         out.valid &= one.valid;
         if one.solid {

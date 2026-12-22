@@ -356,11 +356,68 @@ fn resolve_product_definition_inner(
     }
 }
 
+/// Materials of each product definition, from material properties and
+/// `MATERIAL_DESIGNATION`.
+pub(super) fn product_materials(
+    by_id: &HashMap<u64, &StepEntity>,
+    entities: &[StepEntity],
+) -> KernelResult<HashMap<u64, Vec<StepMaterial>>> {
+    let mut out: HashMap<u64, Vec<StepMaterial>> = HashMap::new();
+    for (def, material) in material_properties(by_id, entities, true)? {
+        if !material.name.is_empty() {
+            out.entry(def).or_default().push(material);
+        }
+    }
+    for e in entities
+        .iter()
+        .filter(|e| e.entity_type == "MATERIAL_DESIGNATION")
+    {
+        let args = split_top_level_args(&e.params);
+        let name = unquote(field(&args, 0)?);
+        for target in parse_ref_list(field(&args, 1)?)? {
+            if let Some(def) = resolve_product_definition(by_id, target) {
+                let list = out.entry(def).or_default();
+                if !list.iter().any(|m| m.name == name) {
+                    list.push(StepMaterial {
+                        name: name.clone(),
+                        ..StepMaterial::default()
+                    });
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
 pub(super) fn collect_material_details(
     by_id: &HashMap<u64, &StepEntity>,
     entities: &[StepEntity],
     product_solids: Option<&HashMap<u64, Vec<SolidId>>>,
 ) -> KernelResult<HashMap<SolidId, Vec<StepMaterial>>> {
+    let by_product = material_properties(by_id, entities, product_solids.is_some())?;
+    let mut result = HashMap::new();
+    for (def, material) in by_product {
+        if material.name.is_empty() {
+            continue;
+        }
+        if let Some(solids) = product_solids.and_then(|products| products.get(&def)) {
+            for &solid in solids {
+                result
+                    .entry(solid)
+                    .or_insert_with(Vec::new)
+                    .push(material.clone());
+            }
+        }
+    }
+    Ok(result)
+}
+
+/// `full` reads names as well as checking density values.
+fn material_properties(
+    by_id: &HashMap<u64, &StepEntity>,
+    entities: &[StepEntity],
+    full: bool,
+) -> KernelResult<HashMap<u64, StepMaterial>> {
     let mut by_product: HashMap<u64, StepMaterial> = HashMap::new();
     for e in entities
         .iter()
@@ -388,7 +445,7 @@ pub(super) fn collect_material_details(
             continue;
         };
         let kind = field(&args, 0).map(unquote).unwrap_or_default();
-        if product_solids.is_none() && kind != "density" {
+        if !full && kind != "density" {
             continue;
         }
         for item in items {
@@ -401,9 +458,16 @@ pub(super) fn collect_material_details(
                 material.name = field(&args, 0).map(unquote).unwrap_or_default();
                 material.description = field(&args, 1).map(unquote).unwrap_or_default();
             } else if kind == "density" && item.entity_type == "MEASURE_REPRESENTATION_ITEM" {
-                let density = parse_f64(field(&args, 1)?, "density")?;
+                // Open CASCADE writes the value typed, as in
+                // `POSITIVE_RATIO_MEASURE(7.85)`.
+                let value = field(&args, 1)?;
+                let value = value
+                    .split_once('(')
+                    .and_then(|(_, v)| v.strip_suffix(')'))
+                    .unwrap_or(value);
+                let density = parse_f64(value, "density")?;
                 let unit = parse_ref(field(&args, 2)?)?;
-                if product_solids.is_some() {
+                if full {
                     let factor = density_factor(by_id, unit).ok_or_else(|| {
                         crate::step_units::invalid("unsupported material density unit")
                     })?;
@@ -412,21 +476,7 @@ pub(super) fn collect_material_details(
             }
         }
     }
-    let mut result = HashMap::new();
-    for (def, material) in by_product {
-        if material.name.is_empty() {
-            continue;
-        }
-        if let Some(solids) = product_solids.and_then(|products| products.get(&def)) {
-            for &solid in solids {
-                result
-                    .entry(solid)
-                    .or_insert_with(Vec::new)
-                    .push(material.clone());
-            }
-        }
-    }
-    Ok(result)
+    Ok(by_product)
 }
 
 // STEPCAF 7.9 emits the historical (gram^3, centimetre^2) signature for

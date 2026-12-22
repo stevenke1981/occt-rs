@@ -109,7 +109,12 @@ pub(crate) struct Contexts {
 
 type Index<'a> = HashMap<u64, &'a StepEntity>;
 
-fn scale(index: &Index<'_>, unit: &StepEntity, length: bool, depth: u8) -> KernelResult<f64> {
+pub(crate) fn scale(
+    index: &Index<'_>,
+    unit: &StepEntity,
+    length: bool,
+    depth: u8,
+) -> KernelResult<f64> {
     if depth > 12 {
         return Err(invalid("cyclic or excessively nested unit conversion"));
     }
@@ -235,6 +240,8 @@ impl Contexts {
                     | "SHAPE_REPRESENTATION"
                     | "MANIFOLD_SURFACE_SHAPE_REPRESENTATION"
                     | "FACETED_BREP_SHAPE_REPRESENTATION"
+                    | "TESSELLATED_SHAPE_REPRESENTATION"
+                    | "CSG_SHAPE_REPRESENTATION"
             ) {
                 continue;
             }

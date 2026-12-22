@@ -49,6 +49,16 @@ fn breakpoints(knots: Option<&[f64]>, range: ParamRange) -> Vec<f64> {
     breaks
 }
 
+/// Area, volume and the three first moments of volume.
+const TERMS: usize = 5;
+type Terms = [f64; TERMS];
+
+fn add_scaled(into: &mut Terms, from: Terms, factor: f64) {
+    for (total, term) in into.iter_mut().zip(from) {
+        *total += factor * term;
+    }
+}
+
 struct Field<'a> {
     surface: &'a dyn Surface,
     origin: Point3,
@@ -57,15 +67,25 @@ struct Field<'a> {
 }
 
 impl Field<'_> {
-    fn density(&self, uv: Uv) -> [f64; 2] {
+    /// Area, volume and first volume moments per unit of parameter area. The
+    /// volume terms are divergence theorem densities about `origin`.
+    fn density(&self, uv: Uv) -> Terms {
         let (du, dv) = self.surface.d1(uv[0], uv[1]);
         let n = du.cross(dv);
         let r: Vec3 = self.surface.point(uv[0], uv[1]) - self.origin;
-        [n.norm(), r.dot(n) / 3.0]
+        let flux = r.dot(n);
+        let moment = flux / 4.0;
+        [
+            n.norm(),
+            flux / 3.0,
+            r.x * moment,
+            r.y * moment,
+            r.z * moment,
+        ]
     }
 
     /// Integral of the densities along `axis` from `a` to `b`, the other parameter fixed.
-    fn line(&self, axis: usize, fixed: f64, a: f64, b: f64) -> [f64; 2] {
+    fn line(&self, axis: usize, fixed: f64, a: f64, b: f64) -> Terms {
         let (lo, hi) = (a.min(b), a.max(b));
         let mut cuts = vec![lo];
         let knots = &self.knots[axis];
@@ -88,7 +108,7 @@ impl Field<'_> {
         cuts.push(hi);
         cuts.sort_by(f64::total_cmp);
         let pieces = (12 / cuts.len()).max(1);
-        let mut sum = [0.0; 2];
+        let mut sum = [0.0; TERMS];
         for span in cuts.windows(2) {
             let width = (span[1] - span[0]) / pieces as f64;
             if width <= 0.0 {
@@ -99,19 +119,17 @@ impl Field<'_> {
                 for (x, w) in GAUSS {
                     let s = mid + 0.5 * width * x;
                     let uv = if axis == 0 { [s, fixed] } else { [fixed, s] };
-                    let f = self.density(uv);
-                    sum[0] += 0.5 * width * w * f[0];
-                    sum[1] += 0.5 * width * w * f[1];
+                    add_scaled(&mut sum, self.density(uv), 0.5 * width * w);
                 }
             }
         }
         let sign = if b >= a { 1.0 } else { -1.0 };
-        [sign * sum[0], sign * sum[1]]
+        sum.map(|v| sign * v)
     }
 
-    fn whole(&self, trim: &TrimDomain) -> [f64; 2] {
+    fn whole(&self, trim: &TrimDomain) -> Terms {
         let us = breakpoints(Some(&self.knots[0]), trim.natural.u);
-        let mut sum = [0.0; 2];
+        let mut sum = [0.0; TERMS];
         for span in us.windows(2) {
             let pieces = (12 / us.len()).max(1);
             let width = (span[1] - span[0]) / pieces as f64;
@@ -124,8 +142,7 @@ impl Field<'_> {
                         trim.natural.v.start,
                         trim.natural.v.end,
                     );
-                    sum[0] += 0.5 * width * w * column[0];
-                    sum[1] += 0.5 * width * w * column[1];
+                    add_scaled(&mut sum, column, 0.5 * width * w);
                 }
             }
         }
@@ -163,7 +180,7 @@ fn segment_integral(
     samples: &Samples,
     segment: &Segment,
     (axis, reference): (usize, f64),
-) -> KernelResult<[f64; 2]> {
+) -> KernelResult<Terms> {
     // Du form: -F du with F integrated in v; Dv form: +G dv with G integrated in u.
     let sign = if axis == 0 { -1.0 } else { 1.0 };
     let primitive = |uv: Uv| {
@@ -175,7 +192,7 @@ fn segment_integral(
     };
     let (uv0, uv1) = segment.ends();
     // Contribution per unit of the segment fraction `s`.
-    let integrand = |s: f64| -> KernelResult<[f64; 2]> {
+    let integrand = |s: f64| -> KernelResult<Terms> {
         let guess = [
             uv0[0] + (uv1[0] - uv0[0]) * s,
             uv0[1] + (uv1[1] - uv0[1]) * s,
@@ -215,23 +232,21 @@ fn segment_integral(
         };
         let step = rate[axis];
         if step == 0.0 {
-            return Ok([0.0; 2]);
+            return Ok([0.0; TERMS]);
         }
         let value = primitive(uv);
-        Ok([sign * value[0] * step, sign * value[1] * step])
+        Ok(value.map(|v| sign * v * step))
     };
     let whole = gauss(&integrand, 0.0, 1.0)?;
     let mut splits = MAX_SPLITS;
     adaptive(&integrand, (0.0, 1.0), whole, 0, &mut splits)
 }
 
-fn gauss(f: &dyn Fn(f64) -> KernelResult<[f64; 2]>, a: f64, b: f64) -> KernelResult<[f64; 2]> {
+fn gauss(f: &dyn Fn(f64) -> KernelResult<Terms>, a: f64, b: f64) -> KernelResult<Terms> {
     let half = 0.5 * (b - a);
-    let mut sum = [0.0; 2];
+    let mut sum = [0.0; TERMS];
     for (x, w) in GAUSS {
-        let value = f(a + half * (x + 1.0))?;
-        sum[0] += half * w * value[0];
-        sum[1] += half * w * value[1];
+        add_scaled(&mut sum, f(a + half * (x + 1.0))?, half * w);
     }
     Ok(sum)
 }
@@ -239,16 +254,18 @@ fn gauss(f: &dyn Fn(f64) -> KernelResult<[f64; 2]>, a: f64, b: f64) -> KernelRes
 /// Bisects while the two halves disagree with the whole: speeds of spline
 /// boundaries can dip towards a cusp where a fixed rule is inaccurate.
 fn adaptive(
-    f: &dyn Fn(f64) -> KernelResult<[f64; 2]>,
+    f: &dyn Fn(f64) -> KernelResult<Terms>,
     (a, b): (f64, f64),
-    whole: [f64; 2],
+    whole: Terms,
     depth: u8,
     splits: &mut u32,
-) -> KernelResult<[f64; 2]> {
+) -> KernelResult<Terms> {
     let mid = 0.5 * (a + b);
     let left = gauss(f, a, mid)?;
     let right = gauss(f, mid, b)?;
-    let sum = [left[0] + right[0], left[1] + right[1]];
+    let mut sum = left;
+    add_scaled(&mut sum, right, 1.0);
+    // Area and volume drive the refinement.
     let close = (0..2).all(|i| (sum[i] - whole[i]).abs() <= 1e-9 * (1.0 + sum[i].abs()));
     if close || depth >= 10 {
         return Ok(sum);
@@ -259,7 +276,9 @@ fn adaptive(
         .ok_or_else(|| unsupported("face boundary integral does not converge"))?;
     let left = adaptive(f, (a, mid), left, depth + 1, splits)?;
     let right = adaptive(f, (mid, b), right, depth + 1, splits)?;
-    Ok([left[0] + right[0], left[1] + right[1]])
+    let mut sum = left;
+    add_scaled(&mut sum, right, 1.0);
+    Ok(sum)
 }
 
 /// Integration pieces per edge, split at curve knots.
@@ -286,7 +305,7 @@ fn measure_samples(store: &BRepStore, face: &Face, samples: &mut Samples) -> Ker
     Ok(())
 }
 
-fn face_integral(store: &BRepStore, face: FaceId, origin: Point3) -> KernelResult<[f64; 2]> {
+fn face_integral(store: &BRepStore, face: FaceId, origin: Point3) -> KernelResult<Terms> {
     let face = store.face(face)?;
     let (surface, trim) = trimmed_view(face)?;
     let data = surface.nurbs_surface_data();
@@ -314,18 +333,16 @@ fn face_integral(store: &BRepStore, face: FaceId, origin: Point3) -> KernelResul
         return Ok(field.whole(&trim));
     }
     let gauge = gauge(&loops, &trim)?;
-    let mut sum = [0.0; 2];
+    let mut sum = [0.0; TERMS];
     for segment in loops.iter().flat_map(|l| &l.segments) {
         let part = segment_integral(store, &field, &samples, segment, gauge)?;
-        sum[0] += part[0];
-        sum[1] += part[1];
+        add_scaled(&mut sum, part, 1.0);
     }
     if closed {
         // On a closed surface the loops define the region modulo the whole surface.
         let whole = field.whole(&trim);
         if sum[0] <= 1e-9 * whole[0] {
-            sum[0] += whole[0];
-            sum[1] += whole[1];
+            add_scaled(&mut sum, whole, 1.0);
         }
     }
     if !(sum[0] > 0.0 && sum[1].is_finite()) {
@@ -350,39 +367,60 @@ fn add_shell(
     store: &BRepStore,
     shell: ShellId,
     origin: Point3,
-    into: &mut BrepProperties,
+    into: &mut Terms,
 ) -> KernelResult<()> {
     for oriented in &store.shell(shell)?.faces {
-        let [area, volume] = face_integral(store, oriented.id, origin)?;
+        let terms = face_integral(store, oriented.id, origin)?;
         let orientation = oriented
             .orientation
             .compose(store.face(oriented.id)?.orientation);
-        into.area += area;
-        into.volume += match orientation {
-            Orientation::Forward => volume,
-            Orientation::Reversed => -volume,
+        let sign = match orientation {
+            Orientation::Forward => 1.0,
+            Orientation::Reversed => -1.0,
         };
+        into[0] += terms[0];
+        for (total, term) in into.iter_mut().zip(terms).skip(1) {
+            *total += sign * term;
+        }
     }
     Ok(())
 }
 
 /// Surface area of a shell and, when it is closed, the volume it bounds.
 pub fn shell_properties(store: &BRepStore, shell: ShellId) -> KernelResult<BrepProperties> {
-    let mut out = BrepProperties::default();
+    let mut out = [0.0; TERMS];
     add_shell(store, shell, reference_point(store, shell)?, &mut out)?;
-    if !store.shell(shell)?.is_closed {
-        out.volume = 0.0;
+    let closed = store.shell(shell)?.is_closed;
+    Ok(BrepProperties {
+        area: out[0],
+        volume: if closed { out[1] } else { 0.0 },
+    })
+}
+
+fn solid_terms(store: &BRepStore, solid: SolidId) -> KernelResult<(Point3, Terms)> {
+    let solid = store.solid(solid)?;
+    let origin = reference_point(store, solid.outer_shell)?;
+    let mut out = [0.0; TERMS];
+    for shell in std::iter::once(solid.outer_shell).chain(solid.inner_shells.iter().copied()) {
+        add_shell(store, shell, origin, &mut out)?;
     }
-    Ok(out)
+    Ok((origin, out))
 }
 
 /// Volume and boundary area of a solid, including its void shells.
 pub fn solid_properties(store: &BRepStore, solid: SolidId) -> KernelResult<BrepProperties> {
-    let solid = store.solid(solid)?;
-    let origin = reference_point(store, solid.outer_shell)?;
-    let mut out = BrepProperties::default();
-    for shell in std::iter::once(solid.outer_shell).chain(solid.inner_shells.iter().copied()) {
-        add_shell(store, shell, origin, &mut out)?;
+    let (_, terms) = solid_terms(store, solid)?;
+    Ok(BrepProperties {
+        area: terms[0],
+        volume: terms[1],
+    })
+}
+
+/// Centre of volume of a solid.
+pub fn solid_centroid(store: &BRepStore, solid: SolidId) -> KernelResult<Point3> {
+    let (origin, [_, volume, x, y, z]) = solid_terms(store, solid)?;
+    if !(volume.abs() > 0.0 && volume.is_finite()) {
+        return Err(unsupported("a solid without volume has no centre"));
     }
-    Ok(out)
+    Ok(origin + Vec3::new(x / volume, y / volume, z / volume))
 }
