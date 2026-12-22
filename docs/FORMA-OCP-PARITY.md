@@ -52,7 +52,7 @@ Evidence:
 | `BRepPrimAPI_MakePrism` | `prim::MakePrism` | partial | polygon profiles, any direction. A circle profile only along its normal (`MakeCylinder`) |
 | `BRepPrimAPI_MakeRevol` | `prim::MakeRevol`, `MakeTorus` | partial | full turn only |
 | `BRepOffsetAPI_ThruSections` | `prim::MakeLoft` | partial | polygon sections only, triangulated sides; no circles, no smooth surface |
-| `BRepOffsetAPI_MakePipeShell`, right corner, NURBS rail | `prim::MakePipe` | partial | polyline rail only, no roll. A 90 degree corner gives volume 17.07 instead of 20 with no error |
+| `BRepOffsetAPI_MakePipeShell`, right corner, NURBS rail | `prim::MakePipe` | partial | polyline rail only, no roll. Corners are mitred exactly (`r10_pipe.rs`); one too sharp for the profile is an error |
 | `twist_rail` (`BRepAdaptor_CompCurve`, `GCPnts_UniformAbscissa`, loft) | `geom::uniform_abscissa` covers only the sampling | missing | |
 | `BRepExtrema_DistShapeShape` | `occt_rs::solid_distance` | partial | measured on meshes: 9.20749 instead of 9.20656 |
 | `BRepAlgoAPI_Common` volume for contact or overlap | `exchange::combine(.., BooleanOp::Common)` | native | probe: contact and disjoint give "the boolean result is empty" |
