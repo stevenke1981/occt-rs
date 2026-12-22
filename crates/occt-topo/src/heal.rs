@@ -9,6 +9,7 @@ use occt_math::Tolerance;
 
 use crate::boundary::shell_diagnostics;
 use crate::curve_match::Segment;
+use crate::fix::signed_volume;
 use crate::sewing::{SewOptions, sew_faces_with};
 use crate::store::BRepStore;
 use crate::tolerance::{ToleranceStats, analyze_solid_tolerance, limit_shell_tolerances};
@@ -130,6 +131,21 @@ pub fn heal_solid(
             .map(|face| face.id)
             .collect();
         shells.push(heal_shell(store, &face_ids, options)?);
+    }
+
+    // Outer shells face outwards, cavity shells into the cavity.
+    let tol = options.tolerance.confusion;
+    for (index, healed) in shells.iter_mut().enumerate() {
+        if !healed.is_closed_manifold {
+            continue;
+        }
+        let faces = &store.shell(healed.shell)?.faces;
+        let wrong_side =
+            signed_volume(store, faces, tol)?.is_some_and(|volume| (volume < 0.0) == (index == 0));
+        if wrong_side {
+            let reversed = faces.iter().map(|face| face.flipped()).collect();
+            healed.shell = store.add_shell(Shell::new(reversed, true));
+        }
     }
 
     let outer_shell = shells[0].shell;
