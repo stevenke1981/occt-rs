@@ -30,6 +30,8 @@ pub use sew::{SewReport, sew};
 pub use write::{MAX_OUTPUT_BYTES, write_new_file, write_shapes};
 pub use write_curves::write_step_curves;
 
+pub(crate) use sweeps::as_spline as swept_spline;
+
 use occt_topo::{BRepStore, ColorRgb, ShellId, SolidId};
 
 /// Exchange file family.
