@@ -115,9 +115,9 @@ fn orthogonal_unequal_radius_cylinders_exact_booleans_and_step() -> KernelResult
             if c.descriptor().is_none() {
                 for k in 0..=40 {
                     let p = c.point(e.range.lerp(k as f64 / 40.0));
-                    assert!((p.x.hypot(p.y) - r_big).abs() < 1e-5, "big cyl err: {p:?}");
+                    assert!((p.x.hypot(p.y) - r_big).abs() < 1e-7, "big cyl err: {p:?}");
                     assert!(
-                        (p.y.hypot(p.z) - r_small).abs() < 1e-5,
+                        (p.y.hypot(p.z) - r_small).abs() < 1e-7,
                         "small cyl err: {p:?}"
                     );
                 }

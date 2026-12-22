@@ -16,7 +16,7 @@ use std::{
     sync::Arc,
 };
 
-const SADDLE_SAMPLES: usize = 32;
+const SADDLE_SAMPLES: usize = 128;
 
 type VertexGrid = [[VertexId; 2]; 2];
 

@@ -282,10 +282,14 @@ impl StepEmitter {
                 }
             }
         };
-        let geom_id = match self.pcurves.remove(&eid).as_deref() {
-            Some([a, b]) => self.emit(&format!(
-                "SURFACE_CURVE('',#{geom_id},(#{a},#{b}),.CURVE_3D.)"
-            )),
+        let geom_id = match self.pcurves.remove(&eid) {
+            Some(pcurves) if !pcurves.is_empty() => {
+                let refs: Vec<String> = pcurves.iter().map(|id| format!("#{id}")).collect();
+                self.emit(&format!(
+                    "SURFACE_CURVE('',#{geom_id},({}),.CURVE_3D.)",
+                    refs.join(",")
+                ))
+            }
             _ => geom_id,
         };
         let ec = self.emit(&format!(
