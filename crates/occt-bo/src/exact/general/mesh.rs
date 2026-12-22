@@ -1,7 +1,7 @@
 //! Watertight tessellation of solids whose curved faces are arbitrary trims.
 //! Every edge is sampled once and shared by its faces.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::f64::consts::PI;
 
 use occt_core::{Curve3d, KernelResult, TessellationParams, TriangleMesh};
@@ -356,9 +356,49 @@ fn face_mesh(
             }
         }
     }
-    let Some(triangles) = cdt::triangulate(&points, &segments) else {
-        return Ok(false);
-    };
+    let fixed: HashSet<(usize, usize)> = segments
+        .iter()
+        .map(|&(a, b)| (a.min(b), a.max(b)))
+        .collect();
+    let mut triangles;
+    let mut round = 0;
+    loop {
+        triangles = match cdt::triangulate(&points, &segments) {
+            Some(found) => found,
+            None => return Ok(false),
+        };
+        round += 1;
+        if step[0] <= 0.0 || round > 6 {
+            break;
+        }
+        // A trimmed region can join boundary points far apart on the surface:
+        // split the inner edges whose chord misses it.
+        let mut seen = HashSet::new();
+        let mut added = Vec::new();
+        for [a, b, c] in &triangles {
+            for (i, k) in [(*a, *b), (*b, *c), (*c, *a)] {
+                let key = (i.min(k), i.max(k));
+                if fixed.contains(&key) || !seen.insert(key) {
+                    continue;
+                }
+                let q = [0, 1].map(|d| 0.5 * (params_of[i][d] + params_of[k][d]));
+                let sag = surf
+                    .point(q[0], q[1])
+                    .distance(positions[i].midpoint(positions[k]));
+                if sag > params.linear_deflection {
+                    added.push(q);
+                }
+            }
+        }
+        if added.is_empty() || points.len() + added.len() > 20_000 {
+            break;
+        }
+        for q in added {
+            points.push(scaled(q));
+            positions.push(surf.point(q[0], q[1]));
+            params_of.push(q);
+        }
+    }
     let base = draft.mesh.positions.len() as u32;
     let flip = if sense { 1.0 } else { -1.0 };
     for (p, q) in positions.iter().zip(&params_of) {

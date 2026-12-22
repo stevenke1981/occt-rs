@@ -19,6 +19,7 @@ import multiprocessing
 import os
 import pathlib
 import random
+import shutil
 import re
 import subprocess
 import sys
@@ -483,7 +484,10 @@ def main():
     if not args.compare_only:
         for old in list(work.glob("batch*")) + list((work / "out").glob("*.stp")):
             old.unlink()
-        binary = build_harness()
+        # A copy, so that rebuilding during a long run is harmless.
+        binary = work / f"harness{os.getpid()}.exe"
+        shutil.copyfile(build_harness(), binary)
+        binary.chmod(0o755)
     if not args.compare_only:
         # Many small batches, so that one slow batch does not leave workers idle.
         size = max(1, min(8, len(cases) // (args.jobs * 4)))
