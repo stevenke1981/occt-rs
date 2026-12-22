@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+default-run = "occt-rs"
 
 [dependencies]
 occt-math = { path = "../occt-math" }

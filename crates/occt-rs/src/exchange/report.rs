@@ -1,0 +1,149 @@
+//! Validity, exact volume and area, bounding box and topology counts.
+
+use std::collections::HashSet;
+
+use occt_core::KernelResult;
+use occt_math::{BBox3, Tolerance};
+use occt_topo::{BRepStore, free_boundaries, validate_solid, validate_solid_geometry};
+
+use super::bbox::body_bbox;
+use super::facemesh::{body_faces, body_shells};
+use super::measure::measure;
+use super::{Body, ShapeSet};
+
+#[derive(Debug, Clone, Default)]
+pub struct BodyReport {
+    pub solid: bool,
+    pub name: String,
+    pub valid: bool,
+    /// Every edge is used twice with opposite directions.
+    pub closed: bool,
+    pub issues: Vec<String>,
+    /// Signed by face orientation; absent for open shells.
+    pub volume: Option<f64>,
+    pub area: Option<f64>,
+    pub bbox: Option<BBox3>,
+    pub shells: usize,
+    pub faces: usize,
+    pub wires: usize,
+    pub edges: usize,
+    pub vertices: usize,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Report {
+    pub bodies: Vec<BodyReport>,
+    pub solids: usize,
+    pub shells: usize,
+    pub faces: usize,
+    pub edges: usize,
+    pub vertices: usize,
+    /// Sum over the solids.
+    pub volume: f64,
+    pub area: f64,
+    pub bbox: Option<BBox3>,
+    pub valid: bool,
+}
+
+fn counts(store: &BRepStore, body: Body, out: &mut BodyReport) -> KernelResult<()> {
+    let mut edges = HashSet::new();
+    let mut vertices = HashSet::new();
+    for face in body_faces(store, body)? {
+        let face = store.face(face.id)?;
+        out.faces += 1;
+        for &wire in std::iter::once(&face.outer_wire).chain(&face.inner_wires) {
+            out.wires += 1;
+            for oriented in &store.wire(wire)?.edges {
+                if edges.insert(oriented.id) {
+                    let edge = store.edge(oriented.id)?;
+                    vertices.insert(edge.start);
+                    vertices.insert(edge.end);
+                }
+            }
+        }
+    }
+    out.edges = edges.len();
+    out.vertices = vertices.len();
+    out.shells = body_shells(store, body)?.len();
+    Ok(())
+}
+
+fn examine(store: &mut BRepStore, body: Body, out: &mut BodyReport) -> KernelResult<()> {
+    counts(store, body, out)?;
+    match body {
+        Body::Solid(id) => {
+            let topology = validate_solid(store, id)?;
+            out.closed = topology.is_closed_manifold;
+            if !out.closed {
+                out.issues.push(format!(
+                    "not a closed manifold: {} open and {} non-manifold edges",
+                    topology.open_edges, topology.non_manifold_edges
+                ));
+            }
+            if let Err(error) = validate_solid_geometry(store, id, Tolerance::STANDARD) {
+                out.issues.push(error.to_string());
+            }
+            match measure(store, id) {
+                Ok(p) => {
+                    out.area = Some(p.area);
+                    out.volume = Some(p.volume);
+                    if p.volume <= 0.0 {
+                        out.issues.push("the volume is not positive".to_owned());
+                    }
+                }
+                Err(error) => out.issues.push(error.to_string()),
+            }
+        }
+        Body::Shell(id) => {
+            out.closed = free_boundaries(store, id)?.is_empty();
+            match occt_io::shell_properties(store, id) {
+                Ok(p) => out.area = Some(p.area),
+                Err(error) => out.issues.push(error.to_string()),
+            }
+        }
+    }
+    match body_bbox(store, body) {
+        Ok(bbox) => out.bbox = Some(bbox),
+        Err(error) => out.issues.push(error.to_string()),
+    }
+    Ok(())
+}
+
+/// Examines every part. Problems are recorded per body, not returned as errors.
+pub fn report(set: &mut ShapeSet) -> KernelResult<Report> {
+    let mut out = Report {
+        valid: true,
+        ..Report::default()
+    };
+    for index in 0..set.parts.len() {
+        let body = set.parts[index].body;
+        let mut one = BodyReport {
+            solid: matches!(body, Body::Solid(_)),
+            name: set.parts[index].name.clone(),
+            ..BodyReport::default()
+        };
+        examine(&mut set.store, body, &mut one)?;
+        one.valid = one.issues.is_empty();
+        out.valid &= one.valid;
+        if one.solid {
+            out.solids += 1;
+            out.volume += one.volume.unwrap_or(0.0);
+        }
+        out.shells += one.shells;
+        out.faces += one.faces;
+        out.edges += one.edges;
+        out.vertices += one.vertices;
+        out.area += one.area.unwrap_or(0.0);
+        if let Some(b) = one.bbox {
+            match &mut out.bbox {
+                Some(total) => {
+                    total.expand_point(b.min);
+                    total.expand_point(b.max);
+                }
+                None => out.bbox = Some(b),
+            }
+        }
+        out.bodies.push(one);
+    }
+    Ok(out)
+}

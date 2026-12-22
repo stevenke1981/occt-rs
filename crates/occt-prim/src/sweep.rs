@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use occt_core::{KernelError, KernelResult, ParamRange, UvRange};
 use occt_geom::Plane;
-use occt_math::{Ax1, Ax3, Dir3, Point3, Tolerance, Trsf, Vec3};
+use occt_math::{Ax3, Dir3, Point3, Tolerance, Vec3};
 use occt_topo::{BRepStore, Face, Orientation, Oriented, Shell, Solid, SolidId, Wire};
 
 use crate::make_linear_edge;
@@ -258,57 +258,48 @@ impl MakePipe {
                 detail: "require profile >= 3 points and spine >= 2 points".to_owned(),
             });
         }
-        let m = self.spine.len();
-        let mut tangents = Vec::with_capacity(m);
-        for i in 0..m {
-            let v = if i == 0 {
-                self.spine[1] - self.spine[0]
-            } else if i == m - 1 {
-                self.spine[m - 1] - self.spine[m - 2]
-            } else {
-                let d0 = Dir3::try_from_vec(self.spine[i] - self.spine[i - 1]).ok_or(
-                    KernelError::DegenerateGeometry {
-                        context: "MakePipe::build(spine segment)",
-                    },
-                )?;
-                let d1 = Dir3::try_from_vec(self.spine[i + 1] - self.spine[i]).ok_or(
-                    KernelError::DegenerateGeometry {
-                        context: "MakePipe::build(spine segment)",
-                    },
-                )?;
-                d0.as_vec() + d1.as_vec()
-            };
-            let t = Dir3::try_from_vec(v).ok_or(KernelError::DegenerateGeometry {
-                context: "MakePipe::build(spine tangent)",
-            })?;
-            tangents.push(t);
+        let mut directions = Vec::with_capacity(self.spine.len() - 1);
+        for pair in self.spine.windows(2) {
+            directions.push(Dir3::try_from_vec(pair[1] - pair[0]).ok_or(
+                KernelError::DegenerateGeometry {
+                    context: "MakePipe::build(spine segment)",
+                },
+            )?);
         }
 
-        // Initialize frame at spine[0] and parallel-transport along tangents[i].
-        let mut frame = Ax3::from_origin_and_z(self.spine[0], tangents[0]);
-        let mut sections = Vec::with_capacity(m);
-        for i in 0..m {
-            if i > 0 {
-                let prev_t = tangents[i - 1];
-                let curr_t = tangents[i];
-                let axis_v = prev_t.cross(curr_t);
-                let dot = prev_t.dot(curr_t).clamp(-1.0, 1.0);
-                let new_x = if let Some(rot_axis) = Dir3::try_from_vec(axis_v) {
-                    let angle = dot.acos();
-                    let rot = Trsf::rotation(Ax1::new(Point3::ORIGIN, rot_axis), angle);
-                    rot.try_apply_dir(frame.x_dir).unwrap_or(frame.x_dir)
-                } else {
-                    frame.x_dir
-                };
-                frame = Ax3::try_from_origin_z_x(self.spine[i], curr_t, new_x)
-                    .unwrap_or_else(|| Ax3::from_origin_and_z(self.spine[i], curr_t));
+        let frame = Ax3::from_origin_and_z(self.spine[0], directions[0]);
+        let mut ring: Vec<Point3> = self
+            .profile_2d
+            .iter()
+            .map(|&[px, py]| frame.to_world_point(px, py, 0.0))
+            .collect();
+        let mut sections = vec![ring.clone()];
+        // Each segment is a prism along its own direction, cut at every corner by
+        // the bisecting plane, so the profile keeps its size on both sides.
+        for (i, &direction) in directions.iter().enumerate() {
+            let end = self.spine[i + 1];
+            let d = direction.as_vec();
+            let normal = match directions.get(i + 1) {
+                Some(next) => Dir3::try_from_vec(d + next.as_vec()).ok_or(
+                    KernelError::DegenerateGeometry {
+                        context: "MakePipe::build(spine turns back on itself)",
+                    },
+                )?,
+                None => direction,
             }
-            let ring = self
-                .profile_2d
-                .iter()
-                .map(|&[px, py]| frame.to_world_point(px, py, 0.0))
-                .collect();
-            sections.push(ring);
+            .as_vec();
+            for p in &mut ring {
+                let travel = (end - *p).dot(normal) / d.dot(normal);
+                if !travel.is_finite() || travel <= 0.0 {
+                    return Err(KernelError::InvalidParameter {
+                        context: "MakePipe::build",
+                        detail: "a spine corner is too sharp for the profile and segment length"
+                            .to_owned(),
+                    });
+                }
+                *p = *p + d * travel;
+            }
+            sections.push(ring.clone());
         }
 
         MakeLoft::new(sections).build(store)
