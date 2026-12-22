@@ -3,13 +3,14 @@
 //! samples lie on the analytic form to within rounding.
 
 use std::collections::HashMap;
+use std::f64::consts::{FRAC_PI_2, TAU};
 use std::sync::Arc;
 
 use occt_core::{
     Curve3d, DescriptorSurface, KernelResult, ParamRange, Surface, SurfaceDescriptor, UvRange,
 };
 use occt_geom::{Circle3d, Line3d};
-use occt_math::{Ax3, Dir3, Point3, Vec3};
+use occt_math::{Ax3, Dir3, Point3, Tolerance, Vec3};
 use occt_topo::{
     BRepStore, Edge, EdgeId, Face, Orientation, Oriented, Shell, ShellId, Solid, SolidId, Wire,
     WireId,
@@ -244,7 +245,7 @@ impl Rebuild {
                     let extent = UvRange::new(
                         ParamRange {
                             start: 0.0,
-                            end: std::f64::consts::TAU,
+                            end: TAU,
                         },
                         face.surface.domain().v,
                     );
@@ -268,6 +269,76 @@ impl Rebuild {
         }
         Ok(store.add_shell(Shell::new(faces, shell.is_closed)))
     }
+}
+
+/// Seam and degenerate pole edges of a whole sphere, as `MakeSphere` builds
+/// them. Files may bound such a face by a single vertex, which the STEP writer
+/// cannot express again.
+fn sphere_wire(store: &mut BRepStore, frame: Ax3, radius: f64) -> KernelResult<WireId> {
+    let tol = Tolerance::STANDARD.confusion;
+    let south = store.add_vertex(frame.origin + frame.z_dir.as_vec() * -radius, tol);
+    let north = store.add_vertex(frame.origin + frame.z_dir.as_vec() * radius, tol);
+    let range = ParamRange {
+        start: -FRAC_PI_2,
+        end: FRAC_PI_2,
+    };
+    let meridian = Ax3 {
+        origin: frame.origin,
+        x_dir: frame.x_dir,
+        y_dir: frame.z_dir,
+        z_dir: -frame.y_dir,
+    };
+    let mut add = |start, end, curve, range, is_degenerated| {
+        store.add_edge(Edge {
+            start,
+            end,
+            curve,
+            range,
+            tolerance: tol,
+            is_degenerated,
+        })
+    };
+    let circle: Arc<dyn Curve3d> = Arc::new(Circle3d::new(meridian, radius, range)?);
+    let seam = add(south, north, Some(circle), range, false);
+    let turn = ParamRange {
+        start: 0.0,
+        end: TAU,
+    };
+    let top = add(north, north, None, turn, true);
+    let bottom = add(south, south, None, turn, true);
+    Ok(store.add_wire(Wire::new(
+        vec![
+            Oriented::forward(bottom),
+            Oriented::forward(seam),
+            Oriented::reversed(top),
+            Oriented::reversed(seam),
+        ],
+        true,
+    )))
+}
+
+/// A sphere solid whose only face has no edge, given the usual seam.
+pub(super) fn close_sphere(store: &mut BRepStore, id: SolidId) -> KernelResult<SolidId> {
+    let faces = store.solid_faces(id)?;
+    let [only] = faces[..] else {
+        return Ok(id);
+    };
+    let mut face = store.face(only.id)?.clone();
+    let Some(SurfaceDescriptor::Sphere { frame, radius }) = face.surface.descriptor() else {
+        return Ok(id);
+    };
+    for &wire in std::iter::once(&face.outer_wire).chain(&face.inner_wires) {
+        for edge in &store.wire(wire)?.edges {
+            if !store.edge(edge.id)?.is_degenerated {
+                return Ok(id);
+            }
+        }
+    }
+    face.outer_wire = sphere_wire(store, frame, radius)?;
+    face.inner_wires.clear();
+    let face = store.add_face(face);
+    let shell = store.add_shell(Shell::new(vec![Oriented { id: face, ..only }], true));
+    Ok(store.add_solid(Solid::new(shell, Vec::new())))
 }
 
 /// A copy of `solid` with spline planes, cylinders, spheres, lines and circles

@@ -7,7 +7,7 @@ use occt_core::{KernelError, KernelResult};
 use occt_math::Trsf;
 use occt_topo::{BRepStore, transform_solid};
 
-use super::{Body, Format, Part, ShapeSet, brep};
+use super::{Body, Format, Part, ShapeSet, brep, canonical};
 
 /// Largest accepted input file, as in the Forma worker.
 pub const MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024;
@@ -216,6 +216,11 @@ impl ShapeSet {
         }
         if self.parts.len() == first {
             return Err(unsupported("the file holds no solid, shell or face"));
+        }
+        for part in &mut self.parts[first..] {
+            if let Body::Solid(id) = part.body {
+                part.body = Body::Solid(canonical::close_sphere(&mut self.store, id)?);
+            }
         }
         Ok(first..self.parts.len())
     }

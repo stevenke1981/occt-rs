@@ -1,5 +1,6 @@
 //! STEP, IGES and BREP output, verified by reading the text back.
 
+use std::collections::HashMap;
 use std::io::Write as _;
 use std::ops::Range;
 use std::path::Path;
@@ -7,7 +8,7 @@ use std::path::Path;
 use occt_core::{KernelError, KernelResult};
 use occt_io::{IgesWriteMode, StepProtocol};
 use occt_math::Trsf;
-use occt_topo::{Assembly, AssemblyNode};
+use occt_topo::{Assembly, AssemblyNode, BRepStore, SolidId};
 
 use super::load::{load_bytes, unsupported};
 use super::measure::measure;
@@ -55,6 +56,25 @@ fn step_text(
     occt_io::write_step_assembly_with_protocol(&mut set.store, &assembly, protocol)
 }
 
+/// Whether a face is bounded by nothing but seams and degenerate edges.
+fn has_loopless_face(store: &BRepStore, solid: SolidId) -> KernelResult<bool> {
+    for face in store.solid_faces(solid)? {
+        let face = store.face(face.id)?;
+        let mut uses = HashMap::new();
+        for &wire in std::iter::once(&face.outer_wire).chain(&face.inner_wires) {
+            for edge in &store.wire(wire)?.edges {
+                if !store.edge(edge.id)?.is_degenerated {
+                    *uses.entry(edge.id).or_insert(0) += 1;
+                }
+            }
+        }
+        if uses.values().all(|&n| n > 1) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Total volume of the solids of `parts`.
 fn volume(set: &ShapeSet, parts: Range<usize>) -> KernelResult<(usize, f64)> {
     let mut total = (0, 0.0);
@@ -89,7 +109,16 @@ pub fn write_shapes(
                     Body::Shell(id) => shells.push(id),
                 }
             }
-            occt_io::write_iges_shapes(&set.store, &solids, &shells, IgesWriteMode::BrepSolid)?
+            // A face without a boundary loop (a full sphere or torus) in a
+            // type 186 solid crashes the Open CASCADE reader; such solids are
+            // written as trimmed surfaces.
+            let mut mode = IgesWriteMode::BrepSolid;
+            for &id in &solids {
+                if has_loopless_face(&set.store, id)? {
+                    mode = IgesWriteMode::TrimmedSurfaces;
+                }
+            }
+            occt_io::write_iges_shapes(&set.store, &solids, &shells, mode)?
         }
         Format::Brep => {
             let mut solids = Vec::new();

@@ -14,7 +14,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+from OCP.Bnd import Bnd_Box
 from OCP.BRep import BRep_Builder
+from OCP.BRepBndLib import BRepBndLib
 from OCP.BRepAlgoAPI import (BRepAlgoAPI_Common, BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse,
                              BRepAlgoAPI_Section)
 from OCP.BRepBuilderAPI import (BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace,
@@ -160,6 +162,14 @@ def write(shape, path, kind):
         assert writer.Write(str(path))
 
 
+def write_faces(shape, path):
+    """Loose faces as trimmed surfaces, the form Forma's export uses."""
+    Interface_Static.SetIVal_s("write.iges.brep.mode", 0)
+    writer = IGESControl_Writer("MM", 0)
+    assert writer.AddShape(shape)
+    assert writer.Write(str(path))
+
+
 def read(path):
     reader = STEPControl_Reader() if path.suffix == ".step" else IGESControl_Reader()
     assert reader.ReadFile(str(path)) == IFSelect_RetDone, f"OCCT cannot read {path}"
@@ -168,6 +178,10 @@ def read(path):
 
 
 def measure(shape, mode):
+    if mode == "info":
+        # Exact for the analytic shapes, and far more accurate than OCCT's
+        # own quadrature on surfaces of extrusion.
+        shape = BRepBuilderAPI_NurbsConvert(shape, True).Shape()
     count = lambda kind: sum(1 for _ in children(shape, kind))
     out = {"valid": not shape.IsNull() and BRepCheck_Analyzer(shape).IsValid()}
     if mode == "section":
@@ -181,7 +195,7 @@ def measure(shape, mode):
         volume, area = 0.0, 0.0
         for solid in children(shape, TopAbs_SOLID):
             props = GProp_GProps()
-            BRepGProp.VolumeProperties_s(solid, props, 1e-9, True)
+            BRepGProp.VolumePropertiesGK_s(solid, props, 1e-10, True)
             volume += abs(props.Mass())
         props = GProp_GProps()
         BRepGProp.SurfaceProperties_s(shape, props, 1e-9)
@@ -206,6 +220,94 @@ def relative(ours, theirs):
     return abs(ours - theirs) / max(abs(theirs), 1.0)
 
 
+def run_cli(exe, *args):
+    run = subprocess.run([exe, *map(str, args)], capture_output=True, text=True,
+                         encoding="utf-8", timeout=120)
+    try:
+        return run.returncode, json.loads(run.stdout)
+    except ValueError:
+        return run.returncode, {"error": {"message": run.stderr.strip()[:200]}}
+
+
+def bounds(shape):
+    box_ = Bnd_Box()
+    BRepBndLib.AddOptimal_s(shape, box_, False, False)
+    return [*box_.CornerMin().Coord(), *box_.CornerMax().Coord()]
+
+
+def check_info_and_convert(exe, path, work, rows):
+    """`info` and `convert` on one input file."""
+    shape = read(path)
+    expected = measure(shape, "info")
+    faces = sum(1 for _ in children(shape, TopAbs_FACE))
+    code, got = run_cli(exe, "info", path)
+    if code:
+        rows.append((path.name, "info", "MISMATCH " + got["error"]["message"][:120], "", 1.0))
+        return 1
+    size = max(1.0, max(map(abs, bounds(shape))))
+    ours_box = got["bbox"]["min"] + got["bbox"]["max"]
+    box_error = max(abs(a - b) for a, b in zip(ours_box, bounds(shape))) / size
+    error = max(relative(got["volume"], expected["volume"]),
+                relative(got["area"], expected["area"]))
+    ok = (got["valid"] and got["solids"] == expected["solids"] and got["faces"] == faces
+          and error <= 1e-5 and box_error <= 1e-5)
+    rows.append((path.name, "info", f"{'' if ok else 'MISMATCH '}n={got['solids']} "
+                 f"f={got['faces']} V={got['volume']:.8g} box={box_error:.1e}",
+                 f"n={expected['solids']} f={faces} V={expected['volume']:.8g}", error))
+    failures = 0 if ok else 1
+    for suffix, extra in ((".step", ("--protocol", "ap242")), (".step", ("--protocol", "ap203")),
+                          (".igs", ())):
+        out = work / f"{path.stem}_{(extra or ('', 'iges'))[1]}{suffix}"
+        out.unlink(missing_ok=True)
+        code, got = run_cli(exe, "convert", path, out, *extra)
+        label = "to " + out.name.rsplit("_", 1)[1]
+        if code:
+            refused = got["error"].get("kind") == "unsupported"
+            rows.append((path.name, label, ("ERROR " if refused else "MISMATCH ")
+                         + got["error"]["message"][:120], "", 1.0))
+            failures += 0 if refused else 1
+            continue
+        back = measure(read(out), "info")
+        # A sphere goes to IGES as trimmed surfaces: faces, no solid.
+        surfaces = suffix == ".igs" and back["solids"] == 0
+        error = relative(back["area"], expected["area"])
+        if not surfaces:
+            error = max(error, relative(back["volume"], expected["volume"]))
+        ok = back["valid"] and error <= 1e-5 and (surfaces or
+                                                  back["solids"] == expected["solids"])
+        failures += 0 if ok else 1
+        rows.append((path.name, label, f"{'' if ok else 'MISMATCH '}n={back['solids']} "
+                     f"V={back['volume']:.8g}", f"V={expected['volume']:.8g}", error))
+    return failures
+
+
+def check_sew(exe, work, rows):
+    """Six loose faces of a box and of a capped cylinder, sewn into solids."""
+    failures = 0
+    for name, shape in (("sew_box", box(0, 0, 0, 7, 5, 3)),
+                        ("sew_cyl", cylinder((1, 2, 3), 4, 6))):
+        inputs = []
+        for i, face in enumerate(children(shape, TopAbs_FACE)):
+            path = work / f"{name}_{i}.igs"
+            write_faces(face, path)
+            inputs.append(path)
+        out = work / f"{name}.step"
+        out.unlink(missing_ok=True)
+        code, got = run_cli(exe, "sew", out, *inputs, "--tolerance", "1e-6")
+        expected = measure(shape, "info")
+        if code:
+            rows.append((name, "sew", "MISMATCH " + got["error"]["message"][:120], "", 1.0))
+            failures += 1
+            continue
+        back = measure(read(out), "info")
+        error = relative(back["volume"], expected["volume"])
+        ok = back["valid"] and back["solids"] == 1 and error <= 1e-5
+        failures += 0 if ok else 1
+        rows.append((name, "sew", f"{'' if ok else 'MISMATCH '}V={back['volume']:.8g}",
+                     f"V={expected['volume']:.8g}", error))
+    return failures
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--gen")
@@ -226,6 +328,8 @@ def main():
         if args.gen:
             continue
         a, b = read(pa), read(pb)
+        for path in (pa, pb):
+            failures += check_info_and_convert(args.exe, path, work, rows)
         for mode in modes:
             out = work / f"{name}_{mode}.step"
             out.unlink(missing_ok=True)
@@ -260,6 +364,9 @@ def main():
             if not ok:
                 failures += 1
                 rows[-1] = rows[-1][:2] + ("MISMATCH " + rows[-1][2],) + rows[-1][3:]
+    if not args.gen and not args.only:
+        failures += check_sew(args.exe, work, rows)
+    unsupported = sum(row[2].startswith("ERROR") for row in rows)
     for row in rows:
         print(f"{row[0]:14} {row[1]:9} ours {row[2]:48} occt {row[3]:48} {row[4]:.2e}")
     print(f"{len(rows)} operations, {failures} mismatches, {unsupported} unsupported")
