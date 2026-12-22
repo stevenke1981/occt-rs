@@ -80,7 +80,7 @@ Evidence:
 | Planes, cylinders, cones, spheres, tori, fillets | matches OCCT (oracle) |
 | NURBS, including analytic surfaces written as NURBS | matches OCCT (oracle) |
 | Spline extrusion, spline revolution, spline loft | matches OCCT (oracle). A revolved spline cut takes about 5 s |
-| Swept pipe (circle along a spline) | matches OCCT volume within 2e-9, but each operation takes 46-56 s (probe) |
+| Swept pipe (circle along a spline) | matches OCCT volume within 2e-9 (the areas OCCT integrates differ by up to 5e-5 on the spline face; fine meshes of both agree to 1e-6), but each operation takes 46-56 s (probe) |
 | Ellipse extrusion or revolution | refused (probe). `round/stress` commit `7dbaa68` adds the missing NURBS data |
 | Two overlapping solids inside one operand | refused |
 
