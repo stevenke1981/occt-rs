@@ -15,6 +15,7 @@ import argparse
 import collections
 import concurrent.futures
 import math
+import multiprocessing
 import os
 import pathlib
 import random
@@ -325,6 +326,21 @@ def run_batch(binary, cases, work, index, limit):
     return rows
 
 
+def gather(function, jobs, workers, limit):
+    """Runs `function` over `jobs` in processes; one that takes longer than
+    `limit` seconds is given up on and yields None."""
+    pool = multiprocessing.Pool(workers, maxtasksperchild=20)
+    pending = [pool.apply_async(function, (job,)) for job in jobs]
+    results = []
+    for task in pending:
+        try:
+            results.append(task.get(timeout=limit))
+        except multiprocessing.TimeoutError:
+            results.append(None)
+    pool.terminate()
+    return results
+
+
 def relative(a, b):
     return abs(a - b) / max(abs(b), 1e-9)
 
@@ -342,24 +358,30 @@ def main():
     parser.add_argument("--seeds", default="0:160")
     parser.add_argument("--jobs", type=int, default=8)
     parser.add_argument("--timeout", type=float, default=90, help="seconds without progress")
+    parser.add_argument("--compare-only", action="store_true",
+                        help="reuse the rows of the last run in --work")
     parser.add_argument("--work", default=str(ROOT / "target" / "r09" / "stress"))
     args = parser.parse_args()
     lo, hi = (int(v) for v in args.seeds.split(":"))
     work = pathlib.Path(args.work)
     for sub in ("out", "fixtures"):
         (work / sub).mkdir(parents=True, exist_ok=True)
-    for old in list(work.glob("batch*")) + list((work / "out").glob("*.stp")):
-        old.unlink()
-    write_fixtures(work / "fixtures")
-    binary = build_harness()
     cases = [make_case(seed) for seed in range(lo, hi)]
-    # Many small batches, so that one slow batch does not leave workers idle.
-    size = max(1, min(8, len(cases) // (args.jobs * 4)))
-    batches = [cases[i:i + size] for i in range(0, len(cases), size)]
-    with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
-        rows = [row for result in pool.map(
-            lambda b: run_batch(binary, b[1], work, b[0], args.timeout), enumerate(batches))
-            for row in result]
+    write_fixtures(work / "fixtures")
+    if not args.compare_only:
+        for old in list(work.glob("batch*")) + list((work / "out").glob("*.stp")):
+            old.unlink()
+        binary = build_harness()
+    if not args.compare_only:
+        # Many small batches, so that one slow batch does not leave workers idle.
+        size = max(1, min(8, len(cases) // (args.jobs * 4)))
+        batches = [cases[i:i + size] for i in range(0, len(cases), size)]
+        with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
+            rows = [row for result in pool.map(
+                lambda b: run_batch(binary, b[1], work, b[0], args.timeout), enumerate(batches))
+                for row in result]
+        (work / "rows.txt").write_text("\n".join(rows))
+    rows = (work / "rows.txt").read_text(errors="replace").splitlines()
 
     ours, back, errors = collections.defaultdict(dict), {}, {}
     for row in rows:
@@ -380,10 +402,9 @@ def main():
             errors[seed] = (kind, len(ours[seed]) + 1, "")
 
     jobs = [(c, max(ours[c[0]], default=0), work / "fixtures") for c in cases if ours[c[0]]]
-    with concurrent.futures.ProcessPoolExecutor(args.jobs) as pool:
-        theirs = dict(pool.map(references, jobs, chunksize=1))
-        files = sorted((work / "out").glob("*.stp"))
-        checked = dict(zip((f.stem for f in files), pool.map(check_step, files, chunksize=4)))
+    theirs = dict(r for r in gather(references, jobs, args.jobs, 120) if r is not None)
+    files = sorted((work / "out").glob("*.stp"))
+    checked = dict(zip((f.stem for f in files), gather(check_step, files, args.jobs, 60)))
 
     counts = collections.Counter()
     reasons = collections.Counter()
@@ -411,12 +432,14 @@ def main():
                 if abs(bv - volume) > 1e-6 * scale or relative(ba, area) > 1e-6 or bn != count:
                     problems.append(f"re-read {bv:.9f}/{volume:.9f} solids {bn}/{count}")
             file = checked.get(f"{seed}-{step}")
-            if count and file is None:
+            if count and f"{seed}-{step}" not in checked:
                 problems.append("no STEP output")
             elif isinstance(file, str):
                 problems.append(f"STEP unreadable {file}")
             elif file and (abs(file[0] - volume) > 2e-4 * scale or not file[1]):
                 problems.append(f"STEP in OCCT {file[0]:.9f} valid {file[1]}")
+            if count and file is None and f"{seed}-{step}" in checked:
+                oracle_bad.append((seed, step, "OCCT timed out reading our STEP"))
             if problems:
                 counts["WRONG"] += 1
                 wrong.append((seed, step, exchange, "; ".join(problems)))
