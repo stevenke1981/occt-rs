@@ -71,7 +71,6 @@ pub(super) struct EdgeModel {
 pub(super) struct VertexModel {
     pub id: VertexId,
     pub point: Point3,
-    pub tolerance: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -156,7 +155,10 @@ fn handedness(surface: &dyn Surface) -> f64 {
     }
 }
 
-fn edge_curve(store: &BRepStore, id: EdgeId) -> KernelResult<(Arc<dyn Curve3d>, [f64; 2])> {
+pub(super) fn edge_curve(
+    store: &BRepStore,
+    id: EdgeId,
+) -> KernelResult<(Arc<dyn Curve3d>, [f64; 2])> {
     let edge = store.edge(id)?;
     if let Some(curve) = &edge.curve {
         return Ok((curve.clone(), [edge.range.start, edge.range.end]));
@@ -220,7 +222,7 @@ fn face_trim(store: &BRepStore, face: &occt_topo::Face, carrier: &Carrier) -> Ke
 }
 
 /// The `v` direction leading out of every face of this surface, if one exists.
-fn open_direction(carrier: &Carrier) -> Option<f64> {
+pub(super) fn open_direction(carrier: &Carrier) -> Option<f64> {
     match carrier.surface.descriptor() {
         Some(SurfaceDescriptor::Plane { .. } | SurfaceDescriptor::Cylinder { .. }) => Some(1.0),
         Some(SurfaceDescriptor::Cone { semi_angle, .. }) => Some(semi_angle.signum()),
@@ -387,8 +389,11 @@ fn uv_box(face: &FaceModel) -> KernelResult<[[f64; 2]; 2]> {
     let mid_u = 0.5 * (out[0][0] + out[0][1]);
     for &pole in &carrier.poles {
         let uv = [mid_u, pole];
-        if face.place(carrier.point(uv), uv) != Place::Out {
+        let place = face.place(carrier.point(uv), uv);
+        if place == Place::In {
             out[0] = natural[0];
+        }
+        if place != Place::Out {
             out[1] = [out[1][0].min(pole), out[1][1].max(pole)];
         }
     }
@@ -538,12 +543,8 @@ impl Model {
 
     fn add_vertex(&mut self, store: &BRepStore, id: VertexId) -> KernelResult<()> {
         if self.vertices.iter().all(|v| v.id != id) {
-            let v = store.vertex(id)?;
-            self.vertices.push(VertexModel {
-                id,
-                point: v.point,
-                tolerance: v.tolerance,
-            });
+            let point = store.vertex(id)?.point;
+            self.vertices.push(VertexModel { id, point });
         }
         Ok(())
     }

@@ -252,6 +252,55 @@ fn ordered(a: Full, b: Full) -> Option<f64> {
     })
 }
 
+/// Whether the two surfaces can touch but never pass through each other.
+pub(super) fn only_touching(a: Full, b: Full) -> bool {
+    use SurfaceDescriptor as S;
+    const SLACK: f64 = 1e-6;
+    let parallel = |x: Vec3, y: Vec3| x.cross(y).norm() <= 1e-12;
+    // Distance between centres or axes against the two ways of being tangent.
+    let apart = |d: f64, r: f64, s: f64| d >= r + s - SLACK || d <= (r - s).abs() + SLACK;
+    let ordered = |x: Full, y: Full| match (x, y) {
+        (Full::Surface(S::Plane { frame }), Full::Surface(S::Sphere { frame: g, radius })) => {
+            (g.origin - frame.origin).dot(frame.z_dir.as_vec()).abs() >= radius - SLACK
+        }
+        (Full::Surface(S::Plane { frame }), Full::Surface(S::Cylinder { frame: g, radius }))
+            if frame.z_dir.as_vec().dot(g.z_dir.as_vec()).abs() <= 1e-12 =>
+        {
+            (g.origin - frame.origin).dot(frame.z_dir.as_vec()).abs() >= radius - SLACK
+        }
+        (
+            Full::Surface(S::Sphere { frame, radius }),
+            Full::Surface(S::Sphere {
+                frame: g,
+                radius: s,
+            }),
+        ) => apart(frame.origin.distance(g.origin), radius, s),
+        (
+            Full::Surface(S::Cylinder { frame, radius }),
+            Full::Surface(S::Sphere {
+                frame: g,
+                radius: s,
+            }),
+        ) => {
+            let d = (g.origin - frame.origin).cross(frame.z_dir.as_vec()).norm();
+            // A larger sphere crosses the cylinder even when nearly centred.
+            d >= radius + s - SLACK || d <= radius - s + SLACK
+        }
+        (
+            Full::Surface(S::Cylinder { frame, radius }),
+            Full::Surface(S::Cylinder {
+                frame: g,
+                radius: s,
+            }),
+        ) if parallel(frame.z_dir.as_vec(), g.z_dir.as_vec()) => {
+            let d = (g.origin - frame.origin).cross(frame.z_dir.as_vec()).norm();
+            apart(d, radius, s)
+        }
+        _ => false,
+    };
+    ordered(a, b) || ordered(b, a)
+}
+
 /// A distance no two points of the carriers can be closer than.
 pub(super) fn lower_bound(a: Full, b: Full) -> f64 {
     let mut best = 0.0_f64;

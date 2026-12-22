@@ -253,8 +253,8 @@ impl Geometry {
         [Vec3::X, Vec3::Y, Vec3::Z].map(|n| self.interval(cell, n))
     }
 
-    /// Halves a cell, along its longer direction for a surface.
-    pub fn split(&self, cell: &Cell) -> Option<[Cell; 2]> {
+    /// Halves a cell, a surface one along `direction` or else its longer one.
+    pub fn split(&self, cell: &Cell, direction: Option<usize>) -> Option<[Cell; 2]> {
         match cell {
             Cell::Point(_) => None,
             Cell::Curve { t, hull } => {
@@ -284,7 +284,7 @@ impl Geometry {
                     + surface.point(mu, mv).distance(surface.point(u[1], mv));
                 let along_v = surface.point(mu, v[0]).distance(surface.point(mu, mv))
                     + surface.point(mu, mv).distance(surface.point(mu, v[1]));
-                let axis = usize::from(along_v > along_u);
+                let axis = direction.unwrap_or(usize::from(along_v > along_u));
                 if let Some(patch) = hull {
                     let [a, b] = patch.halves(axis);
                     return Some([a, b].map(|p| Cell::Surface {

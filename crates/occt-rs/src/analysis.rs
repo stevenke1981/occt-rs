@@ -9,6 +9,7 @@
 mod analytic;
 mod bezier;
 mod cell;
+mod check;
 mod classify;
 mod model;
 mod param;
@@ -17,6 +18,7 @@ mod search;
 mod solve;
 mod trim;
 
+pub use check::{CheckReport, Problem, ProblemKind, check_shape};
 pub use classify::PointState;
 
 use occt_core::{KernelError, KernelResult};

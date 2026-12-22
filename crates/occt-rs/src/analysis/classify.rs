@@ -48,7 +48,6 @@ pub(super) fn near_boundary(model: &Model, p: Point3, limit: f64) -> bool {
         vertices: vec![VertexModel {
             id: occt_core::Id::new(0, 0),
             point: p,
-            tolerance: 0.0,
         }],
         ..Model::default()
     };

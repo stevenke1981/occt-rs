@@ -50,11 +50,11 @@ impl<T> Ord for Entry<T> {
     }
 }
 
-struct Entity<'a> {
+pub(super) struct Entity<'a> {
     item: Item,
-    geometry: Geometry,
+    pub geometry: Geometry,
     limits: Limits,
-    cells: Vec<Cell>,
+    pub cells: Vec<Cell>,
     bounds: Bounds,
     /// Parameter widths of the whole entity.
     width: [f64; 2],
@@ -62,7 +62,7 @@ struct Entity<'a> {
     full: Full,
 }
 
-fn entity(model: &Model, item: Item) -> Entity<'_> {
+pub(super) fn entity(model: &Model, item: Item) -> Entity<'_> {
     match item {
         Item::Vertex(i) => {
             let p = model.vertices[i].point;
@@ -117,6 +117,25 @@ impl Entity<'_> {
         }
     }
 
+    /// Halves a cell, never refining a surface direction that is fine enough
+    /// while the other is not (near a pole the lengths mislead).
+    fn split(&self, cell: &Cell) -> Option<[Cell; 2]> {
+        let direction = match cell {
+            Cell::Surface { u, v, .. } => {
+                match (
+                    u[1] - u[0] <= LEAF * self.width[0],
+                    v[1] - v[0] <= LEAF * self.width[1],
+                ) {
+                    (true, false) => Some(1),
+                    (false, true) => Some(0),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        self.geometry.split(cell, direction)
+    }
+
     fn outside(&self, cell: &Cell) -> bool {
         match (self.face, cell) {
             (Some(f), Cell::Surface { u, v, .. }) => f.outside(*u, *v),
@@ -128,6 +147,95 @@ impl Entity<'_> {
     fn holds(&self, p: Point3, uv: [f64; 2]) -> bool {
         self.face.is_none_or(|f| f.place(p, uv) != Place::Out)
     }
+}
+
+/// A point where two entities meet, with the parameters on each.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Meeting {
+    pub point: Point3,
+    pub a: [f64; 2],
+    pub b: [f64; 2],
+}
+
+/// Largest number of piece pairs examined to list the meetings of two entities.
+const MEETING_BUDGET: usize = 20_000;
+/// Meetings kept for one pair; more than this is a shared stretch.
+const MEETINGS: usize = 48;
+
+/// Points where the two entities come within `tolerance`, spread at least
+/// `apart` from each other. `false` when the search was cut short.
+pub(super) fn meetings(
+    a: &Entity<'_>,
+    b: &Entity<'_>,
+    tolerance: f64,
+    apart: f64,
+) -> (Vec<Meeting>, bool) {
+    let mut found: Vec<Meeting> = Vec::new();
+    let far = |x: &Cell, y: &Cell| {
+        let (p, uv) = a.geometry.center(x);
+        let (q, st) = b.geometry.center(y);
+        let directions = [
+            q - p,
+            a.geometry.normal(uv).unwrap_or(Vec3::ZERO),
+            b.geometry.normal(st).unwrap_or(Vec3::ZERO),
+        ];
+        let boxes = (&a.geometry.bounds(x), &b.geometry.bounds(y));
+        separation((&a.geometry, x), (&b.geometry, y), boxes, &directions) > tolerance
+    };
+    let mut stack: Vec<(Cell, Cell)> = a
+        .cells
+        .iter()
+        .flat_map(|x| b.cells.iter().map(move |y| (x.clone(), y.clone())))
+        .collect();
+    let mut visited = 0;
+    while let Some((x, y)) = stack.pop() {
+        if far(&x, &y) {
+            continue;
+        }
+        visited += 1;
+        if visited > MEETING_BUDGET || found.len() >= MEETINGS {
+            return (found, false);
+        }
+        if a.small(&x) && b.small(&y) {
+            let (_, start_a) = a.geometry.center(&x);
+            let (_, start_b) = b.geometry.center(&y);
+            let s = minimise(
+                (&a.geometry, &a.limits),
+                (&b.geometry, &b.limits),
+                start_a,
+                start_b,
+            );
+            if s.distance <= tolerance
+                && found.iter().all(|m| m.point.distance(s.p) > apart)
+                && a.holds(s.p, s.a)
+                && b.holds(s.q, s.b)
+            {
+                found.push(Meeting {
+                    point: s.p,
+                    a: s.a,
+                    b: s.b,
+                });
+            }
+            continue;
+        }
+        let first = !a.small(&x);
+        let parts = if first { a.split(&x) } else { b.split(&y) };
+        let Some(parts) = parts else {
+            continue;
+        };
+        for part in parts {
+            let pair = if first {
+                (part, y.clone())
+            } else {
+                (x.clone(), part)
+            };
+            if (first && a.outside(&pair.0)) || (!first && b.outside(&pair.1)) {
+                continue;
+            }
+            stack.push(pair);
+        }
+    }
+    (found, true)
 }
 
 pub(super) struct Search {
@@ -329,11 +437,7 @@ impl Search {
                 }
             };
             let first = size(a, &x) >= size(b, &y);
-            let parts = if first {
-                a.geometry.split(&x)
-            } else {
-                b.geometry.split(&y)
-            };
+            let parts = if first { a.split(&x) } else { b.split(&y) };
             let Some(parts) = parts else {
                 continue;
             };

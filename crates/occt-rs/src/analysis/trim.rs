@@ -209,10 +209,18 @@ enum Ray {
 }
 
 impl Trim {
-    /// Crossings of a ray towards `direction * v` by all boundary segments.
-    fn parity(&self, carrier: &Carrier, q: [f64; 2], direction: f64) -> bool {
+    /// Parity of the boundary segments crossed by a ray towards
+    /// `direction * v`, over one loop or all of them.
+    pub fn parity(
+        &self,
+        carrier: &Carrier,
+        q: [f64; 2],
+        direction: f64,
+        loop_index: Option<usize>,
+    ) -> bool {
         let mut odd = false;
-        for side in &self.sides {
+        let chosen = |s: &&Side| loop_index.is_none_or(|l| s.loop_index == l);
+        for side in self.sides.iter().filter(chosen) {
             for w in side.uv.windows(2) {
                 let (mut a, mut b) = (w[0], w[1]);
                 if let Some(period) = carrier.period[0] {
@@ -250,7 +258,7 @@ impl Trim {
                 a[0] + 0.5037 * e[0] - 1e-6 * e[1],
                 a[1] + 0.5037 * e[1] + 1e-6 * e[0],
             ];
-            votes += if self.parity(carrier, q, direction) {
+            votes += if self.parity(carrier, q, direction, None) {
                 1
             } else {
                 -1
