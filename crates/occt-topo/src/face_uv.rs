@@ -20,11 +20,23 @@ const GAUSS: [(f64, f64); 4] = [
     (0.861_136_311_594_052_6, 0.347_854_845_137_453_85),
 ];
 
+/// Integrands evaluated together: area, flux and the three normal components.
+type Values = [f64; 5];
+type Density<'d> = &'d dyn Fn(f64, f64) -> Values;
+
+fn add(sum: &mut Values, value: Values, weight: f64) {
+    for (total, part) in sum.iter_mut().zip(value) {
+        *total += part * weight;
+    }
+}
+
 /// One boundary loop unwrapped in parameter space.
 struct Loop {
     points: Vec<(f64, f64)>,
     /// Whole periods of `u` covered between the first and last point.
     winding: i32,
+    /// Multiplier making the outer loop positive and holes negative.
+    factor: f64,
 }
 
 pub(crate) struct FaceUv<'a> {
@@ -35,12 +47,14 @@ pub(crate) struct FaceUv<'a> {
     planar: bool,
 }
 
-/// Integrals over the trimmed region, taken with the natural surface normal.
+/// Integrals over the trimmed region, taken with the surface's normal.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct FaceMeasure {
     pub(crate) area: f64,
     /// Integral of `(S - origin) . n dA / 3`.
     pub(crate) flux: f64,
+    /// Integral of `n dA`; the sum over a closed shell vanishes.
+    pub(crate) vector_area: Vec3,
 }
 
 fn periods(surface: &dyn Surface) -> (Option<f64>, Option<f64>) {
@@ -177,7 +191,26 @@ impl<'a> FaceUv<'a> {
             };
             uv.loops.push(found);
         }
+        uv.normalise_holes();
         Ok(Some(uv))
+    }
+
+    /// Holes subtract from the region whichever way their wires run.
+    fn normalise_holes(&mut self) {
+        if self.loops.len() < 2 || self.loops.iter().any(|l| l.winding != 0) {
+            return;
+        }
+        for (index, boundary) in self.loops.iter_mut().enumerate() {
+            let points = &boundary.points;
+            let area: f64 = (0..points.len())
+                .map(|i| {
+                    let (a, b) = (points[i], points[(i + 1) % points.len()]);
+                    (a.0 - points[0].0 + b.0 - points[0].0) * (b.1 - a.1)
+                })
+                .sum();
+            let wanted = if index == 0 { 1.0 } else { -1.0 };
+            boundary.factor = wanted * area.signum();
+        }
     }
 
     fn project_wire(
@@ -254,7 +287,11 @@ impl<'a> FaceUv<'a> {
             }
             _ => 0,
         };
-        Ok(Some(Loop { points, winding }))
+        Ok(Some(Loop {
+            points,
+            winding,
+            factor: 1.0,
+        }))
     }
 
     fn mean_u(&self) -> f64 {
@@ -266,42 +303,63 @@ impl<'a> FaceUv<'a> {
         sum / count.max(1) as f64
     }
 
+    /// Quadrature panel widths: an eighth of a turn or of the domain. Plane
+    /// integrands need no subdivision.
+    fn panel_widths(&self) -> (f64, f64) {
+        if self.planar {
+            return (f64::INFINITY, f64::INFINITY);
+        }
+        let domain = self.surface.domain();
+        let width = |period: Option<f64>, length: f64| period.unwrap_or(length).max(1e-12) / 8.0;
+        (
+            width(self.period_u, domain.u.length()),
+            width(self.period_v, domain.v.length()),
+        )
+    }
+
     /// Integral of `density(u, v)` for `u` from `from` to `to`.
-    fn along_u(&self, from: f64, to: f64, v: f64, density: &dyn Fn(f64, f64) -> f64) -> f64 {
-        let panels = ((to - from).abs() / (TAU / 8.0)).ceil().clamp(1.0, 16.0) as usize;
+    fn along_u(&self, from: f64, to: f64, v: f64, density: Density<'_>) -> Values {
+        let panels = ((to - from).abs() / self.panel_widths().0)
+            .ceil()
+            .clamp(1.0, 16.0) as usize;
         let width = (to - from) / panels as f64;
-        let mut sum = 0.0;
+        let mut sum = Values::default();
         for k in 0..panels {
             let mid = from + (k as f64 + 0.5) * width;
             for (node, weight) in GAUSS {
-                sum += density(mid + node * width * 0.5, v) * weight * width * 0.5;
+                add(
+                    &mut sum,
+                    density(mid + node * width * 0.5, v),
+                    weight * width * 0.5,
+                );
             }
         }
         sum
     }
 
     /// Signed integral over the region left of the loops in the `(u, v)` plane.
-    fn green(&self, reference: f64, density: &dyn Fn(f64, f64) -> f64) -> f64 {
-        let primitive = |u: f64, v: f64| self.along_u(reference, u, v, density);
-        let vertical = |u0: f64, v0: f64, u1: f64, v1: f64| {
-            let (dv, mut sum) = (v1 - v0, 0.0);
+    fn green(&self, reference: f64, density: Density<'_>) -> Values {
+        let vertical = |total: &mut Values, (u0, v0): (f64, f64), (u1, v1): (f64, f64)| {
+            let dv = v1 - v0;
             if dv.abs() <= 1e-12 {
-                return 0.0;
+                return;
             }
-            let panels = (dv.abs() / (TAU / 8.0)).ceil().clamp(1.0, 16.0) as usize;
+            let panels = (dv.abs() / self.panel_widths().1).ceil().clamp(1.0, 16.0) as usize;
             for k in 0..panels {
                 for (node, weight) in GAUSS {
                     let t = (k as f64 + 0.5 + node * 0.5) / panels as f64;
-                    sum += primitive(u0 + (u1 - u0) * t, v0 + dv * t) * weight;
+                    let primitive =
+                        self.along_u(reference, u0 + (u1 - u0) * t, v0 + dv * t, density);
+                    add(total, primitive, weight * dv * 0.5 / panels as f64);
                 }
             }
-            sum * dv * 0.5 / panels as f64
         };
-        let mut total = 0.0;
+        let mut total = Values::default();
         let mut windings = 0;
         for boundary in &self.loops {
+            let mut own = Values::default();
             for pair in boundary.points.windows(2) {
-                total += vertical(pair[0].0, pair[0].1, pair[1].0, pair[1].1);
+                vertical(&mut own, pair[0], pair[1]);
             }
             // A contractible loop closes onto itself.
             if let (0, Some(&a), Some(&b)) = (
@@ -310,9 +368,10 @@ impl<'a> FaceUv<'a> {
                 boundary.points.first(),
             ) {
                 if (a.0 - b.0).abs() < 1e-6 {
-                    total += vertical(a.0, a.1, b.0, b.1);
+                    vertical(&mut own, a, b);
                 }
             }
+            add(&mut total, own, boundary.factor);
             windings += boundary.winding;
         }
         // Loops going round the period are closed by two seams to a common `v`:
@@ -325,15 +384,43 @@ impl<'a> FaceUv<'a> {
         };
         for boundary in self.loops.iter().filter(|l| l.winding != 0) {
             if let (Some(&first), Some(&last)) = (boundary.points.first(), boundary.points.last()) {
-                total += vertical(last.0, last.1, last.0, level);
-                total += vertical(first.0, level, first.0, first.1);
+                vertical(&mut total, last, (last.0, level));
+                vertical(&mut total, (first.0, level), first);
             }
         }
         total
     }
 
-    fn uv_area(&self, reference: f64) -> f64 {
-        self.green(reference, &|_, _| 1.0)
+    /// Signed area enclosed in the parameter plane.
+    fn uv_area(&self) -> f64 {
+        let trapezoid = |a: (f64, f64), b: (f64, f64)| (a.0 + b.0) * 0.5 * (b.1 - a.1);
+        let mut total = 0.0;
+        let mut windings = 0;
+        for boundary in &self.loops {
+            let mut own = 0.0;
+            for pair in boundary.points.windows(2) {
+                own += trapezoid(pair[0], pair[1]);
+            }
+            if let (Some(&first), Some(&last)) = (boundary.points.first(), boundary.points.last()) {
+                if boundary.winding == 0 && (first.0 - last.0).abs() < 1e-6 {
+                    own += trapezoid(last, first);
+                }
+            }
+            total += own * boundary.factor;
+            windings += boundary.winding;
+        }
+        let domain = self.surface.domain();
+        let level = match windings.cmp(&0) {
+            std::cmp::Ordering::Greater => domain.v.end,
+            std::cmp::Ordering::Less => domain.v.start,
+            std::cmp::Ordering::Equal => domain.v.lerp(0.5),
+        };
+        for boundary in self.loops.iter().filter(|l| l.winding != 0) {
+            if let (Some(&first), Some(&last)) = (boundary.points.first(), boundary.points.last()) {
+                total += trapezoid(last, (last.0, level)) + trapezoid((first.0, level), first);
+            }
+        }
+        total
     }
 
     /// True when the loops enclose nothing, as the seam of a whole sphere does.
@@ -344,42 +431,49 @@ impl<'a> FaceUv<'a> {
 
     pub(crate) fn measure(&self, origin: Point3) -> FaceMeasure {
         let surface = self.surface;
-        let normal = |u: f64, v: f64| -> Vec3 {
+        let density = |u: f64, v: f64| -> Values {
             let (du, dv) = surface.d1(u, v);
-            du.cross(dv)
+            let n = du.cross(dv);
+            let flux = (surface.point(u, v) - origin).dot(n) / 3.0;
+            [n.norm(), flux, n.x, n.y, n.z]
         };
-        let area = |u: f64, v: f64| normal(u, v).norm();
-        let flux = |u: f64, v: f64| (surface.point(u, v) - origin).dot(normal(u, v)) / 3.0;
-        let reference = self.mean_u();
-        let uv_area = self.uv_area(reference);
-        if self.covers_domain(uv_area) {
+        let uv_area = self.uv_area();
+        let (values, sign) = if self.covers_domain(uv_area) {
             let domain = surface.domain();
-            let full = |density: &dyn Fn(f64, f64) -> f64| {
-                let width = domain.v.length() / 16.0;
-                let mut sum = 0.0;
-                for k in 0..16 {
-                    let mid = domain.v.start + (k as f64 + 0.5) * width;
-                    for (node, weight) in GAUSS {
-                        let v = mid + node * width * 0.5;
-                        sum += self.along_u(domain.u.start, domain.u.end, v, density)
-                            * weight
-                            * width
-                            * 0.5;
-                    }
+            let width = domain.v.length() / 16.0;
+            let mut sum = Values::default();
+            for k in 0..16 {
+                let mid = domain.v.start + (k as f64 + 0.5) * width;
+                for (node, weight) in GAUSS {
+                    let v = mid + node * width * 0.5;
+                    let row = self.along_u(domain.u.start, domain.u.end, v, &density);
+                    add(&mut sum, row, weight * width * 0.5);
                 }
-                sum
-            };
-            return FaceMeasure {
-                area: full(&area),
-                flux: full(&flux),
-            };
-        }
-        // Normalising by the parameter area keeps the natural normal even if a
-        // wire runs clockwise.
-        let sign = uv_area.signum();
+            }
+            (sum, 1.0)
+        } else {
+            // Normalising by the parameter area keeps the natural normal even
+            // if a wire runs clockwise.
+            (self.green(self.mean_u(), &density), uv_area.signum())
+        };
+        let [area, flux, x, y, z] = values.map(|value| value * sign);
+        let side = self.handedness();
         FaceMeasure {
-            area: self.green(reference, &area) * sign,
-            flux: self.green(reference, &flux) * sign,
+            area,
+            flux: flux * side,
+            vector_area: Vec3::new(x, y, z) * side,
+        }
+    }
+
+    /// `-1` where the surface's normal opposes `du x dv`, as on a plane with a
+    /// left-handed frame.
+    fn handedness(&self) -> f64 {
+        let domain = self.surface.domain();
+        let (u, v) = (domain.u.lerp(0.37), domain.v.lerp(0.53));
+        let (du, dv) = self.surface.d1(u, v);
+        match self.surface.normal(u, v) {
+            Some(normal) if normal.as_vec().dot(du.cross(dv)) < 0.0 => -1.0,
+            _ => 1.0,
         }
     }
 
@@ -410,7 +504,7 @@ impl<'a> FaceUv<'a> {
     /// A point of the surface strictly inside the trimmed region.
     pub(crate) fn interior_point(&self) -> Option<Point3> {
         let domain = self.surface.domain();
-        if self.covers_domain(self.uv_area(self.mean_u())) {
+        if self.covers_domain(self.uv_area()) {
             return Some(self.surface.point(domain.u.lerp(0.37), domain.v.lerp(0.53)));
         }
         let all = || self.loops.iter().flat_map(|l| &l.points);
@@ -444,7 +538,6 @@ impl<'a> FaceUv<'a> {
             self.planar,
             tol,
         );
-        distance <= tol
-            && (self.covers_domain(self.uv_area(self.mean_u())) || self.contains_uv(u, v))
+        distance <= tol && (self.covers_domain(self.uv_area()) || self.contains_uv(u, v))
     }
 }

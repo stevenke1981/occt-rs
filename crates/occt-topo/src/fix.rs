@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 
 use occt_core::{KernelError, KernelResult};
-use occt_math::{BBox3, Point3, Tolerance};
+use occt_math::{BBox3, Point3, Tolerance, Vec3};
 
 use crate::boundary::{FreeBoundary, ShellDiagnostics, boundaries_of, shell_diagnostics};
 use crate::curve_match::Segment;
@@ -249,8 +249,9 @@ fn is_sliver(store: &BRepStore, face_id: FaceId, tol: f64) -> KernelResult<bool>
         return Ok(false);
     }
     for (id, segment) in &edges {
-        for i in 0..=8 {
-            let p = segment.point(i as f64 / 8.0);
+        // Interior samples only: end points are shared by construction.
+        for i in [4, 2, 6, 1, 3, 5, 7] {
+            let p = segment.point(f64::from(i) / 8.0);
             let covered = edges
                 .iter()
                 .any(|(other, s)| other != id && s.project(p).1 <= tol);
@@ -378,6 +379,7 @@ pub(crate) fn signed_volume(
     };
     let origin = bbox.min + (bbox.max - bbox.min) * 0.5;
     let (mut volume, mut area) = (0.0, 0.0);
+    let mut closure = Vec3::ZERO;
     for of in faces {
         let face = store.face(of.id)?;
         let Some(uv) = FaceUv::new(store, face, tol)? else {
@@ -385,12 +387,17 @@ pub(crate) fn signed_volume(
         };
         let measure = uv.measure(origin);
         area += measure.area.abs();
-        volume += match of.orientation.compose(face.orientation) {
-            Orientation::Forward => measure.flux,
-            Orientation::Reversed => -measure.flux,
+        let side = match of.orientation.compose(face.orientation) {
+            Orientation::Forward => 1.0,
+            Orientation::Reversed => -1.0,
         };
+        volume += measure.flux * side;
+        closure = closure + measure.vector_area * side;
     }
-    Ok((volume.is_finite() && volume.abs() > area * tol).then_some(volume))
+    // The normals of a correctly integrated closed shell cancel; otherwise some
+    // parameter region was misread and the sign cannot be trusted.
+    let resolved = closure.norm() <= 0.05 * area && volume.abs() > area * tol;
+    Ok((volume.is_finite() && resolved).then_some(volume))
 }
 
 /// Reverses the whole shell when its normals point inwards. Returns `false`
