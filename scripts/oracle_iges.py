@@ -34,7 +34,7 @@ from OCP.Message import Message, Message_Gravity
 from OCP.ShapeFix import ShapeFix_Solid
 from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_SHELL, TopAbs_SOLID
 from OCP.TopExp import TopExp_Explorer
-from OCP.TopoDS import TopoDS, TopoDS_Compound
+from OCP.TopoDS import TopoDS, TopoDS_Compound, TopoDS_Shell
 from OCP.gp import gp_Ax1, gp_Ax2, gp_Dir, gp_Pnt, gp_Trsf, gp_Vec
 
 
@@ -154,10 +154,17 @@ def solids_of(shape):
     for face in explore(shape, TopAbs_FACE):
         sewing.Add(face)
     sewing.Perform()
-    out = []
-    for shell in explore(sewing.SewedShape(), TopAbs_SHELL):
-        out.append(ShapeFix_Solid().SolidFromShell(TopoDS.Shell_s(shell)))
-    return out
+    sewn = sewing.SewedShape()
+    shells = [TopoDS.Shell_s(shell) for shell in explore(sewn, TopAbs_SHELL)]
+    loose = TopExp_Explorer(sewn, TopAbs_FACE, TopAbs_SHELL)
+    while loose.More():
+        # Sewing leaves a face that closes on itself outside any shell.
+        builder, shell = BRep_Builder(), TopoDS_Shell()
+        builder.MakeShell(shell)
+        builder.Add(shell, loose.Current())
+        shells.append(shell)
+        loose.Next()
+    return [ShapeFix_Solid().SolidFromShell(shell) for shell in shells]
 
 
 def generate(folder):

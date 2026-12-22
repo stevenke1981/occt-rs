@@ -446,7 +446,7 @@ fn conic(e: &Entry) -> KernelResult<Geo> {
     let (start, end) = ((e.real(8)?, e.real(9)?), (e.real(10)?, e.real(11)?));
     let size = q[..3].iter().fold(0.0_f64, |a, x| a.max(x.abs()));
     let degenerate = || e.error("degenerate conic");
-    if !(size > 0.0) {
+    if size.is_nan() || size <= 0.0 {
         return Err(degenerate());
     }
     // Rotate to the principal axes.
@@ -610,13 +610,13 @@ fn b_spline(e: &Entry) -> KernelResult<Geo> {
     at += n;
     let poles = e.reals(at, 3 * n)?;
     at += 3 * n;
-    if weights.iter().any(|&w| !(w > 0.0)) {
+    if weights.iter().any(|&w| w.is_nan() || w <= 0.0) {
         return Err(e.error("weights must be positive"));
     }
     occt_core::validate_nurbs_knots(&knots, n, degree, "IGES 126")?;
     let (lo, hi) = (knots[degree], knots[n]);
     let (mut t0, mut t1) = (e.real(at)?.max(lo), e.real(at + 1)?.min(hi));
-    if !(t0 < t1) {
+    if t0.is_nan() || t1.is_nan() || t0 >= t1 {
         (t0, t1) = (lo, hi);
     }
     Ok(Geo::Spline {
@@ -646,7 +646,7 @@ fn parametric_spline(e: &Entry) -> KernelResult<Geo> {
     let mut at = 5 + breaks.len();
     for i in 0..segments {
         let h = breaks[i + 1] - breaks[i];
-        if !(h > 0.0) {
+        if h.is_nan() || h <= 0.0 {
             return Err(e.error("breakpoints must increase"));
         }
         let c = e.reals(at, 12)?;

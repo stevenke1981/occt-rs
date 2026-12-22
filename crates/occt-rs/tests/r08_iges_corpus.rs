@@ -2,7 +2,9 @@
 
 use std::path::PathBuf;
 
-use occt_rs::io::{read_iges_shapes, shell_properties, solid_properties};
+use occt_rs::io::{
+    IgesWriteMode, read_iges_shapes, shell_properties, solid_properties, write_iges_shapes,
+};
 use occt_rs::topo::BRepStore;
 
 fn corpus() -> PathBuf {
@@ -14,14 +16,15 @@ fn corpus() -> PathBuf {
 fn iges_corpus_matches_open_cascade() {
     let manifest = std::fs::read_to_string(corpus().join("manifest.tsv")).expect("manifest");
     let mut failures = 0;
+    std::fs::create_dir_all(corpus().join("ours")).expect("output folder");
     println!("file\tsolids\tshells\tvolume\tOCCT\trel\tarea rel");
     for line in manifest.lines() {
         let f: Vec<&str> = line.split('\t').collect();
-        let (name, mode) = (f[0], f[1]);
+        let (name, f_mode) = (f[0], f[1]);
         let solids: usize = f[2].parse().expect("solids");
         let volume: f64 = f[4].parse().expect("volume");
         let area: f64 = f[5].parse().expect("area");
-        let file = format!("{name}.{mode}.igs");
+        let file = format!("{name}.{f_mode}.igs");
         let text = std::fs::read_to_string(corpus().join(&file)).expect("file");
         let mut store = BRepStore::new();
         let shapes = match read_iges_shapes(&text, &mut store) {
@@ -32,6 +35,23 @@ fn iges_corpus_matches_open_cascade() {
                 continue;
             }
         };
+        for (suffix, mode) in [
+            ("faces", IgesWriteMode::TrimmedSurfaces),
+            ("solid", IgesWriteMode::BrepSolid),
+        ] {
+            match write_iges_shapes(&store, &shapes.solids, &shapes.shells, mode) {
+                Ok(text) => {
+                    let out = corpus()
+                        .join("ours")
+                        .join(format!("{name}.{f_mode}-{suffix}.igs"));
+                    std::fs::write(out, text).expect("write");
+                }
+                Err(error) => {
+                    failures += 1;
+                    println!("{file} -> {suffix}: {error}  FAIL");
+                }
+            }
+        }
         let (mut v, mut a) = (0.0, 0.0);
         let mut problem = String::new();
         for &solid in &shapes.solids {

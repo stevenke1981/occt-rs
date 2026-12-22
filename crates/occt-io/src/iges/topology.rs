@@ -14,7 +14,7 @@ use super::curve::Geo;
 use super::parse::bad;
 use super::surface::{Shape, Surf};
 use crate::imported::ImportedSurface;
-use crate::trim_uv::{Loop, Samples, face_loops};
+use crate::trim_uv::{Loop, Samples, Segment, face_loops, trimmed_view};
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Tolerances {
@@ -228,6 +228,163 @@ fn orient_loops(
     Ok(())
 }
 
+/// Which wires of an existing face (outer first) run clockwise about its surface
+/// normal. Faces that cannot be measured report none.
+pub(super) fn clockwise_loops(store: &BRepStore, face: &Face) -> Vec<bool> {
+    measure_clockwise(store, face).unwrap_or_default()
+}
+
+/// Copies wires given as `(edge, orientation)` lists into a new store, with their
+/// samples.
+fn copy_wires(
+    store: &BRepStore,
+    source: &[Vec<Oriented<Edge>>],
+) -> KernelResult<(BRepStore, Vec<WireId>, Samples)> {
+    let mut scratch = BRepStore::new();
+    let mut vertices: HashMap<VertexId, VertexId> = HashMap::new();
+    let mut edges = HashMap::new();
+    let mut wires = Vec::new();
+    for wire in source {
+        let mut oriented = Vec::new();
+        for old in wire {
+            let id = match edges.get(&old.id) {
+                Some(&id) => id,
+                None => {
+                    let mut edge = store.edge(old.id)?.clone();
+                    for end in [&mut edge.start, &mut edge.end] {
+                        *end = match vertices.get(end) {
+                            Some(&v) => v,
+                            None => {
+                                let vertex = store.vertex(*end)?;
+                                let v = scratch.add_vertex(vertex.point, vertex.tolerance);
+                                vertices.insert(*end, v);
+                                v
+                            }
+                        };
+                    }
+                    let id = scratch.add_edge(edge);
+                    edges.insert(old.id, id);
+                    id
+                }
+            };
+            oriented.push(Oriented::new(id, old.orientation));
+        }
+        wires.push(scratch.add_wire(Wire::new(oriented, true)));
+    }
+    let mut samples = HashMap::new();
+    for &wire in &wires {
+        sample(&scratch, wire, &mut samples)?;
+    }
+    Ok((scratch, wires, samples))
+}
+
+/// The trimmed view of a face that already exists.
+fn view_of(face: &Face) -> KernelResult<(Arc<dyn Surface>, TrimDomain)> {
+    Ok(match trimmed_view(face) {
+        Ok(found) => found,
+        Err(_) => {
+            let data = face
+                .surface
+                .nurbs_surface_data()
+                .ok_or_else(|| bad("face cannot be measured"))?;
+            let (_, trim) = Shape::Spline(data).build(1.0)?;
+            let surface: Arc<dyn Surface> =
+                Arc::new(ImportedSurface::new(face.surface.clone(), trim));
+            (surface, trim)
+        }
+    })
+}
+
+fn measure_clockwise(store: &BRepStore, face: &Face) -> KernelResult<Vec<bool>> {
+    // The orientation pass rewrites wires, so it works on a copy.
+    let source = std::iter::once(face.outer_wire)
+        .chain(face.inner_wires.iter().copied())
+        .map(|w| Ok(store.wire(w)?.edges.clone()))
+        .collect::<KernelResult<Vec<_>>>()?;
+    let (mut scratch, mut wires, samples) = copy_wires(store, &source)?;
+    let (surface, trim) = view_of(face)?;
+    let before = wires.clone();
+    orient_loops(&mut scratch, &mut wires, &surface, &trim, &samples, true)?;
+    Ok(before.iter().zip(&wires).map(|(a, b)| a != b).collect())
+}
+
+/// One straight piece of a loop in the parameter plane: the edge it follows, or
+/// none along a pole.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct PCurve {
+    /// Position in the loop's edge list; for a pole, of the edge leaving it.
+    pub edge: usize,
+    pub pole: bool,
+    pub from: [f64; 2],
+    pub to: [f64; 2],
+}
+
+/// Parameter curves of loops whose edges are all isoparametric lines, else `None`.
+pub(super) fn parameter_lines(
+    store: &BRepStore,
+    face: &Face,
+    loops: &[Vec<Oriented<Edge>>],
+) -> Option<Vec<Vec<PCurve>>> {
+    let (scratch, wires, samples) = copy_wires(store, loops).ok()?;
+    let (surface, trim) = view_of(face).ok()?;
+    let mut out = Vec::with_capacity(loops.len());
+    for (wire, source) in wires.into_iter().zip(loops) {
+        let found = loops_of(&scratch, wire, &surface, &trim, &samples).ok()??;
+        let used: Vec<usize> = (0..source.len())
+            .filter(|&i| {
+                store
+                    .edge(source[i].id)
+                    .is_ok_and(|e| !e.is_degenerated && e.curve.is_some())
+            })
+            .collect();
+        let mut pieces: Vec<PCurve> = Vec::new();
+        let (mut next, mut current) = (0, None);
+        for segment in &found.segments {
+            let (a, b) = segment.ends();
+            match *segment {
+                Segment::Pole { .. } => {
+                    let edge = *used.get(next).or_else(|| used.first())?;
+                    pieces.push(PCurve {
+                        edge,
+                        pole: true,
+                        from: a,
+                        to: b,
+                    });
+                    current = None;
+                }
+                Segment::Edge { edge, .. } => {
+                    if current == Some(edge) {
+                        let last = pieces.last_mut()?;
+                        last.to = b;
+                        // Every sample must stay on the line through the ends.
+                        let same = |axis: usize| (b[axis] - last.from[axis]).abs() <= 1e-7;
+                        if !(same(0) || same(1)) {
+                            return None;
+                        }
+                    } else {
+                        if (a[0] - b[0]).abs() > 1e-7 && (a[1] - b[1]).abs() > 1e-7 {
+                            return None;
+                        }
+                        pieces.push(PCurve {
+                            edge: *used.get(next)?,
+                            pole: false,
+                            from: a,
+                            to: b,
+                        });
+                        next += 1;
+                        current = Some(edge);
+                    }
+                }
+            }
+        }
+        if next != used.len() {
+            return None;
+        }
+        out.push(pieces);
+    }
+    Some(out)
+}
+
 /// The parameter rectangle the loops cover, for analytic faces.
 fn covered(loops: &[Loop], trim: &TrimDomain) -> UvRange {
     let mut lo = [f64::INFINITY; 2];
@@ -253,7 +410,7 @@ fn covered(loops: &[Loop], trim: &TrimDomain) -> UvRange {
     let period = [trim.u_period, trim.v_period];
     let range = |axis: usize| {
         let (mut a, mut b) = (lo[axis], hi[axis]);
-        if !(a <= b) {
+        if a.is_nan() || b.is_nan() || a > b {
             return natural[axis];
         }
         if let Some(p) = period[axis] {

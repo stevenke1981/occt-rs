@@ -21,7 +21,7 @@ use crate::trim_props::shell_properties;
 /// exact flux through its trimmed faces.
 pub(super) fn oriented_outward(store: &mut BRepStore, shell: ShellId) -> KernelResult<ShellId> {
     let volume = shell_properties(store, shell)?.volume;
-    if !(volume.abs() > 0.0) {
+    if volume.is_nan() || volume == 0.0 {
         return Err(KernelError::InvalidTopology {
             detail: "closed IGES shell encloses no volume".into(),
         });
@@ -202,7 +202,7 @@ impl<'a, 's> SolidLoader<'a, 's> {
                 .vertex(tail)?
                 .point
                 .distance(self.store.vertex(head)?.point);
-            if tail != head && !(gap <= self.tol.weld) {
+            if tail != head && (gap.is_nan() || gap > self.tol.weld) {
                 return Err(e.error("loop is not closed"));
             }
         }

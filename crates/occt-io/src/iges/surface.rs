@@ -181,7 +181,7 @@ fn analytic(src: &Source<'_>, e: &Entry, m: &Trsf) -> KernelResult<Surf> {
                 return Err(e.error("cone angle must lie between 0 and 90 degrees"));
             }
             let ref_radius = e.real(3)? * scale;
-            if !(ref_radius >= 0.0) {
+            if ref_radius.is_nan() || ref_radius < 0.0 {
                 return Err(e.error("negative cone radius"));
             }
             SurfaceDescriptor::Cone {
@@ -308,7 +308,7 @@ fn b_spline(e: &Entry, m: &Trsf) -> KernelResult<Surf> {
     at += poles;
     let c = e.reals(at, 3 * poles)?;
     at += c.len();
-    if w.iter().any(|&w| !(w > 0.0)) {
+    if w.iter().any(|&w| w.is_nan() || w <= 0.0) {
         return Err(e.error("weights must be positive"));
     }
     occt_core::validate_nurbs_knots(&knots_u, nu, m1, "IGES 128")?;

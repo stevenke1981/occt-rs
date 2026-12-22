@@ -5,6 +5,7 @@
 //! 100, 110, 126 and 128.
 
 mod curve;
+mod export;
 mod nurbs;
 mod parse;
 mod revolution;
@@ -12,9 +13,11 @@ mod shapes;
 mod solid;
 mod surface;
 mod topology;
+mod write;
 
 use std::fmt::Write as _;
 
+pub use export::{IgesWriteMode, write_iges_shapes};
 pub use shapes::{IgesShapes, read_iges_shapes};
 
 use occt_core::{

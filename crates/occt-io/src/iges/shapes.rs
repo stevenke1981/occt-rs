@@ -259,7 +259,7 @@ impl Reader<'_, '_> {
         }
         let offset = e.point(2)?;
         let scale = match e.real(5)? {
-            s if s == 0.0 => 1.0,
+            0.0 => 1.0,
             s if s > 0.0 => s,
             _ => return Err(e.error("negative subfigure scale")),
         };
