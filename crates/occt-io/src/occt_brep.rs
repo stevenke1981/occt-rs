@@ -13,8 +13,11 @@ mod geom;
 mod lex;
 mod loc;
 mod pcurve_eval;
+mod project;
 mod shapes;
 mod spline;
+mod walk;
+mod write;
 
 use occt_core::KernelResult;
 use occt_topo::{BRepStore, Compound, CompoundId, FaceId, ShellId, SolidId};
@@ -66,4 +69,18 @@ pub fn read_brep_solids(input: &str, store: &mut BRepStore) -> KernelResult<Vec<
         return Err(lex::bad("document contains no solid"));
     }
     Ok(solids)
+}
+
+/// Writes solids, shells and faces in format version 1.
+///
+/// P-curves are generated for every face that is not a plane. Surfaces or
+/// curves without an analytic descriptor or B-spline data give
+/// [`UnsupportedOperation`](occt_core::KernelError::UnsupportedOperation).
+pub fn write_brep(store: &BRepStore, shapes: &Compound) -> KernelResult<String> {
+    write::write(store, shapes)
+}
+
+/// Writes one solid, or a compound of several.
+pub fn write_brep_solids(store: &BRepStore, solids: &[SolidId]) -> KernelResult<String> {
+    write::write(store, &write::solids_compound(solids))
 }

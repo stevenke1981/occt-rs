@@ -31,7 +31,7 @@ pub use iges::{
 };
 pub use iges_wire::write_iges_solid_wireframe;
 pub use obj::{read_obj, write_obj};
-pub use occt_brep::{BrepImport, read_brep, read_brep_solids};
+pub use occt_brep::{BrepImport, read_brep, read_brep_solids, write_brep, write_brep_solids};
 pub use ply::{read_ply, write_ply_ascii, write_ply_binary};
 pub use step::{
     StepDocument, StepEntity, StepProtocol, extract_cartesian_points, parse_step,
