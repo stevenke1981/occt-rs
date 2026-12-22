@@ -168,13 +168,19 @@ fn oblique_unequal_radius_cylinders_match_unified_reference() -> KernelResult<()
 }
 
 #[test]
-fn short_unequal_cylinder_end_collision_is_rejected() -> KernelResult<()> {
+fn a_short_cylinder_inside_the_big_one_is_the_common_part() -> KernelResult<()> {
     let mut s = BRepStore::new();
     let big = MakeCylinder::new(Ax3::STANDARD, 3.0, 10.0).build(&mut s)?;
     let x_frame = Ax3::try_from_origin_z_x(Point3::new(-2.0, 0., 5.0), Dir3::X, Dir3::Y)
         .expect("short X frame");
     let small = MakeCylinder::new(x_frame, 1.5, 4.0).build(&mut s)?;
-    assert!(boolean_solids_exact(&mut s, big, small, Common, TOL).is_err());
+    // Both ends lie inside the big wall: not a tee, so the general engine
+    // returns the small cylinder itself.
+    let ids = boolean_solids_exact(&mut s, big, small, Common, TOL)?;
+    assert_eq!(ids.len(), 1);
+    let [volume, area] = occt_rs::bo::exact_solid_measure(&s, ids[0])?;
+    assert!((volume - 9.0 * PI).abs() < 1e-7);
+    assert!((area - 16.5 * PI).abs() < 1e-7);
     Ok(())
 }
 
