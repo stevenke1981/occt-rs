@@ -15,6 +15,7 @@ pub mod nurbs_ops;
 pub mod offsets;
 pub mod projection;
 mod surface_distance;
+pub mod surface_intersect;
 pub mod surfaces;
 pub mod swept;
 pub mod trimmed;
@@ -39,6 +40,10 @@ pub use projection::{
 pub use surface_distance::{
     BezierFace, BezierTrim, BoundedSurfaceClosestPair, SurfaceClosestPair, closest_bezier_faces,
     closest_bspline_surfaces, closest_trimmed_bezier_surfaces,
+};
+pub use surface_intersect::{
+    SurfaceIntersectionBranch, SurfaceIntersectionOptions, intersect_surfaces_all,
+    intersect_surfaces_all_with_options,
 };
 pub use surfaces::{Cone, Cylinder, Plane, Sphere, Torus};
 pub use swept::{SurfaceOfLinearExtrusion, SurfaceOfRevolution};

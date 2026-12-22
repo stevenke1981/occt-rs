@@ -111,7 +111,7 @@ pub fn intersect_surfaces_march(
     Ok(curve)
 }
 
-fn eval_surface_normal(surf: &dyn Surface, u: f64, v: f64) -> Option<Dir3> {
+pub(crate) fn eval_surface_normal(surf: &dyn Surface, u: f64, v: f64) -> Option<Dir3> {
     if let Some(n) = surf.normal(u, v) {
         return Some(n);
     }
@@ -119,7 +119,12 @@ fn eval_surface_normal(surf: &dyn Surface, u: f64, v: f64) -> Option<Dir3> {
     Dir3::try_from_vec(du.cross(dv))
 }
 
-fn project_local(surf: &dyn Surface, target: Point3, u: &mut f64, v: &mut f64) -> Point3 {
+pub(crate) fn project_local(
+    surf: &dyn Surface,
+    target: Point3,
+    u: &mut f64,
+    v: &mut f64,
+) -> Point3 {
     let dom = surf.domain();
     for _ in 0..12 {
         let p = surf.point(*u, *v);
@@ -159,7 +164,7 @@ fn project_local(surf: &dyn Surface, target: Point3, u: &mut f64, v: &mut f64) -
     surf.point(*u, *v)
 }
 
-fn intersection_tangent(
+pub(crate) fn intersection_tangent(
     s1: &dyn Surface,
     s2: &dyn Surface,
     u1: f64,
@@ -178,7 +183,7 @@ fn intersection_tangent(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn refine_intersection_point(
+pub(crate) fn refine_intersection_point(
     s1: &dyn Surface,
     s2: &dyn Surface,
     seed: Point3,
