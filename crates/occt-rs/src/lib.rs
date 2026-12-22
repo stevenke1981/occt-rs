@@ -158,7 +158,9 @@ pub fn tessellate_solid(
     let grid = tessellate_grid(store, solid_id, params);
     let closed =
         |m: &TriangleMesh| occt_mesh::analyze_mesh_quality(m, Tolerance::STANDARD).is_watertight;
-    if matches!(&grid, Ok(m) if closed(m) && !has_trimmed_quadric(store, solid_id)?)
+    // Imported faces are already meshed from their wires, not their rectangles.
+    let imported = occt_io::has_imported_faces(store, solid_id)?;
+    if matches!(&grid, Ok(m) if closed(m) && (imported || !has_trimmed_quadric(store, solid_id)?))
         || matches!(grid, Err(occt_core::KernelError::InvalidParameter { .. }))
     {
         return grid;

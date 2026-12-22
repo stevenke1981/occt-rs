@@ -1,4 +1,4 @@
-//! Meshes every AP214 file of the oracle corpus: watertight, and within 2 % of
+//! Meshes every file of the oracle corpus: watertight, and within 2 % of
 //! the exact volume and area.
 
 use occt_rs::core::TessellationParams;
@@ -19,7 +19,7 @@ fn mesh_corpus() {
         ..TessellationParams::default()
     };
     let mut failed = 0;
-    for line in manifest.lines().filter(|l| l.contains("ap214")) {
+    for line in manifest.lines() {
         let file = line.split('\t').next().expect("file");
         let text = std::fs::read_to_string(dir.join(file)).expect("file");
         let mut store = BRepStore::new();

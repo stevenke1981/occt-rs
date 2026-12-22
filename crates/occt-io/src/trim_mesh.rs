@@ -429,6 +429,11 @@ fn mesh_faces(
     Ok(out)
 }
 
+/// True if a face is bounded by its wires rather than a parameter rectangle.
+pub fn has_imported_faces(store: &BRepStore, solid: SolidId) -> KernelResult<bool> {
+    is_trimmed(store, &store.solid_faces(solid)?)
+}
+
 /// Imported planes and seamed cylinders closed by circular or elliptical rims: the
 /// structured tessellator may handle these, honouring exact rim segment counts.
 pub fn is_imported_rim_solid(store: &BRepStore, solid: SolidId) -> KernelResult<bool> {

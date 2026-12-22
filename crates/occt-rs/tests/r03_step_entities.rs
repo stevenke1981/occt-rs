@@ -12,6 +12,11 @@ use occt_rs::tessellate_solid;
 use occt_rs::topo::{BRepStore, validate_solid};
 use r03_support::*;
 
+/// Writes the edge curve between two points.
+type Curve = fn(&mut Data, P, P) -> u64;
+/// Writes the surface of one cube side.
+type Surface = fn(&mut Data, Side) -> u64;
+
 /// Volume, area and solid count of a file whose solids must be closed and mesh.
 fn measure(text: &str) -> KernelResult<(f64, f64, usize)> {
     let mut store = BRepStore::new();
@@ -168,7 +173,7 @@ fn offset_face(data: &mut Data, side: Side) -> u64 {
 
 #[test]
 fn every_edge_curve_form_bounds_the_same_cube() {
-    let cases: [(&str, fn(&mut Data, P, P) -> u64); 8] = [
+    let cases: [(&str, Curve); 8] = [
         ("polyline", polyline),
         ("trimmed by parameter", trimmed_by_parameter),
         ("trimmed by point", trimmed_by_point),
@@ -191,7 +196,7 @@ fn every_edge_curve_form_bounds_the_same_cube() {
 
 #[test]
 fn every_planar_surface_form_bounds_the_same_cube() {
-    let cases: [(&str, fn(&mut Data, Side) -> u64); 6] = [
+    let cases: [(&str, Surface); 6] = [
         ("bezier", bezier_face),
         ("quasi uniform", quasi_uniform_face),
         ("uniform", uniform_face),

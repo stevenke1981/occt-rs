@@ -24,7 +24,9 @@ pub mod svg;
 mod swept;
 mod trim_layout;
 mod trim_mesh;
-pub use trim_mesh::{is_imported_rim_solid, tessellate_trimmed_shell, tessellate_trimmed_solid};
+pub use trim_mesh::{
+    has_imported_faces, is_imported_rim_solid, tessellate_trimmed_shell, tessellate_trimmed_solid,
+};
 mod trim_props;
 mod trim_uv;
 pub use trim_props::{BrepProperties, shell_properties, solid_properties};
