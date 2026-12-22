@@ -29,8 +29,8 @@ pub use profile::{MakeAngleBracket, MakeCounterboreWasher, MakeSlotPlate};
 pub use revol::MakeRevol;
 pub use sewn_prism::{PolygonFace, sew_polygon_prism};
 pub use skin::{
-    FrameLaw, MakeExtrusion, MakePipeShell, MakeRevolved, MakeThruSections, Profile, ProfileEdge,
-    Rail, RailSegment, SweptSolid,
+    FrameLaw, MakeExtrusion, MakePipeShell, MakeRevolved, MakeThread, MakeThruSections, Profile,
+    ProfileEdge, Rail, RailSegment, SweptSolid,
 };
 pub use sweep::{MakeLoft, MakePipe, MakeWedge};
 
