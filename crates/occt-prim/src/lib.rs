@@ -28,7 +28,10 @@ pub use plate::{AxialHole, MakePlateWithHoles, MakeRoundedRectPrism};
 pub use profile::{MakeAngleBracket, MakeCounterboreWasher, MakeSlotPlate};
 pub use revol::MakeRevol;
 pub use sewn_prism::{PolygonFace, sew_polygon_prism};
-pub use skin::{MakeThruSections, Profile, ProfileEdge, SweptSolid};
+pub use skin::{
+    MakeExtrusion, MakePipeShell, MakeRevolved, MakeThruSections, Profile, ProfileEdge, Rail,
+    RailSegment, SweptSolid,
+};
 pub use sweep::{MakeLoft, MakePipe, MakeWedge};
 
 use std::sync::Arc;

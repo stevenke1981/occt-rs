@@ -11,11 +11,16 @@ mod compat;
 mod grid;
 mod interp;
 mod loft;
+mod path;
+mod pipe;
 mod profile;
+mod revolve;
 
 pub use loft::MakeThruSections;
-pub(crate) use profile::occt_x_direction;
+pub use path::RailSegment;
+pub use pipe::{MakeExtrusion, MakePipeShell, Rail};
 pub use profile::{Profile, ProfileEdge};
+pub use revolve::MakeRevolved;
 
 use occt_core::{KernelError, KernelResult};
 use occt_math::{Ax1, Dir3, Point3, Trsf, Vec3};
