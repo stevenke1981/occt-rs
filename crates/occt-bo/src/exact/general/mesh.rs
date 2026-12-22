@@ -68,6 +68,18 @@ fn divide(
 /// A boundary sample: parameters on the face and the shared 3D point.
 type Node = ([f64; 2], Point3);
 
+/// The mesh under construction with the parameters behind it.
+#[derive(Default)]
+struct Draft {
+    mesh: TriangleMesh,
+    /// Face surface and whether its normal points out, per face.
+    faces: Vec<(Surf, bool)>,
+    /// Parameters of each mesh position on its face.
+    uv: Vec<[f64; 2]>,
+    /// Face of each triangle.
+    owner: Vec<usize>,
+}
+
 fn wire_loop(
     store: &BRepStore,
     surf: &Surf,
@@ -245,7 +257,7 @@ fn face_mesh(
     sense: bool,
     samples: &HashMap<EdgeId, Vec<Point3>>,
     params: TessellationParams,
-    out: &mut TriangleMesh,
+    draft: &mut Draft,
 ) -> KernelResult<bool> {
     let mut loops = Vec::new();
     for &w in std::iter::once(&face.outer_wire).chain(&face.inner_wires) {
@@ -332,11 +344,12 @@ fn face_mesh(
     let Some(triangles) = cdt::triangulate(&points, &segments) else {
         return Ok(false);
     };
-    let base = out.positions.len() as u32;
+    let base = draft.mesh.positions.len() as u32;
     let flip = if sense { 1.0 } else { -1.0 };
     for (p, q) in positions.iter().zip(&params_of) {
-        out.positions.push(*p);
-        out.normals.push(surf.normal(q[0], q[1]) * flip);
+        draft.mesh.positions.push(*p);
+        draft.mesh.normals.push(surf.normal(q[0], q[1]) * flip);
+        draft.uv.push(*q);
     }
     for [a, b, c] in triangles {
         let (p, q, r) = (positions[a], positions[b], positions[c]);
@@ -344,8 +357,10 @@ fn face_mesh(
             continue;
         }
         let tri = if sense { [a, b, c] } else { [a, c, b] };
-        out.indices.push(tri.map(|i| base + i as u32));
+        draft.mesh.indices.push(tri.map(|i| base + i as u32));
+        draft.owner.push(draft.faces.len());
     }
+    draft.faces.push((surf.clone(), sense));
     Ok(true)
 }
 
@@ -363,25 +378,27 @@ pub fn tessellate_trimmed_solid(
             samples.insert(id, sample_edge(store, id, params)?);
         }
     }
-    let mut out = TriangleMesh::new();
+    let mut draft = Draft::default();
     for oriented in faces {
         let face = store.face(oriented.id)?;
         let Ok(surf) = Surf::from_surface(face.surface.as_ref()) else {
             return Ok(None);
         };
         let sense = oriented.orientation.compose(face.orientation) == Orientation::Forward;
-        if !face_mesh(store, face, &surf, sense, &samples, params, &mut out)? {
+        if !face_mesh(store, face, &surf, sense, &samples, params, &mut draft)? {
             return Ok(None);
         }
     }
-    cancel_folds(&mut out);
-    Ok(Some(out))
+    cancel_folds(&mut draft);
+    split_shared_chords(&mut draft);
+    Ok(Some(draft.mesh))
 }
 
 /// Two faces meeting along a curved seam can both span the same three samples,
 /// with opposite orientation. Such a pair encloses nothing and removing it keeps
 /// the mesh closed.
-fn cancel_folds(mesh: &mut TriangleMesh) {
+fn cancel_folds(draft: &mut Draft) {
+    let mesh = &mut draft.mesh;
     let bits = |i: u32| {
         let p = mesh.positions[i as usize];
         p.to_array().map(f64::to_bits)
@@ -409,4 +426,67 @@ fn cancel_folds(mesh: &mut TriangleMesh) {
     let mut keep = removed.iter();
     mesh.indices
         .retain(|_| !keep.next().copied().unwrap_or(false));
+    let mut keep = removed.iter();
+    draft
+        .owner
+        .retain(|_| !keep.next().copied().unwrap_or(false));
+}
+
+/// Two faces meeting along a curved seam can also draw the same diagonal
+/// between two of its samples. Splitting one face's diagonal on its surface
+/// keeps the two sheets apart.
+fn split_shared_chords(draft: &mut Draft) {
+    type Key = [[u64; 3]; 2];
+    let mut uses: HashMap<Key, Vec<(usize, usize, bool)>> = HashMap::new();
+    for (i, t) in draft.mesh.indices.iter().enumerate() {
+        for k in 0..3 {
+            let bits = |j: usize| {
+                let p = draft.mesh.positions[t[j % 3] as usize];
+                p.to_array().map(f64::to_bits)
+            };
+            let (a, b) = (bits(k), bits(k + 1));
+            let key = if a < b { [a, b] } else { [b, a] };
+            uses.entry(key).or_default().push((i, k, a < b));
+        }
+    }
+    let mut crowded: Vec<(Key, Vec<(usize, usize, bool)>)> =
+        uses.into_iter().filter(|x| x.1.len() > 2).collect();
+    crowded.sort_by_key(|x| x.0);
+    let mut touched = vec![false; draft.mesh.indices.len()];
+    for (_, list) in crowded {
+        let pair = list.iter().find_map(|&x| {
+            let y = list
+                .iter()
+                .find(|y| y.0 != x.0 && y.2 != x.2 && draft.owner[y.0] == draft.owner[x.0])?;
+            (!touched[x.0] && !touched[y.0]).then_some([x, *y])
+        });
+        let Some(pair) = pair else {
+            continue;
+        };
+        let (i, k, _) = pair[0];
+        let t = draft.mesh.indices[i];
+        let (a, b) = (t[k] as usize, t[(k + 1) % 3] as usize);
+        let q = [
+            0.5 * (draft.uv[a][0] + draft.uv[b][0]),
+            0.5 * (draft.uv[a][1] + draft.uv[b][1]),
+        ];
+        let face = draft.owner[i];
+        let (surf, sense) = &draft.faces[face];
+        let flip = if *sense { 1.0 } else { -1.0 };
+        let middle = draft.mesh.positions.len() as u32;
+        let point = surf.point(q[0], q[1]);
+        let normal = surf.normal(q[0], q[1]) * flip;
+        draft.mesh.positions.push(point);
+        draft.mesh.normals.push(normal);
+        draft.uv.push(q);
+        for (i, k, _) in pair {
+            touched[i] = true;
+            let t = draft.mesh.indices[i];
+            let (a, b, c) = (t[k], t[(k + 1) % 3], t[(k + 2) % 3]);
+            draft.mesh.indices[i] = [a, middle, c];
+            draft.mesh.indices.push([middle, b, c]);
+            draft.owner.push(face);
+            touched.push(true);
+        }
+    }
 }

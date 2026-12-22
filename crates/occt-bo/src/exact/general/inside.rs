@@ -264,7 +264,30 @@ impl Trim {
         let shifts = |k: usize| if period[k].is_some() { -4..=4 } else { 0..=0 };
         let span = [period[0].unwrap_or(0.0), period[1].unwrap_or(0.0)];
         let apex = self.surf.apex_v();
-        'direction: for d in directions {
+        // On a doubly periodic carrier a small face can lie between the fixed
+        // rays, so also aim at the boundary itself.
+        let mut aimed = Vec::new();
+        if self.surf.v_periodic() {
+            for side in &self.sides {
+                let n = side.uv.len();
+                for i in [n / 3, 2 * n / 3] {
+                    let [Some(a), Some(b)] = [side.uv.get(i), side.uv.get(i + 1)] else {
+                        continue;
+                    };
+                    let mut d = [0.0; 2];
+                    for k in 0..2 {
+                        d[k] = 0.5 * (a[k] + b[k]) - q[k];
+                        if let Some(period) = period[k] {
+                            d[k] -= period * (d[k] / period).round();
+                        }
+                    }
+                    if d[0].hypot(d[1]) > 1e-9 {
+                        aimed.push(d);
+                    }
+                }
+            }
+        }
+        'direction: for d in directions.into_iter().chain(aimed) {
             // A cone face is bounded only on the side away from its apex.
             if apex.is_some_and(|v| (q[1] - v) * d[1] < 0.0) {
                 continue;
@@ -315,9 +338,19 @@ impl Trim {
         let helper = if up.x.abs() < 0.6 { Vec3::X } else { Vec3::Y };
         let e1 = up.cross(helper) / up.cross(helper).norm();
         let e2 = up.cross(e1);
-        'direction: for k in 0..12 {
+        // Great circles through a small patch are rare among evenly spread
+        // ones, so also aim at its sides.
+        let spread = (0..12).map(|k| {
             let angle = 0.2137 + 0.5431 * f64::from(k);
-            let w = e1 * angle.cos() + e2 * angle.sin();
+            e1 * angle.cos() + e2 * angle.sin()
+        });
+        let aimed = self.sides.iter().filter_map(|side| {
+            let curve = side.curve.as_ref()?;
+            let d = curve.point(side.a + 0.4137 * (side.b - side.a)) - center;
+            let w = d - up * d.dot(up);
+            (w.norm() > 1e-6 * r).then(|| w / w.norm())
+        });
+        'direction: for w in spread.chain(aimed) {
             let normal = up.cross(w);
             let mut first: Option<(f64, Vec3, Point3)> = None;
             for side in &self.sides {
