@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use occt_rs::{
     core::{KernelResult, ParamRange, UvRange},
-    geom::{Circle3d, Plane},
+    geom::{BSplineCurve3d, Circle3d, Plane},
     math::{Ax3, Dir3, Point3, Tolerance},
     prim::{MakeCylinder, MakeHollowBox},
     topo::{
@@ -98,6 +98,38 @@ fn different_arcs_between_the_same_vertices_stay_separate() -> KernelResult<()> 
     assert_eq!(sewn.free_edges, 2);
     assert_eq!(sewn.split_edges, 0);
     assert!(!sewn.is_closed_manifold);
+    Ok(())
+}
+
+#[test]
+fn a_rational_spline_arc_is_shared_with_an_analytic_one() -> KernelResult<()> {
+    let mut store = BRepStore::new();
+    let analytic = segment_face(&mut store, 0.0)?;
+    let spline = segment_face(&mut store, 0.0)?;
+    // The same half circle, run backwards with a rational parametrisation.
+    let w = std::f64::consts::FRAC_1_SQRT_2;
+    let poles = [[-1., 0.], [-1., 1.], [0., 1.], [1., 1.], [1., 0.]]
+        .map(|[x, y]| Point3::new(x, y, 0.0))
+        .to_vec();
+    let knots = vec![0., 0., 0., 0.5, 0.5, 1., 1., 1.];
+    let curve = BSplineCurve3d::new(2, knots, poles, vec![1.0, w, 1.0, w, 1.0])?;
+    let wire = store.face(spline)?.outer_wire;
+    let oe = store.wire(wire)?.edges[0];
+    let edge = store.edge(oe.id)?.clone();
+    let arc = store.add_edge(Edge {
+        start: edge.end,
+        end: edge.start,
+        curve: Some(Arc::new(curve)),
+        range: ParamRange::try_new(0.0, 1.0)?,
+        ..edge
+    });
+    let mut edges = store.wire(wire)?.edges.clone();
+    edges[0] = Oriented::reversed(arc);
+    let outer_wire = store.add_wire(Wire::new(edges, true));
+    let face = store.face(spline)?.clone();
+    let spline = store.add_face(Face { outer_wire, ..face });
+    let sewn = sew_faces_with(&mut store, &[analytic, spline], &SewOptions::default())?;
+    assert_eq!((sewn.merged_edges, sewn.free_edges), (2, 0));
     Ok(())
 }
 

@@ -12,7 +12,9 @@ use occt_rs::{
         MakeHollowCylinder, MakeLoft, MakePipe, MakePlateWithHoles, MakeRevol,
         MakeRoundedRectPrism, MakeSlotPlate, MakeSphere, MakeTorus, MakeWedge,
     },
-    topo::{BRepStore, Shell, ShellId, SolidId, mirror_solid, solid_from_shell},
+    topo::{
+        BRepStore, HealOptions, Shell, ShellId, SolidId, heal_solid, mirror_solid, solid_from_shell,
+    },
 };
 
 const TOL: Tolerance = Tolerance::STANDARD;
@@ -42,7 +44,24 @@ fn disagreement(store: &mut BRepStore, solid: SolidId) -> KernelResult<Option<St
             Err(error) => return Ok(Some(error.to_string())),
         }
     }
-    Ok(None)
+    healing_disagreement(store, solid)
+}
+
+/// Healing sound input must leave every face pointing the way it did.
+fn healing_disagreement(store: &mut BRepStore, solid: SolidId) -> KernelResult<Option<String>> {
+    let sides = |store: &BRepStore, solid: SolidId| -> KernelResult<Vec<bool>> {
+        store
+            .solid_faces(solid)?
+            .iter()
+            .map(|of| {
+                let face = store.face(of.id)?;
+                Ok(of.orientation.compose(face.orientation).is_reversed())
+            })
+            .collect()
+    };
+    let before = sides(store, solid)?;
+    let healed = heal_solid(store, solid, HealOptions::default())?;
+    Ok((sides(store, healed.solid)? != before).then(|| "healing turned faces".to_owned()))
 }
 
 fn check(cases: Vec<(&str, KernelResult<(BRepStore, SolidId)>)>) -> KernelResult<()> {
