@@ -143,6 +143,7 @@ pub fn load_bytes(data: &[u8], path: Option<&Path>) -> KernelResult<ShapeSet> {
         format: Format::Step,
         source_units: Vec::new(),
         skipped: 0,
+        wires: Vec::new(),
         meshes: Vec::new(),
         details: HashMap::new(),
         face_colors: HashMap::new(),
@@ -162,6 +163,7 @@ impl ShapeSet {
             .map_err(|_| io_error("the file is not ASCII or UTF-8 text"))?;
         let first = self.parts.len();
         let meshes = self.meshes.len();
+        let wires = self.wires.len();
         if first == 0 {
             self.format = format;
         }
@@ -171,6 +173,7 @@ impl ShapeSet {
                 // Coordinates are converted to millimetres by the reader.
                 let shapes = occt_io::read_iges_shapes(text, &mut self.store)?;
                 self.skipped += shapes.skipped.len();
+                self.wires.extend(shapes.wires);
                 for id in shapes.solids {
                     push(self, Body::Solid(id), String::new());
                 }
@@ -189,8 +192,8 @@ impl ShapeSet {
                 }
             }
         }
-        if self.parts.len() == first && self.meshes.len() == meshes {
-            return Err(unsupported("the file holds no solid, shell or face"));
+        if (self.parts.len(), self.meshes.len(), self.wires.len()) == (first, meshes, wires) {
+            return Err(unsupported("the file holds no solid, shell, face or curve"));
         }
         for part in &mut self.parts[first..] {
             if let Body::Solid(id) = part.body {

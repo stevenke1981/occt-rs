@@ -35,7 +35,7 @@ use std::collections::HashMap;
 
 use occt_core::TriangleMesh;
 use occt_io::{StepMaterial, StepValidation};
-use occt_topo::{BRepStore, ColorRgb, FaceId, ShellId, SolidId};
+use occt_topo::{BRepStore, ColorRgb, FaceId, ShellId, SolidId, WireId};
 
 /// Exchange file family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,6 +84,8 @@ pub struct ShapeSet {
     pub source_units: Vec<String>,
     /// Entities of the source that carry no faces and were left out.
     pub skipped: usize,
+    /// Free curves of an IGES file. They are not parts.
+    pub wires: Vec<WireId>,
     /// Tessellated geometry. It is not exact and takes no part in any operation.
     pub meshes: Vec<MeshBody>,
     /// Materials, layers and declared properties by part index.

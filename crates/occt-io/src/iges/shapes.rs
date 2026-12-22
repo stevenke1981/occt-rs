@@ -5,13 +5,16 @@ use std::collections::HashSet;
 
 use occt_core::KernelResult;
 use occt_math::{Tolerance, Trsf, Vec3};
-use occt_topo::{BRepStore, FaceId, FixOptions, ShellId, Solid, SolidId, fix_shape};
+use occt_topo::{
+    BRepStore, FaceId, FixOptions, Oriented, ShellId, Solid, SolidId, VertexId, Wire, WireId,
+    fix_shape,
+};
 
 use super::curve::{MAX_DEPTH, Source};
 use super::parse::{self, Entry, Model, bad};
 use super::solid::{SolidLoader, oriented_outward};
 use super::surface::{is_surface, surface};
-use super::topology::{Orient, Tolerances, add_face, loop_wire};
+use super::topology::{Orient, Tolerances, add_edge, add_face, loop_wire};
 
 /// Subfigure instances may multiply a file into at most this many shapes.
 const MAX_INSTANCES: usize = 100_000;
@@ -23,6 +26,8 @@ pub struct IgesShapes {
     pub solids: Vec<SolidId>,
     /// Shells that bound no solid: open ones, cavities and type 514 sheets.
     pub shells: Vec<ShellId>,
+    /// Independent curves, one wire for each entity.
+    pub wires: Vec<WireId>,
     /// The model space scale of the global section. Coordinates are not divided
     /// by it, matching Open CASCADE.
     pub model_scale: f64,
@@ -83,6 +88,8 @@ struct Reader<'a, 's> {
     tol: Tolerances,
     shapes: IgesShapes,
     instances: usize,
+    /// Why the first unreadable independent curve was left out.
+    curve_error: Option<occt_core::KernelError>,
 }
 
 impl Reader<'_, '_> {
@@ -172,6 +179,39 @@ impl Reader<'_, '_> {
         loop_wire(self.store, &pieces, self.tol.weld)
     }
 
+    /// One independent curve as a wire, open or closed. Its pieces must be
+    /// given head to tail.
+    fn path(&mut self, e: &Entry, m: &Trsf) -> KernelResult<Option<WireId>> {
+        let pieces = self.src.curve(e.de, m)?;
+        let mut edges = Vec::with_capacity(pieces.len());
+        let mut ends: Option<(VertexId, VertexId)> = None;
+        for geo in &pieces {
+            if geo.is_point(self.tol.weld)? {
+                continue;
+            }
+            let (start, end) = (geo.start()?, geo.end()?);
+            let from = match ends {
+                Some((_, last)) => {
+                    let gap = self.store.vertex(last)?.point.distance(start);
+                    if gap > self.tol.weld {
+                        return Err(e.error(bad(format!("curve has a gap of {gap:.3e} mm"))));
+                    }
+                    last
+                }
+                None => self.store.add_vertex(start, 1e-7),
+            };
+            let first = ends.map_or(from, |(first, _)| first);
+            let to = if self.store.vertex(first)?.point.distance(end) <= self.tol.weld {
+                first
+            } else {
+                self.store.add_vertex(end, 1e-7)
+            };
+            edges.push(Oriented::forward(add_edge(self.store, geo, from, to)?));
+            ends = Some((first, to));
+        }
+        Ok(ends.map(|(first, last)| self.store.add_wire(Wire::new(edges, first == last))))
+    }
+
     /// Loads independent entities under one placement; the faces among them are
     /// sewn together.
     fn group(&mut self, members: &[usize], placement: &Trsf, depth: u8) -> KernelResult<()> {
@@ -197,16 +237,26 @@ impl Reader<'_, '_> {
                 408 => self.instance(e, placement, depth)?,
                 143 | 144 => faces.push(self.face(e, placement)?),
                 108 if e.form != 0 => faces.push(self.face(e, placement)?),
+                510 => {
+                    let mut loader = SolidLoader::new(self.src, self.store, self.tol);
+                    faces.push(loader.face(pointer, true, false, placement)?);
+                }
+                // A curve that cannot be built must not lose the surfaces.
+                100 | 102 | 104 | 106 | 110 | 112 | 126 => match self.path(e, placement) {
+                    Ok(Some(wire)) => self.shapes.wires.push(wire),
+                    Ok(None) => self.shapes.skipped.push((e.etype, e.de)),
+                    Err(error) => {
+                        self.curve_error.get_or_insert(error);
+                        self.shapes.skipped.push((e.etype, e.de));
+                    }
+                },
                 // An unbounded plane on its own is construction geometry.
                 108 | 190 => self.shapes.skipped.push((e.etype, e.de)),
                 t if is_surface(t) => faces.push(self.face(e, placement)?),
                 // Wireframe, annotation, structure and property entities.
                 0
-                | 100..=106
-                | 110
-                | 112
                 | 116
-                | 123..=126
+                | 123..=125
                 | 132
                 | 141
                 | 142
@@ -276,9 +326,10 @@ impl Reader<'_, '_> {
     }
 }
 
-/// Reads every solid and surface of an IGES file into `store`, in millimetres.
-/// Surfaces are sewn into solids where they close within tolerance. On an error
-/// the store may contain entities created before it.
+/// Reads every solid, surface and independent curve of an IGES file into
+/// `store`, in millimetres. Surfaces are sewn into solids where they close
+/// within tolerance. On an error the store may contain entities created before
+/// it.
 pub fn read_iges_shapes(input: &str, store: &mut BRepStore) -> KernelResult<IgesShapes> {
     let model = parse::parse(input)?;
     let owned = referenced(&model)?;
@@ -286,8 +337,9 @@ pub fn read_iges_shapes(input: &str, store: &mut BRepStore) -> KernelResult<Iges
         .entries
         .iter()
         .filter(|e| !owned.contains(&e.de))
-        // Physically dependent entities are parts of some other entity.
-        .filter(|e| e.etype == 186 || e.etype == 408 || !matches!(e.subordinate, 1 | 3))
+        // Physically dependent entities are parts of some other entity. Open
+        // CASCADE marks the face or shell it was asked to write that way too.
+        .filter(|e| matches!(e.etype, 186 | 408 | 510 | 514) || !matches!(e.subordinate, 1 | 3))
         .map(|e| e.de)
         .collect();
     let resolution = model.resolution * model.unit_mm;
@@ -306,11 +358,14 @@ pub fn read_iges_shapes(input: &str, store: &mut BRepStore) -> KernelResult<Iges
             ..IgesShapes::default()
         },
         instances: 0,
+        curve_error: None,
     };
     reader.group(&roots, &Trsf::uniform_scale(model.unit_mm), 0)?;
     let shapes = reader.shapes;
-    if shapes.solids.is_empty() && shapes.shells.is_empty() {
-        return Err(bad("file has no surfaces or solids"));
+    if shapes.solids.is_empty() && shapes.shells.is_empty() && shapes.wires.is_empty() {
+        return Err(reader
+            .curve_error
+            .unwrap_or_else(|| bad("file has no surfaces, solids or curves")));
     }
     Ok(shapes)
 }

@@ -223,6 +223,7 @@ fn info(set: &mut ShapeSet, options: &Options) -> KernelResult<Vec<(&'static str
         ("bodies", Json::Arr(bodies)),
         ("details", Json::Arr(details)),
         ("meshes", Json::Arr(meshes)),
+        ("wires", Json::count(set.wires.len())),
         (
             "warnings",
             Json::Arr(set.warnings.iter().map(Json::str).collect()),
