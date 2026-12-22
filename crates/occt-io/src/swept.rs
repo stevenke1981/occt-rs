@@ -254,7 +254,7 @@ impl Surface for RevolutionSurface {
     }
     /// The same surface as a rational B-spline; its `u` is not the angle, but
     /// runs the same way.
-    fn nurbs_surface_data(&self) -> Option<NurbsSurfaceData> {
+    fn spline_form(&self) -> Option<NurbsSurfaceData> {
         let profile = profile_data(self.profile.as_ref(), self.domain)?;
         // Built with `u` along the profile, so swap the directions.
         let turned = nurbs::revolve(&profile, self.origin, self.axis.as_vec(), (0.0, TAU));
@@ -304,7 +304,7 @@ impl Surface for ExtrusionSurface {
     fn is_u_periodic(&self) -> bool {
         self.closed_profile
     }
-    fn nurbs_surface_data(&self) -> Option<NurbsSurfaceData> {
+    fn spline_form(&self) -> Option<NurbsSurfaceData> {
         let profile = profile_data(self.profile.as_ref(), self.domain.u)?;
         let v = self.domain.v;
         let ends = [v.start, v.end].map(|t| self.direction * t);

@@ -463,6 +463,15 @@ impl TransformedSurface {
     }
 }
 
+impl TransformedSurface {
+    fn moved(&self, mut data: crate::NurbsSurfaceData) -> crate::NurbsSurfaceData {
+        for p in data.control_grid.iter_mut().flatten() {
+            *p = self.trsf.apply_point(*p);
+        }
+        data
+    }
+}
+
 impl Surface for TransformedSurface {
     fn domain(&self) -> UvRange {
         self.inner.domain()
@@ -515,12 +524,10 @@ impl Surface for TransformedSurface {
     }
 
     fn nurbs_surface_data(&self) -> Option<crate::NurbsSurfaceData> {
-        let mut data = self.inner.nurbs_surface_data()?;
-        data.control_grid = data
-            .control_grid
-            .into_iter()
-            .map(|row| row.into_iter().map(|p| self.trsf.apply_point(p)).collect())
-            .collect();
-        Some(data)
+        Some(self.moved(self.inner.nurbs_surface_data()?))
+    }
+
+    fn spline_form(&self) -> Option<crate::NurbsSurfaceData> {
+        Some(self.moved(self.inner.spline_form()?))
     }
 }

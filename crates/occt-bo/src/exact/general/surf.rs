@@ -61,7 +61,7 @@ impl Surf {
                 },
             ),
             _ => {
-                let Some(data) = surface.nurbs_surface_data() else {
+                let Some(data) = surface.spline_form() else {
                     return Err(unsupported(
                         "face surface is neither analytic nor a NURBS surface",
                     ));

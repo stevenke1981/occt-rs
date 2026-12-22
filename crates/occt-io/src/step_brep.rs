@@ -413,7 +413,7 @@ impl StepEmitter {
                 id
             } else if let Some(desc) = face.surface.descriptor() {
                 self.surface(desc)?
-            } else if let Some(nurbs) = face.surface.nurbs_surface_data() {
+            } else if let Some(nurbs) = face.surface.spline_form() {
                 let grid_ids: Vec<Vec<u64>> = nurbs
                     .control_grid
                     .iter()

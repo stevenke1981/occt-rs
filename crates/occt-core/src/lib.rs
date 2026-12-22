@@ -383,6 +383,12 @@ pub trait Surface: fmt::Debug + Send + Sync {
     fn nurbs_surface_data(&self) -> Option<NurbsSurfaceData> {
         None
     }
+    /// A rational B-spline covering the same points, whose parameters need not
+    /// agree with [`Surface::point`]. For writers that emit no p-curves and for
+    /// Booleans, which parameterise the spline themselves.
+    fn spline_form(&self) -> Option<NurbsSurfaceData> {
+        self.nurbs_surface_data()
+    }
     /// `Some` for faces whose wires, not `domain()`, bound the material.
     fn trim_domain(&self) -> Option<TrimDomain> {
         None

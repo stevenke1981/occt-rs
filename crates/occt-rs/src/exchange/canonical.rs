@@ -16,8 +16,6 @@ use occt_topo::{
     WireId,
 };
 
-use super::sweeps;
-
 /// Parameters sampled along each direction.
 const GRID: usize = 12;
 
@@ -249,10 +247,7 @@ impl Rebuild {
         let mut faces = Vec::with_capacity(shell.faces.len());
         for oriented in &shell.faces {
             let mut face: Face = store.face(oriented.id)?.clone();
-            if let Some(spline) = sweeps::as_spline(store, &face)? {
-                face.surface = Arc::new(spline);
-                self.changed = true;
-            } else if face.surface.descriptor().is_none() {
+            if face.surface.descriptor().is_none() {
                 if let Some((descriptor, flipped)) = recognise(face.surface.as_ref()) {
                     let extent = UvRange::new(
                         ParamRange {

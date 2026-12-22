@@ -223,6 +223,9 @@ impl Surface for ImportedSurface {
     fn nurbs_surface_data(&self) -> Option<NurbsSurfaceData> {
         self.inner.nurbs_surface_data()
     }
+    fn spline_form(&self) -> Option<NurbsSurfaceData> {
+        self.inner.spline_form()
+    }
     fn trim_domain(&self) -> Option<TrimDomain> {
         Some(self.trim)
     }
