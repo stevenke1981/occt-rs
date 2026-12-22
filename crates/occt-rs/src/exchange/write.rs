@@ -8,7 +8,7 @@ use std::path::Path;
 use occt_core::{KernelError, KernelResult};
 use occt_io::{IgesWriteMode, StepProtocol};
 use occt_math::Trsf;
-use occt_topo::{Assembly, AssemblyNode, BRepStore, SolidId};
+use occt_topo::{Assembly, AssemblyNode, BRepStore, ShellId, SolidId};
 
 use super::load::{load_bytes, unsupported};
 use super::measure::measure;
@@ -75,6 +75,25 @@ fn has_loopless_face(store: &BRepStore, solid: SolidId) -> KernelResult<bool> {
     Ok(false)
 }
 
+/// The BREP writer cannot express every imported wire (an IGES sphere closing
+/// across its pole); such solids are rebuilt through STEP and written again.
+fn brep_text(
+    store: &mut BRepStore,
+    solids: &[SolidId],
+    shells: &[ShellId],
+) -> KernelResult<String> {
+    match brep::write(store, solids, shells) {
+        Err(KernelError::UnsupportedOperation { .. }) => {
+            let mut rebuilt = Vec::with_capacity(solids.len());
+            for &id in solids {
+                rebuilt.push(canonical::imported(store, id)?);
+            }
+            brep::write(store, &rebuilt, shells)
+        }
+        other => other,
+    }
+}
+
 /// Total volume of the solids of `parts`.
 fn volume(set: &ShapeSet, parts: Range<usize>) -> KernelResult<(usize, f64)> {
     let mut total = (0, 0.0);
@@ -136,7 +155,7 @@ pub fn write_shapes(
                     Body::Shell(id) => shells.push(id),
                 }
             }
-            brep::write(&set.store, &solids, &shells)?
+            brep_text(&mut set.store, &solids, &shells)?
         }
     };
     if text.len() > MAX_OUTPUT_BYTES {

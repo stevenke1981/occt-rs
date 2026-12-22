@@ -247,6 +247,15 @@ fn brep_spline_prism_round_trips() {
 }
 
 #[test]
+fn iges_sphere_is_written_as_brep() {
+    let mut set = load("iges_sphere.igs");
+    let text = write_shapes(&mut set, 0..1, Format::Brep, StepProtocol::Ap214).expect("BREP");
+    let mut set = load_bytes(text.as_bytes(), None).expect("reload");
+    let found = report(&mut set).expect("report");
+    close(found.volume, 4.0 / 3.0 * PI * 216.0, "volume");
+}
+
+#[test]
 fn unknown_and_damaged_input_is_an_error() {
     assert!(load_bytes(b"solid ascii stl", None).is_err());
     assert!(load_bytes(b"ISO-10303-21;\nHEADER;", None).is_err());
