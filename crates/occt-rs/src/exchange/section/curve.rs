@@ -24,12 +24,13 @@ pub(super) fn evaluate(b: &Bezier, t: f64) -> Point3 {
     )
 }
 
-fn speed(b: &Bezier, t: f64) -> f64 {
+fn velocity(b: &Bezier, t: f64) -> Vec3 {
     let s = 1.0 - t;
-    let d = (b[1] - b[0]) * (3.0 * s * s)
-        + (b[2] - b[1]) * (6.0 * s * t)
-        + (b[3] - b[2]) * (3.0 * t * t);
-    d.norm()
+    (b[1] - b[0]) * (3.0 * s * s) + (b[2] - b[1]) * (6.0 * s * t) + (b[3] - b[2]) * (3.0 * t * t)
+}
+
+fn speed(b: &Bezier, t: f64) -> f64 {
+    velocity(b, t).norm()
 }
 
 /// De Casteljau split at `t`.
@@ -99,7 +100,16 @@ impl Chain {
                 break;
             }
             let b = &self.segments[i];
-            let t = minimize(0.0, 1.0, |t| evaluate(b, t).distance_squared(p));
+            let mut t = minimize(0.0, 1.0, |t| evaluate(b, t).distance_squared(p));
+            // A search on the squared distance stops near the square root of the
+            // rounding error; Gauss-Newton steps finish the job.
+            for _ in 0..3 {
+                let v = velocity(b, t);
+                let next = (t - (evaluate(b, t) - p).dot(v) / v.dot(v)).clamp(0.0, 1.0);
+                if evaluate(b, next).distance_squared(p) < evaluate(b, t).distance_squared(p) {
+                    t = next;
+                }
+            }
             let d = evaluate(b, t).distance(p);
             if d < best.1 {
                 best = (i as f64 + t, d);

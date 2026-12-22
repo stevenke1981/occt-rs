@@ -41,9 +41,15 @@ impl Rim {
             .collect();
         near.sort_by(|x, y| x.0.total_cmp(&y.0));
         for &(_, i) in near.iter().take(3) {
-            let t = minimize(self.samples[i].0, self.samples[i + 1].0, |t| {
-                self.curve.point(t).distance_squared(p)
-            });
+            let (lo, hi) = (self.samples[i].0, self.samples[i + 1].0);
+            let mut t = minimize(lo, hi, |t| self.curve.point(t).distance_squared(p));
+            for _ in 0..3 {
+                let (q, v) = (self.curve.point(t), self.curve.d1(t));
+                let next = (t - (q - p).dot(v) / v.dot(v)).clamp(lo.min(hi), hi.max(lo));
+                if self.curve.point(next).distance_squared(p) < q.distance_squared(p) {
+                    t = next;
+                }
+            }
             let q = self.curve.point(t);
             if q.distance(p) < best.2 {
                 best = (t, q, q.distance(p));

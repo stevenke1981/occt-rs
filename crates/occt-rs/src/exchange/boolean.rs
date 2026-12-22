@@ -7,7 +7,9 @@ use occt_core::{KernelError, KernelResult};
 use occt_math::{BBox3, Tolerance};
 use occt_topo::{BRepStore, SolidId, validate_solid};
 
+use super::canonical;
 use super::load::unsupported;
+use super::measure::measure;
 use super::{Body, ShapeSet};
 
 /// Largest face count of one operand.
@@ -30,7 +32,7 @@ struct Item {
 }
 
 fn item(store: &mut BRepStore, id: SolidId) -> KernelResult<Item> {
-    let properties = occt_io::solid_properties(store, id)?;
+    let properties = measure(store, id)?;
     if !(properties.volume > 0.0) {
         return Err(KernelError::InvalidTopology {
             detail: "a solid has no positive volume".into(),
@@ -67,6 +69,7 @@ fn operand(set: &mut ShapeSet, parts: Range<usize>) -> KernelResult<Vec<Item>> {
             });
         }
         faces += report.face_count;
+        let id = canonical::solid(&mut set.store, id)?.unwrap_or(id);
         out.push(item(&mut set.store, id)?);
     }
     if out.is_empty() || faces > MAX_FACES {
@@ -78,7 +81,8 @@ fn operand(set: &mut ShapeSet, parts: Range<usize>) -> KernelResult<Vec<Item>> {
 }
 
 fn run(store: &mut BRepStore, a: &Item, b: &Item, op: BooleanOp) -> KernelResult<Vec<Item>> {
-    let found = boolean_solids_exact(store, a.id, b.id, op, Tolerance::STANDARD)?;
+    let found = boolean_solids_exact(store, a.id, b.id, op, Tolerance::STANDARD)
+        .map_err(|error| explain(store, [a.id, b.id], error))?;
     let items = found
         .into_iter()
         .map(|id| item(store, id))
@@ -99,6 +103,26 @@ fn run(store: &mut BRepStore, a: &Item, b: &Item, op: BooleanOp) -> KernelResult
     Ok(items)
 }
 
+/// Names the cause when an operand has faces no exact boolean handles.
+fn explain(store: &BRepStore, solids: [SolidId; 2], error: KernelError) -> KernelError {
+    let spline = solids.iter().any(|&id| {
+        store.solid_faces(id).is_ok_and(|faces| {
+            faces.iter().any(|f| {
+                store
+                    .face(f.id)
+                    .is_ok_and(|face| face.surface.descriptor().is_none())
+            })
+        })
+    });
+    match error {
+        KernelError::UnsupportedOperation { .. } if spline => unsupported(
+            "exact booleans on solids with free-form, extruded or revolved faces \
+             are not supported",
+        ),
+        other => other,
+    }
+}
+
 /// Solids of one operand must not share volume, or the result is ambiguous.
 fn disjoint(store: &mut BRepStore, items: &[Item]) -> KernelResult<()> {
     for (i, a) in items.iter().enumerate() {
@@ -109,6 +133,13 @@ fn disjoint(store: &mut BRepStore, items: &[Item]) -> KernelResult<()> {
         }
     }
     Ok(())
+}
+
+/// The solid as its STEP form loads, so that meshing, properties and writing
+/// treat a result like any imported shape.
+fn imported(store: &mut BRepStore, id: SolidId) -> KernelResult<SolidId> {
+    let text = occt_io::write_step_solids(store, &[id], "result")?;
+    occt_io::read_step_solid(&text, store)
 }
 
 /// Combines the solids of parts `a` with those of parts `b`.
@@ -182,14 +213,15 @@ pub fn combine(
     }
     let mut out = Combined::default();
     for item in result {
-        let topology = validate_solid(&set.store, item.id)?;
+        let id = imported(&mut set.store, item.id)?;
+        let topology = validate_solid(&set.store, id)?;
         if !topology.is_closed_manifold {
             return Err(unsupported("a boolean result is not a closed manifold"));
         }
-        let properties = occt_io::solid_properties(&set.store, item.id)?;
+        let properties = measure(&set.store, id)?;
         out.volume += properties.volume;
         out.area += properties.area;
-        out.solids.push(item.id);
+        out.solids.push(id);
     }
     Ok(out)
 }

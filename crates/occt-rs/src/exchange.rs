@@ -7,9 +7,11 @@
 mod bbox;
 mod boolean;
 mod brep;
+mod canonical;
 mod facemesh;
 pub mod json;
 mod load;
+mod measure;
 mod region;
 mod report;
 mod section;

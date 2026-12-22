@@ -8,6 +8,7 @@ use occt_topo::{BRepStore, free_boundaries, validate_solid, validate_solid_geome
 
 use super::bbox::body_bbox;
 use super::facemesh::{body_faces, body_shells};
+use super::measure::measure;
 use super::{Body, ShapeSet};
 
 #[derive(Debug, Clone, Default)]
@@ -82,7 +83,7 @@ fn examine(store: &mut BRepStore, body: Body, out: &mut BodyReport) -> KernelRes
             if let Err(error) = validate_solid_geometry(store, id, Tolerance::STANDARD) {
                 out.issues.push(error.to_string());
             }
-            match occt_io::solid_properties(store, id) {
+            match measure(store, id) {
                 Ok(p) => {
                     out.area = Some(p.area);
                     out.volume = Some(p.volume);

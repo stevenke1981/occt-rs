@@ -10,6 +10,7 @@ use occt_math::Trsf;
 use occt_topo::{Assembly, AssemblyNode};
 
 use super::load::{load_bytes, unsupported};
+use super::measure::measure;
 use super::{Body, Format, ShapeSet, brep};
 
 /// Largest result file, as in the Forma worker.
@@ -60,7 +61,7 @@ fn volume(set: &ShapeSet, parts: Range<usize>) -> KernelResult<(usize, f64)> {
     for part in &set.parts[parts] {
         if let Body::Solid(id) = part.body {
             total.0 += 1;
-            total.1 += occt_io::solid_properties(&set.store, id)?.volume;
+            total.1 += measure(&set.store, id)?.volume;
         }
     }
     Ok(total)

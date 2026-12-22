@@ -206,9 +206,18 @@ fn window(face: &FaceRegion) -> KernelResult<Arc<dyn Surface>> {
         };
         let pad = 0.05 * (hi - lo) + 1e-6;
         let (mut lo, mut hi) = (lo - pad, hi + pad);
-        if !periods[axis] {
-            lo = lo.max(ranges[axis].start);
-            hi = hi.min(ranges[axis].end);
+        // Planes, cylinders and cones go on for ever; a spline ends at its
+        // knots and a sphere at its poles.
+        match surface.descriptor() {
+            None if !periods[axis] => {
+                lo = lo.max(ranges[axis].start);
+                hi = hi.min(ranges[axis].end);
+            }
+            Some(SurfaceDescriptor::Sphere { .. }) if axis == 1 => {
+                lo = lo.max(-std::f64::consts::FRAC_PI_2);
+                hi = hi.min(std::f64::consts::FRAC_PI_2);
+            }
+            _ => {}
         }
         if hi > lo {
             ranges[axis] = ParamRange { start: lo, end: hi };
