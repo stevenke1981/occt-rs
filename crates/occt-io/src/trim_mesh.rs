@@ -1,7 +1,7 @@
 //! Watertight meshing of faces bounded by arbitrary loops. Every edge is sampled once
 //! and shared by its faces; each face is triangulated in its own parameter space.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use occt_core::{
     CurveDescriptor, KernelResult, Surface, SurfaceDescriptor, TessellationParams, TriangleMesh,
@@ -15,6 +15,9 @@ use crate::trim_uv::{Loop, Samples, Segment, Uv, face_loops, trimmed_view, unsup
 
 const MAX_STEPS: usize = 256;
 const MAX_INTERIOR: usize = 20_000;
+const REFINE_PASSES: usize = 6;
+/// Turn of the normal along one triangle side that is wrong at any resolution.
+const GROSS_TURN: f64 = 0.5;
 
 /// Sample parameters and shared positions of every edge.
 #[derive(Default)]
@@ -216,7 +219,7 @@ fn interior(
     polygon: &[Ring],
     scale: Uv,
     params: TessellationParams,
-) -> Vec<Uv> {
+) -> (Vec<Uv>, Uv) {
     let (lo, hi) = bounds(polygon.iter().flatten());
     let mut step = [
         surface_step(surface, 0, (lo, hi), params),
@@ -254,7 +257,7 @@ fn interior(
             }
         }
     }
-    out
+    (out, step)
 }
 
 /// Mean metric lengths of the parameter directions over a region.
@@ -272,12 +275,123 @@ fn metric(surface: &dyn Surface, (lo, hi): (Uv, Uv)) -> Uv {
     sum.map(|s| if s.is_finite() && s > 1e-9 { s } else { 1.0 })
 }
 
+/// Triangulation nodes: scaled parameters for the plane, parameters and position.
+struct Nodes {
+    scale: Uv,
+    points: Vec<[f64; 2]>,
+    vertices: Vec<(Uv, Point3)>,
+    seen: HashMap<[u64; 2], usize>,
+}
+
+impl Nodes {
+    fn new(scale: Uv) -> Self {
+        Self {
+            scale,
+            points: Vec::new(),
+            vertices: Vec::new(),
+            seen: HashMap::new(),
+        }
+    }
+
+    fn add(&mut self, uv: Uv, position: Point3) -> usize {
+        let scaled = [uv[0] * self.scale[0], uv[1] * self.scale[1]];
+        let key = scaled.map(|x| ((x * 1e8).round() as i64) as u64);
+        *self.seen.entry(key).or_insert_with(|| {
+            self.points.push(scaled);
+            self.vertices.push((uv, position));
+            self.points.len() - 1
+        })
+    }
+}
+
+/// What makes a triangle side worth splitting.
+struct Limits {
+    /// Boundary node count, when curved chords between them are lifted too.
+    chords: Option<usize>,
+    /// Linear deflection asked for.
+    tolerance: f64,
+    /// Grid step used for the interior points.
+    step: Uv,
+}
+
+/// Midpoints of the sides that cut through the body: longer than the grid
+/// would make them, with the surface under them turning far and missing them by
+/// more than the tolerance. A crease never stops turning, so the distance is
+/// what ends its refinement.
+fn straying(
+    surface: &dyn Surface,
+    triangles: &[[usize; 3]],
+    nodes: &Nodes,
+    walls: &[(usize, usize)],
+    polygon: &[Ring],
+    limits: &Limits,
+) -> Vec<Uv> {
+    // No normal at a collapsed pole: what is left of `du x dv` there is noise.
+    let floor = 1e-6 * nodes.scale[0] * nodes.scale[1];
+    let normal = |uv: Uv| {
+        let (du, dv) = surface.d1(uv[0], uv[1]);
+        Some(du.cross(dv)).filter(|n| n.norm() > floor)
+    };
+    let mut done: HashSet<(usize, usize)> =
+        walls.iter().map(|&(a, b)| (a.min(b), a.max(b))).collect();
+    let mut out = Vec::new();
+    for t in triangles {
+        for k in 0..3 {
+            let (a, b) = (t[k].min(t[(k + 1) % 3]), t[k].max(t[(k + 1) % 3]));
+            if !done.insert((a, b)) {
+                continue;
+            }
+            let ((ua, pa), (ub, pb)) = (nodes.vertices[a], nodes.vertices[b]);
+            let chord = limits.chords.is_some_and(|boundary| b < boundary);
+            let long = (0..2).any(|i| (ub[i] - ua[i]).abs() > 1.5 * limits.step[i]);
+            // Ends at one point: a step along a pole, which has no midpoint.
+            if !(chord || long) || pa.distance(pb) <= 1e-9 {
+                continue;
+            }
+            let uv = [0.5 * (ua[0] + ub[0]), 0.5 * (ua[1] + ub[1])];
+            let off = surface.point(uv[0], uv[1]) - midpoint(pa, pb);
+            let chord = chord && off.norm() > 1e-7;
+            let gross = long && {
+                let middle = normal(uv);
+                middle.is_some_and(|middle| {
+                    // A side that ends on a pole is judged by its other half alone.
+                    let turn = match (normal(ua), normal(ub)) {
+                        (Some(start), Some(end)) => angle(start, middle) + angle(middle, end),
+                        (Some(end), None) | (None, Some(end)) => 2.0 * angle(end, middle),
+                        (None, None) => 0.0,
+                    };
+                    // Distance along the normal ignores uneven parameter speed.
+                    turn > GROSS_TURN && off.dot(middle).abs() > limits.tolerance * middle.norm()
+                })
+            };
+            if !chord && !gross {
+                continue;
+            }
+            // A point hugging the boundary would only make slivers.
+            let scaled = |p: Uv| [p[0] * nodes.scale[0], p[1] * nodes.scale[1]];
+            let half = 0.5 * distance_to_segment(scaled(ua), scaled(ub), scaled(ub));
+            let margin = if chord { 1e-3 } else { 0.1 };
+            let clear = polygon.iter().all(|ring| {
+                (0..ring.len()).all(|i| {
+                    let (c, d) = (ring[i].0, ring[(i + 1) % ring.len()].0);
+                    distance_to_segment(scaled(uv), scaled(c), scaled(d)) > margin * half
+                })
+            });
+            if clear {
+                out.push(uv);
+            }
+        }
+    }
+    out
+}
+
 fn face_mesh(
     store: &BRepStore,
     face: &Face,
     reversed: bool,
     edges: &Edges,
     params: TessellationParams,
+    lift_chords: bool,
     out: &mut TriangleMesh,
 ) -> KernelResult<()> {
     let (surface, trim) = trimmed_view(face)?;
@@ -298,21 +412,10 @@ fn face_mesh(
     };
     let scale = metric(&mapped, domain);
 
-    let mut points: Vec<[f64; 2]> = Vec::new();
-    let mut vertices: Vec<(Uv, Point3)> = Vec::new();
-    let mut seen: HashMap<[u64; 2], usize> = HashMap::new();
-    let mut add = |uv: Uv, position: Point3| {
-        let scaled = [uv[0] * scale[0], uv[1] * scale[1]];
-        let key = scaled.map(|x| ((x * 1e8).round() as i64) as u64);
-        *seen.entry(key).or_insert_with(|| {
-            points.push(scaled);
-            vertices.push((uv, position));
-            points.len() - 1
-        })
-    };
+    let mut nodes = Nodes::new(scale);
     let mut walls = Vec::new();
     for ring in &polygon {
-        let ids: Vec<usize> = ring.iter().map(|&(uv, p)| add(uv, p)).collect();
+        let ids: Vec<usize> = ring.iter().map(|&(uv, p)| nodes.add(uv, p)).collect();
         for i in 0..ids.len() {
             let (a, b) = (ids[i], ids[(i + 1) % ids.len()]);
             if a != b {
@@ -320,10 +423,30 @@ fn face_mesh(
             }
         }
     }
-    for uv in interior(&mapped, &polygon, scale, params) {
-        add(uv, mapped.point(uv[0], uv[1]));
+    let boundary = nodes.points.len();
+    let (grid, step) = interior(&mapped, &polygon, scale, params);
+    for uv in grid {
+        nodes.add(uv, mapped.point(uv[0], uv[1]));
     }
-    let triangles = crate::cdt::triangulate(&points, &walls)?;
+    let mut triangles = crate::cdt::triangulate(&nodes.points, &walls)?;
+    // The grid can leave nothing between boundaries far apart along a curved
+    // direction; add points until no side strays from the surface.
+    for _ in 0..REFINE_PASSES {
+        let limits = Limits {
+            chords: lift_chords.then_some(boundary),
+            tolerance: params.linear_deflection,
+            step,
+        };
+        let extra = straying(&mapped, &triangles, &nodes, &walls, &polygon, &limits);
+        if extra.is_empty() || nodes.points.len() + extra.len() > 2 * MAX_INTERIOR {
+            break;
+        }
+        for uv in extra {
+            nodes.add(uv, mapped.point(uv[0], uv[1]));
+        }
+        triangles = crate::cdt::triangulate(&nodes.points, &walls)?;
+    }
+    let vertices = nodes.vertices;
 
     let base = u32::try_from(out.positions.len())
         .map_err(|_| unsupported("mesh exceeds u32 vertex indices"))?;
@@ -338,12 +461,17 @@ fn face_mesh(
         })
         .collect();
     let mut fallback = vec![Vec3::ZERO; vertices.len()];
-    for [a, b, c] in triangles {
+    let mut kept: Vec<[usize; 3]> = triangles
+        .into_iter()
+        .filter(|&[a, b, c]| {
+            let (p, q, r) = (vertices[a].1, vertices[b].1, vertices[c].1);
+            p != q && q != r && r != p
+        })
+        .collect();
+    split_flat_triangles(&mut kept, &|k| vertices[k].1);
+    for [a, b, c] in kept {
         let (b, c) = if flip { (c, b) } else { (b, c) };
         let (p, q, r) = (vertices[a].1, vertices[b].1, vertices[c].1);
-        if p == q || q == r || r == p {
-            continue;
-        }
         let n = (q - p).cross(r - p);
         for k in [a, b, c] {
             fallback[k] = fallback[k] + n;
@@ -364,6 +492,57 @@ fn face_mesh(
         }));
     }
     Ok(())
+}
+
+/// A cone's generatrix is straight, so two samples on it and the apex give a
+/// triangle without area. Dropping it would leave a T-junction, so the neighbour
+/// across its longest side is split at the middle point instead.
+fn split_flat_triangles(triangles: &mut [[usize; 3]], at: &dyn Fn(usize) -> Point3) {
+    let key = |k: usize| {
+        let p = at(k);
+        [p.x, p.y, p.z].map(f64::to_bits)
+    };
+    let side = |t: [usize; 3], i: usize| at(t[i]).distance_squared(at(t[(i + 1) % 3]));
+    let flat = |t: [usize; 3]| {
+        let (p, q, r) = (at(t[0]), at(t[1]), at(t[2]));
+        let longest = side(t, 0).max(side(t, 1)).max(side(t, 2));
+        (q - p).cross(r - p).norm() <= 1e-10 * longest
+    };
+    // Each pass can expose the next triangle of a fan along one generatrix.
+    for _ in 0..8 {
+        let flats: Vec<usize> = (0..triangles.len())
+            .filter(|&i| flat(triangles[i]))
+            .collect();
+        if flats.is_empty() {
+            return;
+        }
+        let mut owner = HashMap::new();
+        for (j, t) in triangles.iter().enumerate() {
+            for k in 0..3 {
+                owner.insert((key(t[k]), key(t[(k + 1) % 3])), (j, k));
+            }
+        }
+        let mut changed = vec![false; triangles.len()];
+        for i in flats {
+            let t = triangles[i];
+            let longest = (0..3).fold(0, |a, b| if side(t, b) > side(t, a) { b } else { a });
+            let [a, b, middle] = [0, 1, 2].map(|k| t[(longest + k) % 3]);
+            let Some(&(j, k)) = owner.get(&(key(b), key(a))) else {
+                continue;
+            };
+            if changed[i] || changed[j] || flat(triangles[j]) {
+                continue;
+            }
+            let n = triangles[j];
+            let (far_b, far_a, apex) = (n[k], n[(k + 1) % 3], n[(k + 2) % 3]);
+            triangles[i] = [far_a, apex, middle];
+            triangles[j] = [middle, apex, far_b];
+            (changed[i], changed[j]) = (true, true);
+        }
+        if !changed.contains(&true) {
+            return;
+        }
+    }
 }
 
 fn pole_step(surface: &dyn Surface, trim: &TrimDomain, params: TessellationParams) -> f64 {
@@ -406,10 +585,43 @@ impl Surface for Transposed<'_> {
     }
 }
 
+/// True if some edge of the mesh has more than two triangles.
+fn folded(mesh: &TriangleMesh) -> bool {
+    let key = |i: u32| {
+        let p = mesh.positions[i as usize];
+        [p.x, p.y, p.z].map(f64::to_bits)
+    };
+    let mut uses: HashMap<_, u8> = HashMap::new();
+    mesh.indices.iter().any(|t| {
+        (0..3).any(|k| {
+            let (a, b) = (key(t[k]), key(t[(k + 1) % 3]));
+            let count = uses.entry((a.min(b), a.max(b))).or_default();
+            *count += 1;
+            *count > 2
+        })
+    })
+}
+
+/// A thin curved sliver meshed from its boundary alone can coincide with the face
+/// beside it; only then are its chords lifted onto the surface.
 fn mesh_faces(
     store: &BRepStore,
     faces: &[Oriented<Face>],
     params: TessellationParams,
+) -> KernelResult<TriangleMesh> {
+    let mesh = mesh_each(store, faces, params, false)?;
+    if folded(&mesh) {
+        mesh_each(store, faces, params, true)
+    } else {
+        Ok(mesh)
+    }
+}
+
+fn mesh_each(
+    store: &BRepStore,
+    faces: &[Oriented<Face>],
+    params: TessellationParams,
+    lift_chords: bool,
 ) -> KernelResult<TriangleMesh> {
     let mut edges = Edges::default();
     for oriented in faces {
@@ -424,7 +636,7 @@ fn mesh_faces(
     for oriented in faces {
         let face = store.face(oriented.id)?;
         let reversed = oriented.orientation.compose(face.orientation) == Orientation::Reversed;
-        face_mesh(store, face, reversed, &edges, params, &mut out)?;
+        face_mesh(store, face, reversed, &edges, params, lift_chords, &mut out)?;
     }
     Ok(out)
 }

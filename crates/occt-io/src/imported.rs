@@ -4,7 +4,7 @@
 use std::f64::consts::{FRAC_PI_2, TAU};
 use std::sync::{Arc, OnceLock};
 
-use occt_core::{NurbsSurfaceData, Surface, SurfaceDescriptor, TrimDomain, UvRange};
+use occt_core::{NurbsSurfaceData, ParamRange, Surface, SurfaceDescriptor, TrimDomain, UvRange};
 use occt_math::{Dir3, Point3, Vec3};
 
 const SEEDS: usize = 32;
@@ -272,4 +272,27 @@ pub(crate) fn descriptor_domain(desc: SurfaceDescriptor, extent: f64) -> TrimDom
         _ => {}
     }
     trim
+}
+
+/// Closure and collapsed boundaries of a free-form surface, found by sampling.
+pub(crate) fn spline_domain(surface: &dyn Surface) -> TrimDomain {
+    let natural = surface.domain();
+    let (u, v) = (natural.u, natural.v);
+    let samples = |r: ParamRange| (0..=8).map(move |i| r.lerp(f64::from(i) / 8.0));
+    let joined = |a: Point3, b: Point3| a.distance(b) <= 1e-6;
+    let u_closed = samples(v).all(|b| joined(surface.point(u.start, b), surface.point(u.end, b)));
+    let v_closed = samples(u).all(|a| joined(surface.point(a, v.start), surface.point(a, v.end)));
+    let pole = |at: f64| {
+        let first = surface.point(u.start, at);
+        samples(u)
+            .all(|a| joined(surface.point(a, at), first))
+            .then_some(at)
+    };
+    TrimDomain {
+        natural,
+        u_period: u_closed.then(|| u.length()),
+        v_period: v_closed.then(|| v.length()),
+        lower_pole: pole(v.start),
+        upper_pole: pole(v.end),
+    }
 }
