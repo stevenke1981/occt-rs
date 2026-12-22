@@ -64,6 +64,9 @@ pub(crate) fn trimmed_view(face: &Face) -> KernelResult<(Arc<dyn Surface>, TrimD
                 .fold(1.0_f64, |a, x| a.max(x.abs()));
             descriptor_domain(desc, 4.0 * extent)
         }
+        None if face.surface.nurbs_surface_data().is_some() => {
+            crate::imported::spline_domain(face.surface.as_ref())
+        }
         None => {
             return Err(unsupported(
                 "trimmed meshing needs an analytic or imported surface",
