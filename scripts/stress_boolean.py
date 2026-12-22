@@ -205,13 +205,17 @@ def area_of(shape):
 
 def areas(shape):
     """OCCT's quadrature misses up to 2% of the area of a trimmed extrusion or
-    spline face; it converges once every face is cut into small pieces."""
+    spline face. It usually converges once the faces are cut into small pieces,
+    but not at every piece size, so ours is held to the closest of several."""
     from OCP.ShapeUpgrade import ShapeUpgrade_ShapeDivideArea
 
-    divide = ShapeUpgrade_ShapeDivideArea(shape)
-    divide.MaxArea = 4.0
-    divide.Perform()
-    return [area_of(divide.Result())]
+    out = [area_of(shape)]
+    for size in (20.0, 4.0, 1.0):
+        divide = ShapeUpgrade_ShapeDivideArea(shape)
+        divide.MaxArea = size
+        divide.Perform()
+        out.append(area_of(divide.Result()))
+    return out
 
 
 def measure(shape):
@@ -252,6 +256,110 @@ def references(job):
     except Exception as error:  # noqa: BLE001 - OCCT raises its own types
         out["error"] = str(error)
     return seed, out
+
+
+# --- deciding who is wrong ---------------------------------------------------
+
+
+def classifier_of(shape):
+    """A point-in-solid test against one operand."""
+    from OCP.Bnd import Bnd_Box
+    from OCP.BRepBndLib import BRepBndLib
+    from OCP.BRepClass3d import BRepClass3d_SolidClassifier
+    from OCP.gp import gp_Pnt
+    from OCP.TopAbs import TopAbs_IN
+
+    box = Bnd_Box()
+    BRepBndLib.Add_s(shape, box)
+    bounds = box.Get()
+    test = BRepClass3d_SolidClassifier(shape)
+
+    def inside(p):
+        if any(p[i] < bounds[i] or p[i] > bounds[i + 3] for i in range(3)):
+            return False
+        test.Perform(gp_Pnt(*p), 1e-9)
+        return test.State() == TopAbs_IN
+
+    return inside, bounds
+
+
+def stray_faces(shape, truth):
+    """How many faces of `shape` have points that are not on the boundary of
+    the set the operands define."""
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.BRepTopAdaptor import BRepTopAdaptor_FClass2d
+    from OCP.gp import gp_Pnt, gp_Pnt2d, gp_Vec
+    from OCP.TopAbs import TopAbs_FACE, TopAbs_IN
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+
+    explorer, stray = TopExp_Explorer(shape, TopAbs_FACE), 0
+    while explorer.More():
+        face = TopoDS.Face_s(explorer.Current())
+        explorer.Next()
+        surface = BRepAdaptor_Surface(face)
+        trim = BRepTopAdaptor_FClass2d(face, 1e-9)
+        u0, u1 = surface.FirstUParameter(), surface.LastUParameter()
+        v0, v1 = surface.FirstVParameter(), surface.LastVParameter()
+        bad = 0
+        for i in range(7):
+            for j in range(7):
+                u, v = u0 + (u1 - u0) * (i + 0.43) / 7, v0 + (v1 - v0) * (j + 0.57) / 7
+                if trim.Perform(gp_Pnt2d(u, v)) != TopAbs_IN:
+                    continue
+                q, du, dv = gp_Pnt(), gp_Vec(), gp_Vec()
+                surface.D1(u, v, q, du, dv)
+                n = du.Crossed(dv)
+                if n.Magnitude() < 1e-9:
+                    continue
+                n.Normalize()
+                sides = [truth((q.X() + h * n.X(), q.Y() + h * n.Y(), q.Z() + h * n.Z()))
+                         for h in (1e-4, -1e-4)]
+                bad += sides[0] == sides[1]
+        stray += bad > 1
+    return stray
+
+
+def adjudicate(job):
+    """True if the disagreement at one step is Open CASCADE's error: every face
+    of ours is on the true boundary, and either a face of theirs is not or point
+    sampling sides with our volume."""
+    case, step, fixtures, path, volume, reference = job
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
+    from oracle_general_boolean import read_step
+
+    kinds = {"fuse": BRepAlgoAPI_Fuse, "cut": BRepAlgoAPI_Cut, "common": BRepAlgoAPI_Common}
+    _, _, steps = case
+    cache = {}
+    operands = [classifier_of(shape_of(spec, fixtures, cache)) for _, spec in steps[:step + 1]]
+
+    def truth(p):
+        state = operands[0][0](p)
+        for (op, _), (inside, _) in zip(steps[1:step + 1], operands[1:]):
+            if op == "fuse":
+                state = state or inside(p)
+            elif op == "cut":
+                state = state and not inside(p)
+            else:
+                state = state and inside(p)
+        return state
+
+    if stray_faces(read_step(path), truth):
+        return False
+    theirs = shape_of(steps[0][1], fixtures, cache)
+    for op, spec in steps[1:step + 1]:
+        theirs = kinds[op](theirs, shape_of(spec, fixtures, cache)).Shape()
+    if stray_faces(theirs, truth):
+        return True
+    low = [min(o[1][i] for o in operands) for i in range(3)]
+    size = [max(o[1][i + 3] for o in operands) - low[i] for i in range(3)]
+    rng = random.Random(1)
+    samples = 100000
+    hits = sum(truth([low[i] + rng.random() * size[i] for i in range(3)]) for _ in range(samples))
+    total = size[0] * size[1] * size[2]
+    estimate = total * hits / samples
+    sigma = total * math.sqrt(max(hits, 1) * (samples - hits)) / samples ** 1.5
+    return abs(estimate - volume) < 3 * sigma and abs(estimate - reference) > 5 * sigma
 
 
 def check_step(path):
@@ -335,7 +443,7 @@ def gather(function, jobs, workers, limit):
     for task in pending:
         try:
             results.append(task.get(timeout=limit))
-        except multiprocessing.TimeoutError:
+        except Exception:  # noqa: BLE001 - a timeout or an OCCT exception
             results.append(None)
     pool.terminate()
     return results
@@ -362,11 +470,15 @@ def main():
                         help="reuse the rows of the last run in --work")
     parser.add_argument("--work", default=str(ROOT / "target" / "r09" / "stress"))
     args = parser.parse_args()
-    lo, hi = (int(v) for v in args.seeds.split(":"))
+    if ":" in args.seeds:
+        seeds = range(*(int(v) for v in args.seeds.split(":")))
+    else:
+        seeds = [int(v) for v in args.seeds.split(",")]
     work = pathlib.Path(args.work)
     for sub in ("out", "fixtures"):
         (work / sub).mkdir(parents=True, exist_ok=True)
-    cases = [make_case(seed) for seed in range(lo, hi)]
+    cases = [make_case(seed) for seed in seeds]
+    cases_by_seed = {case[0]: case for case in cases}
     write_fixtures(work / "fixtures")
     if not args.compare_only:
         for old in list(work.glob("batch*")) + list((work / "out").glob("*.stp")):
@@ -409,7 +521,7 @@ def main():
     counts = collections.Counter()
     reasons = collections.Counter()
     examples = {}
-    wrong, mesh_off, oracle_bad = [], [], []
+    wrong, mesh_off, oracle_bad, disputed, theirs_wrong = [], [], [], [], []
     for seed, exchange, steps in cases:
         for step in sorted(ours[seed]):
             volume, area, count, mesh, seconds, note = ours[seed][step]
@@ -432,7 +544,7 @@ def main():
                 if abs(bv - volume) > 1e-6 * scale or relative(ba, area) > 1e-6 or bn != count:
                     problems.append(f"re-read {bv:.9f}/{volume:.9f} solids {bn}/{count}")
             file = checked.get(f"{seed}-{step}")
-            if count and f"{seed}-{step}" not in checked:
+            if count and f"{seed}-{step}" not in checked and errors.get(seed, (0, 0))[1] != step:
                 problems.append("no STEP output")
             elif isinstance(file, str):
                 problems.append(f"STEP unreadable {file}")
@@ -441,8 +553,7 @@ def main():
             if count and file is None and f"{seed}-{step}" in checked:
                 oracle_bad.append((seed, step, "OCCT timed out reading our STEP"))
             if problems:
-                counts["WRONG"] += 1
-                wrong.append((seed, step, exchange, "; ".join(problems)))
+                disputed.append((seed, step, exchange, "; ".join(problems), volume, v))
             else:
                 counts["match"] += 1
             if count and mesh < 0:
@@ -458,6 +569,17 @@ def main():
             reasons[key] += 1
             examples.setdefault(key, (seed, step))
 
+    verdicts = gather(adjudicate, [
+        (cases_by_seed[seed], step, work / "fixtures", work / "out" / f"{seed}-{step}.stp", mine, ref)
+        for seed, step, _, _, mine, ref in disputed], args.jobs, 240)
+    for (seed, step, exchange, problems, _, _), verdict in zip(disputed, verdicts):
+        if verdict:
+            counts["OCCT wrong"] += 1
+            theirs_wrong.append((seed, step, problems))
+        else:
+            counts["WRONG"] += 1
+            wrong.append((seed, step, exchange, problems))
+
     print(f"chains {len(cases)}", dict(counts))
     print("\nexplicit errors and refusals by frequency (first seed, step):")
     for key, number in reasons.most_common():
@@ -465,6 +587,7 @@ def main():
     print("\nWRONG:")
     for item in wrong[:40]:
         print(" ", *item)
+    print("OCCT wrong, ours on the true boundary:", [(s, k) for s, k, _ in theirs_wrong])
     print("mesh volume off by more than 5%:", [(s, k, round(m, 3), round(v, 3)) for s, k, m, v in mesh_off[:12]], len(mesh_off))
     print("OCCT gave no valid reference:", oracle_bad[:12], len(oracle_bad))
     slow = sorted(((r[4], s, k) for s in ours for k, r in ours[s].items()), reverse=True)[:5]

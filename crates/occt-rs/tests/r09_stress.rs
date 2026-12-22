@@ -193,9 +193,9 @@ fn case(text: &str, dir: &str, export: &str, files: &mut HashMap<String, String>
                 started.elapsed().as_secs_f64()
             ));
             if !current.is_empty() {
-                if let Ok(text) = write_step_solids(&s, &current, "r09") {
-                    let _ = std::fs::write(format!("{export}/{seed}-{step}.stp"), text);
-                }
+                let text =
+                    write_step_solids(&s, &current, "r09").map_err(|e| fail("write", e))?;
+                let _ = std::fs::write(format!("{export}/{seed}-{step}.stp"), text);
                 if format != "none" {
                     let (again, back) =
                         exchange(&s, &current, format).map_err(|e| fail("exchange", e))?;
