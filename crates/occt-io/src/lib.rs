@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 //! Pure-Rust CAD file format readers & writers: ASCII/Binary STL (`StlAPI`),
-//! Wavefront OBJ, and native STEP ISO 10303-21 (`STEPControl`).
+//! Wavefront OBJ, and native STEP AP203/AP214/AP242 ISO 10303-21 (`STEPControl`).
 
 pub mod dxf;
 pub mod gltf;
@@ -32,17 +32,23 @@ pub use iges_wire::write_iges_solid_wireframe;
 pub use obj::{read_obj, write_obj};
 pub use ply::{read_ply, write_ply_ascii, write_ply_binary};
 pub use step::{
-    StepDocument, StepEntity, extract_cartesian_points, parse_step, write_step_from_mesh,
+    StepDocument, StepEntity, StepProtocol, extract_cartesian_points, parse_step,
+    write_step_from_mesh, write_step_from_mesh_with_protocol,
 };
 pub use step_asm::{
-    write_step_assembly, write_step_assembly_in_unit, write_step_assembly_with_attributes_in_unit,
+    write_step_assembly, write_step_assembly_in_unit, write_step_assembly_in_unit_with_protocol,
+    write_step_assembly_with_attributes_in_unit,
+    write_step_assembly_with_attributes_in_unit_and_protocol, write_step_assembly_with_protocol,
 };
 pub use step_brep::{
-    read_step_faceted_mesh, write_step_solid, write_step_solids, write_step_solids_in_unit,
+    read_step_faceted_mesh, write_step_solid, write_step_solid_with_protocol, write_step_solids,
+    write_step_solids_in_unit, write_step_solids_in_unit_with_protocol,
+    write_step_solids_with_protocol,
 };
 pub use step_nurbs::{
     read_step_nurbs_curves, read_step_nurbs_surfaces, write_step_nurbs_curve,
-    write_step_nurbs_surface,
+    write_step_nurbs_curve_with_protocol, write_step_nurbs_surface,
+    write_step_nurbs_surface_with_protocol,
 };
 pub use step_reader::{
     LayerItems, StepAssemblyAttributes, StepMaterial, read_step_assembly,
@@ -50,6 +56,7 @@ pub use step_reader::{
 };
 pub use step_trim::{
     SewnNurbsSolid, StepNurbsFace, sew_trimmed_nurbs_solid, write_step_trimmed_nurbs,
+    write_step_trimmed_nurbs_with_protocol,
 };
 pub use stl::{read_stl_ascii, read_stl_binary, write_stl_ascii, write_stl_binary};
 pub use svg::{SvgOptions, ViewDir, render_contours_svg, render_mesh_svg};

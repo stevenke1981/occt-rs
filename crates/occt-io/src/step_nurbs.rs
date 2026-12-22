@@ -1,4 +1,4 @@
-//! ISO 10303-21 STEP AP214 NURBS curve and surface serializer & parser
+//! ISO 10303-21 STEP NURBS curve and surface serializer & parser
 //! (`B_SPLINE_CURVE_WITH_KNOTS`, `RATIONAL_B_SPLINE_CURVE`,
 //!  `B_SPLINE_SURFACE_WITH_KNOTS`, `RATIONAL_B_SPLINE_SURFACE`).
 
@@ -11,7 +11,7 @@ use occt_core::{
 };
 use occt_math::Point3;
 
-use crate::step::{StepEntity, escape_step_string, parse_step};
+use crate::step::{StepEntity, StepProtocol, escape_step_string, parse_step, write_step_header};
 use crate::step_reader::{parse_f64_list, parse_ref_list, parse_vec3_tuple, split_top_level_args};
 
 /// Formats a `NurbsCurveData` as a STEP entity statement body using `emit_point` for control points.
@@ -122,7 +122,16 @@ pub(crate) fn format_nurbs_surface_entity(
 
 /// Writes a standalone ISO 10303-21 STEP document containing a single NURBS curve.
 pub fn write_step_nurbs_curve(data: &NurbsCurveData, name: &str) -> KernelResult<String> {
-    let mut out = step_header(name);
+    write_step_nurbs_curve_with_protocol(data, name, StepProtocol::DEFAULT)
+}
+
+/// Writes a standalone NURBS curve using the requested STEP protocol.
+pub fn write_step_nurbs_curve_with_protocol(
+    data: &NurbsCurveData,
+    name: &str,
+    protocol: StepProtocol,
+) -> KernelResult<String> {
+    let mut out = step_header(name, protocol);
     let mut next_id = 1u64;
     let mut cp_ids = Vec::with_capacity(data.control_points.len());
     for p in &data.control_points {
@@ -143,7 +152,16 @@ pub fn write_step_nurbs_curve(data: &NurbsCurveData, name: &str) -> KernelResult
 
 /// Writes a standalone ISO 10303-21 STEP document containing a single NURBS surface.
 pub fn write_step_nurbs_surface(data: &NurbsSurfaceData, name: &str) -> KernelResult<String> {
-    let mut out = step_header(name);
+    write_step_nurbs_surface_with_protocol(data, name, StepProtocol::DEFAULT)
+}
+
+/// Writes a standalone NURBS surface using the requested STEP protocol.
+pub fn write_step_nurbs_surface_with_protocol(
+    data: &NurbsSurfaceData,
+    name: &str,
+    protocol: StepProtocol,
+) -> KernelResult<String> {
+    let mut out = step_header(name, protocol);
     let mut next_id = 1u64;
     let mut grid_ids = Vec::with_capacity(data.control_grid.len());
     for row in &data.control_grid {
@@ -302,15 +320,15 @@ pub(crate) fn try_parse_nurbs_surface(
     Ok(None)
 }
 
-fn step_header(name: &str) -> String {
+fn step_header(name: &str, protocol: StepProtocol) -> String {
     let escaped = escape_step_string(if name.trim().is_empty() {
         "occt_rs_nurbs"
     } else {
         name.trim()
     });
-    format!(
-        "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('occt-rs NURBS STEP export'),'2;1');\nFILE_NAME('{escaped}.stp','2026-12-19T00:00:00',('occt-rs'),('occt-rs'),'occt-rs 0.1','occt-rs','');\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n"
-    )
+    let mut out = String::new();
+    write_step_header(&mut out, &escaped, "occt-rs NURBS STEP export", protocol);
+    out
 }
 
 fn load_points(ids: &[u64], entities: &HashMap<u64, &StepEntity>) -> KernelResult<Vec<Point3>> {

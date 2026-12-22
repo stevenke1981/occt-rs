@@ -320,3 +320,16 @@ Rust 1.95.0 release，基準與本次版本各預熱一次後，交替執行 7 �
 | 拓撲修復與修復 | 新增 [heal.rs](crates/occt-topo/src/heal.rs)：`heal_shell` 與 `heal_solid` 以 `HealOptions` 控制縫合公差、移除焊接後端點重合的塌縮邊、修復面方向、選擇性夾限頂點／邊／面公差，並回報自由邊、非流形邊與方向不一致邊。`heal_solid` 逐殼層修復以保留內腔 `inner_shells`，且不改動原輸入幾何；[tolerance.rs](crates/occt-topo/src/tolerance.rs) 新增殼層級公差夾限輔助函式。 | PASS |
 | 回歸測試 | 新增 [wave24_heal.rs](crates/occt-rs/tests/wave24_heal.rs) 驗證小裂縫焊接、塌縮邊移除、破損方向盒面修復與公差夾限、含內腔空心盒的雙殼層保留與體積不變，以及非法選項拒絕。 | PASS |
 | 工作區 | `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` 全數通過；README 更新 `occt-topo` 修復能力。 | PASS |
+
+## Wave 25
+
+基準 `2135e1e`。Windows x86-64 MSVC、Intel Core i7-11800H、rustc 1.95.0。
+
+| 目標 | 觀察與證據 | 狀態 |
+| --- | --- | --- |
+| STEP 協定模型與標頭 | 新增 `StepProtocol`（`Ap203`、`Ap214`、`Ap242`）及 `FromStr`／`Display`／`Default`，提供各協定的 `FILE_SCHEMA`、`APPLICATION_CONTEXT`、`APPLICATION_PROTOCOL_DEFINITION` 名稱與年份；`StepDocument` 新增 `file_schema` 並可透過 `protocol()` 辨識來源協定。抽出共用 `write_step_header`，統一所有 STEP 寫入器的標頭格式並保留單引號轉義。 | PASS |
+| 全 writer 協定傳遞 | `StepEmitter` 改為 `with_protocol` 並傳遞至 analytic B-Rep、assembly／attributes、NURBS 曲線／曲面、trimmed NURBS 與 faceted mesh；所有既有 API 維持預設 AP214，新增 `*_with_protocol` 變體。`occt-io` 匯出全部新 API。 | PASS |
+| CLI `--protocol` | `convert`、`boolean` 與各 primitive／model 建構命令支援 `--protocol ap203|ap214|ap242`，驗證未知協定、非 STEP 輸出搭配 `--protocol`，並在 usage 中說明。 | PASS |
+| 回歸測試與 OCP 交叉驗證 | 新增 [wave25_step_protocols.rs](crates/occt-rs/tests/wave25_step_protocols.rs) 4 項測試，驗證協定別名／schema 辨識、三協定 analytic 與 faceted 匯出讀回、assembly 單位往返、CLI `convert`／`boolean`／primitive `--protocol` 與錯誤拒絕。[verify_ocp_interop.py](scripts/verify_ocp_interop.py) 新增 `check_protocols`，以 OCP 讀取三協定輸出並檢查單位轉換、BRepCheck 與體積／面積／質心，完整腳本 exit `0`。 | PASS |
+| 工作區 | `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` 全數通過；README 更新 STEP 協定說明。 | PASS |
+
