@@ -7,9 +7,9 @@ use occt_math::Point3;
 use occt_topo::{BRepStore, Edge, Face, Orientation, Oriented, Shell, Solid, SolidId, Wire};
 
 use super::arrange::{self, Half};
-use super::inside::{self, Side, Trim, Where};
+use super::inside::{self, Place, Side, Trim, Where};
 use super::measure;
-use super::pool::Pool;
+use super::pool::{MERGE, Pool};
 use super::surf::Surf;
 use super::{curve, unsupported};
 
@@ -51,7 +51,7 @@ impl OutFace {
         let region = arrange::Region {
             loops: self.loops.clone(),
         };
-        let q = arrange::interior(&self.surf, &self.halves, &region)?;
+        let q = arrange::interiors(&self.surf, &self.halves, &region)?[0];
         Ok(self.surf.point(q[0], q[1]))
     }
 }
@@ -141,13 +141,75 @@ fn solids(pool: &Pool, faces: &[OutFace]) -> KernelResult<Vec<Vec<Vec<usize>>>> 
     Ok(outers.into_iter().map(|o| o.1).collect())
 }
 
+/// Where the operands touch without crossing, the faces meeting at the point
+/// must be joined there by an edge or belong to different solids.
+fn self_contact(
+    pool: &Pool,
+    faces: &[OutFace],
+    groups: &[Vec<Vec<usize>>],
+    touches: &[Point3],
+) -> KernelResult<()> {
+    if touches.is_empty() {
+        return Ok(());
+    }
+    let trims: Vec<Trim> = faces.iter().map(|f| f.trim(pool)).collect();
+    let mut owner = vec![0; faces.len()];
+    for (i, group) in groups.iter().enumerate() {
+        for &f in group.iter().flatten() {
+            owner[f] = i;
+        }
+    }
+    for &p in touches {
+        let mut here = Vec::new();
+        for (f, trim) in trims.iter().enumerate() {
+            if trim.surf.implicit(p).abs() < 1e-6 && trim.place(p)? != Place::Out {
+                here.push(f);
+            }
+        }
+        let through: Vec<Vec<usize>> = here
+            .iter()
+            .map(|&f| {
+                let face = &faces[f];
+                let edges = face.loops.iter().flatten();
+                edges
+                    .filter_map(|&h| face.halves[h].edge)
+                    .filter(|&e| {
+                        let e = &pool.edges[e];
+                        curve::project(e.curve.as_ref(), e.a, e.b, p).1 <= 10.0 * MERGE
+                    })
+                    .collect()
+            })
+            .collect();
+        let mut parent: Vec<usize> = (0..here.len()).collect();
+        for i in 0..here.len() {
+            for j in 0..i {
+                if through[i].iter().any(|e| through[j].contains(e)) {
+                    let (a, b) = (find(&mut parent, i), find(&mut parent, j));
+                    parent[a] = b;
+                }
+            }
+        }
+        for i in 0..here.len() {
+            for j in 0..i {
+                if owner[here[i]] == owner[here[j]] && find(&mut parent, i) != find(&mut parent, j)
+                {
+                    return Err(unsupported("the result would touch itself"));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Writes the faces into the store and returns one handle per solid.
 pub(super) fn write(
     store: &mut BRepStore,
     pool: &Pool,
     faces: &[OutFace],
+    touches: &[Point3],
 ) -> KernelResult<Vec<SolidId>> {
     let groups = solids(pool, faces)?;
+    self_contact(pool, faces, &groups, touches)?;
     let tol = 1e-7;
     let mut vertices = HashMap::new();
     let mut edges = HashMap::new();

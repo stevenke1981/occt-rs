@@ -26,6 +26,8 @@ pub(super) struct Contacts {
     pub sections: Vec<SectionChain>,
     /// Pairs of faces lying on the same surface.
     pub shared: Vec<[usize; 2]>,
+    /// Points where the operands touch without crossing; nothing is split.
+    pub touches: Vec<Point3>,
 }
 
 fn overlap(a: &BBox3, b: &BBox3) -> bool {
@@ -164,7 +166,16 @@ pub(super) fn seams(model: &mut Model) -> KernelResult<()> {
     Ok(())
 }
 
-fn edges_against_faces(model: &mut Model, side: usize) -> KernelResult<()> {
+/// Contacts of an edge with a face that the section curves have to explain.
+#[derive(Default)]
+struct Pending {
+    /// `(chain, face)` where the edge grazes the face at a point.
+    touching: Vec<(usize, usize, Point3)>,
+    /// `(chain, face)` where the edge runs along the curved face.
+    lying: Vec<(usize, usize, Point3)>,
+}
+
+fn edges_against_faces(model: &mut Model, side: usize, pending: &mut Pending) -> KernelResult<()> {
     let (boundary, seams) = side_chains(model, side);
     let others: Vec<usize> = (0..model.faces.len())
         .filter(|&i| model.faces[i].side != side)
@@ -193,16 +204,15 @@ fn edges_against_faces(model: &mut Model, side: usize) -> KernelResult<()> {
                     for s in [0.07, 0.29, 0.5, 0.71, 0.93] {
                         let p = curve.point(chain.a + (chain.b - chain.a) * s);
                         if model.trims[g].place(p)? != Place::Out {
-                            return Err(unsupported(
-                                "an edge lies on a curved face of the other solid",
-                            ));
+                            pending.lying.push((c, g, p));
                         }
                     }
                 }
                 Roots::Isolated { cross, touch } => {
                     for t in touch {
-                        if model.trims[g].place(curve.point(t))? != Place::Out {
-                            return Err(unsupported("an edge touches a face tangentially"));
+                        let p = curve.point(t);
+                        if model.trims[g].place(p)? != Place::Out {
+                            pending.touching.push((c, g, p));
                         }
                     }
                     for t in cross {
@@ -288,10 +298,19 @@ fn surfaces(model: &mut Model, out: &mut Contacts) -> KernelResult<()> {
                 continue;
             }
             let section = ssi::intersect(&model.patches[f], &model.patches[g])?;
+            let both =
+                |p: Point3| -> KernelResult<bool> {
+                    Ok(model.trims[f].place(p)? != Place::Out
+                        && model.trims[g].place(p)? != Place::Out)
+                };
             for p in section.tangencies {
-                if model.trims[f].place(p)? != Place::Out && model.trims[g].place(p)? != Place::Out
-                {
+                if both(p)? {
                     return Err(unsupported("two faces touch tangentially"));
+                }
+            }
+            for p in section.touches {
+                if both(p)? {
+                    out.touches.push(p);
                 }
             }
             for branch in section.curves {
@@ -302,6 +321,46 @@ fn surfaces(model: &mut Model, out: &mut Contacts) -> KernelResult<()> {
                 });
             }
         }
+    }
+    Ok(())
+}
+
+/// An edge lying on a curved face has to be one of the section curves of that
+/// face, and a grazing edge must not be where a section enters its own faces.
+fn explain(model: &Model, out: &mut Contacts, pending: Pending) -> KernelResult<()> {
+    let near = |chain: usize, p: Point3| {
+        let c = &model.pool.chains[chain];
+        let (t, distance) = curve::project(c.curve.as_ref(), c.a, c.b, p);
+        (distance <= 10.0 * MERGE).then_some((c, t))
+    };
+    for (_, g, p) in pending.lying {
+        let covered = out
+            .sections
+            .iter()
+            .any(|s| s.faces.contains(&g) && near(s.chain, p).is_some());
+        if !covered {
+            return Err(unsupported(
+                "an edge lies on a curved face of the other solid",
+            ));
+        }
+    }
+    for (c, g, p) in pending.touching {
+        for section in out.sections.iter().filter(|s| s.faces.contains(&g)) {
+            let Some((chain, t)) = near(section.chain, p) else {
+                continue;
+            };
+            let step = 1e-3 * (chain.b - chain.a);
+            for q in [t - step, t + step] {
+                let q = chain.curve.point(q.clamp(chain.a, chain.b));
+                for (f, face) in model.faces.iter().enumerate() {
+                    let owns = face.boundary().any(|u| u.0 == c) || face.seams.contains(&c);
+                    if owns && section.faces.contains(&f) && model.trims[f].place(q)? == Place::In {
+                        return Err(unsupported("an edge touches a face tangentially"));
+                    }
+                }
+            }
+        }
+        out.touches.push(p);
     }
     Ok(())
 }
@@ -325,8 +384,9 @@ pub(super) fn operands(model: &mut Model) -> KernelResult<Contacts> {
             }
         }
     }
-    edges_against_faces(model, 0)?;
-    edges_against_faces(model, 1)?;
+    let mut pending = Pending::default();
+    edges_against_faces(model, 0, &mut pending)?;
+    edges_against_faces(model, 1, &mut pending)?;
     let (a, sa) = side_chains(model, 0);
     let (b, sb) = side_chains(model, 1);
     for &c in a.iter().chain(&sa) {
@@ -336,5 +396,6 @@ pub(super) fn operands(model: &mut Model) -> KernelResult<Contacts> {
     }
     let mut out = Contacts::default();
     surfaces(model, &mut out)?;
+    explain(model, &mut out, pending)?;
     Ok(out)
 }

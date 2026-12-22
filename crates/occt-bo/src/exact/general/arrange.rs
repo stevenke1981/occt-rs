@@ -1,5 +1,7 @@
 //! Planar arrangement of a face's parameter-space curves into regions.
 
+use std::f64::consts::{PI, TAU};
+
 use occt_core::KernelResult;
 
 use super::surf::Surf;
@@ -105,6 +107,48 @@ fn find(parent: &mut [usize], mut i: usize) -> usize {
     i
 }
 
+/// Sample points from the start of `h`, or backwards from its end, in the
+/// scaled parameter plane.
+fn scaled(h: &Half, from_end: bool, s: [f64; 2]) -> Vec<[f64; 2]> {
+    let mut points: Vec<[f64; 2]> = h.traversal().map(|q| [q[0] * s[0], q[1] * s[1]]).collect();
+    if from_end {
+        points.reverse();
+    }
+    points
+}
+
+/// Length of the first sample step.
+fn first_step(h: &Half, from_end: bool, s: [f64; 2]) -> f64 {
+    match scaled(h, from_end, s)[..] {
+        [a, b, ..] => (b[0] - a[0]).hypot(b[1] - a[1]),
+        _ => f64::INFINITY,
+    }
+}
+
+/// Direction from the start to the point `reach` along the samples.
+fn probe(h: &Half, from_end: bool, s: [f64; 2], reach: f64) -> f64 {
+    let points = scaled(h, from_end, s);
+    let Some(&start) = points.first() else {
+        return 0.0;
+    };
+    let mut walked = 0.0;
+    let mut at = start;
+    for w in points.windows(2) {
+        let step = (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]);
+        if walked + step >= reach && step > 0.0 {
+            let f = (reach - walked) / step;
+            at = [
+                w[0][0] + (w[1][0] - w[0][0]) * f,
+                w[0][1] + (w[1][1] - w[0][1]) * f,
+            ];
+            break;
+        }
+        walked += step;
+        at = w[1];
+    }
+    (at[1] - start[1]).atan2(at[0] - start[0])
+}
+
 /// Traces all regions bounded by the half-edges.
 pub(super) fn regions(surf: &Surf, halves: &[Half]) -> KernelResult<Vec<Region>> {
     let tol = 1e-4 / surf.size().max(1.0);
@@ -144,25 +188,42 @@ pub(super) fn regions(surf: &Surf, halves: &[Half]) -> KernelResult<Vec<Region>>
         let angle = |t: [f64; 2]| (t[1] * s[1]).atan2(t[0] * s[0]);
         // Turn clockwise from the direction leading back along `h`.
         let back = angle(h.back_tangent);
+        // Curves leaving in the same direction are told apart by where they
+        // are a short way along.
+        let reach = outgoing[n]
+            .iter()
+            .map(|&j| first_step(&halves[j], false, s))
+            .fold(first_step(h, true, s), f64::min);
         let turn = |j: usize| {
-            let d = (back - angle(halves[j].out_tangent)).rem_euclid(std::f64::consts::TAU);
-            if d < 1e-7 || d > std::f64::consts::TAU - 1e-7 {
-                std::f64::consts::TAU
+            let twin =
+                halves[j].edge.is_some() && halves[j].edge == h.edge && halves[j].fwd != h.fwd;
+            let d = (back - angle(halves[j].out_tangent)).rem_euclid(TAU);
+            let probed = probe(h, true, s, reach) - probe(&halves[j], false, s, reach);
+            // The same difference, unwrapped next to the tangent value.
+            let fine = d + (probed - d + PI).rem_euclid(TAU) - PI;
+            if twin {
+                (TAU, TAU)
+            } else if !(1e-7..=TAU - 1e-7).contains(&d) {
+                let fine = fine.rem_euclid(TAU);
+                (if fine < PI { 0.0 } else { TAU }, fine)
             } else {
-                d
+                (d, fine)
             }
         };
-        let mut best: Option<(f64, usize)> = None;
+        let mut best: Option<((f64, f64), usize)> = None;
         for &j in &outgoing[n] {
             let d = turn(j);
             match best {
-                Some((b, k)) if (d - b).abs() < 1e-7 => {
+                Some((b, k)) if (d.0 - b.0).abs() < 1e-7 => {
                     let twins = halves[j].edge == halves[k].edge;
-                    if !twins {
+                    if !twins && (d.1 - b.1).abs() < 1e-9 {
                         return Err(unsupported("edges meet tangentially inside a face"));
                     }
+                    if d.1 < b.1 {
+                        best = Some((d, j));
+                    }
                 }
-                Some((b, _)) if d > b => {}
+                Some((b, _)) if d.0 > b.0 => {}
                 _ => best = Some((d, j)),
             }
         }
@@ -251,15 +312,19 @@ struct Outer {
     poly: Vec<[f64; 2]>,
 }
 
-/// A parameter point well inside the region.
-pub(super) fn interior(surf: &Surf, halves: &[Half], region: &Region) -> KernelResult<[f64; 2]> {
+/// Parameter points well inside the region, the clearest first.
+pub(super) fn interiors(
+    surf: &Surf,
+    halves: &[Half],
+    region: &Region,
+) -> KernelResult<Vec<[f64; 2]>> {
     let polys: Vec<Vec<[f64; 2]>> = region.loops.iter().map(|c| polygon(halves, c)).collect();
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
     for p in polys.iter().flatten() {
         lo = lo.min(p[1]);
         hi = hi.max(p[1]);
     }
-    let mut best: Option<(f64, [f64; 2])> = None;
+    let mut found: Vec<(f64, [f64; 2])> = Vec::new();
     for k in [0.5137, 0.2719, 0.7311, 0.0931, 0.9077, 0.4013, 0.6121] {
         let v = lo + (hi - lo) * k;
         let mut xs: Vec<f64> = Vec::new();
@@ -295,13 +360,15 @@ pub(super) fn interior(surf: &Surf, halves: &[Half], region: &Region) -> KernelR
                         clear = clear.min((a[0] + d[0] * t).hypot(a[1] + d[1] * t));
                     }
                 }
-                if best.is_none_or(|b| clear > b.0) {
-                    best = Some((clear, q));
+                if clear > 2e-5 {
+                    found.push((clear, q));
                 }
             }
         }
     }
-    best.filter(|b| b.0 > 2e-5)
-        .map(|b| b.1)
-        .ok_or_else(|| unsupported("face region is too thin to classify"))
+    if found.is_empty() {
+        return Err(unsupported("face region is too thin to classify"));
+    }
+    found.sort_by(|a, b| b.0.total_cmp(&a.0));
+    Ok(found.into_iter().map(|b| b.1).collect())
 }

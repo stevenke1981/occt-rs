@@ -1,4 +1,6 @@
-"""Compare booleans on NURBS-faced solids with Open CASCADE.
+"""Compare the general exact Boolean with Open CASCADE.
+
+The same script checks the tangent cases of r05_tangent_boolean (R05_EXPORT).
 
 Both operands are exported by this kernel as STEP, so Open CASCADE works on the
 same geometry. Test oracle only (needs the OCP package):
@@ -62,6 +64,10 @@ def main():
                 continue
             volume, area, count = measure(result.Shape())
             v, s, n = rows[name, op]
+            if n == 0:
+                bad += count != 0
+                print(f"{name} {op} empty, OCCT solids {count}")
+                continue
             imported = read_step(directory / f"{name}-{op}.step")
             valid = BRepCheck_Analyzer(imported).IsValid()
             step_volume, _, step_count = measure(imported)

@@ -116,7 +116,29 @@ pub(super) struct Trim {
 }
 
 impl Trim {
-    pub fn from_sides(surf: Surf, sides: Vec<Side>) -> Self {
+    pub fn from_sides(surf: Surf, mut sides: Vec<Side>) -> Self {
+        // Great-circle queries need the true boundary only: a sphere seam,
+        // used once in each direction, lies inside the face.
+        if matches!(surf.kind, Kind::Sphere { .. }) {
+            let twin = |x: &Side, y: &Side| match (&x.curve, &y.curve) {
+                (Some(a), Some(b)) => {
+                    Arc::ptr_eq(a, b) && x.a == y.a && x.b == y.b && x.forward != y.forward
+                }
+                _ => false,
+            };
+            let seam: Vec<bool> = sides
+                .iter()
+                .map(|x| sides.iter().any(|y| twin(x, y)))
+                .collect();
+            let mut i = 0;
+            sides.retain(|_| {
+                i += 1;
+                !seam[i - 1]
+            });
+            if sides.iter().all(|x| x.curve.is_none()) {
+                sides.clear();
+            }
+        }
         Self { surf, sides }
     }
 

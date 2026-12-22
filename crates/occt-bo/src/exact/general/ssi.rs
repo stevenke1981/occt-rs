@@ -30,8 +30,10 @@ pub(super) struct Branch {
 #[derive(Default)]
 pub(super) struct Section {
     pub curves: Vec<Branch>,
-    /// Points where the surfaces touch without crossing.
+    /// Points where the surfaces are tangent and may or may not cross.
     pub tangencies: Vec<Point3>,
+    /// Points where the surfaces touch without crossing.
+    pub touches: Vec<Point3>,
 }
 
 const NEAR: f64 = 2e-6;
@@ -68,13 +70,13 @@ impl Section {
 
     fn touching_line(&mut self, origin: Point3, d: Dir3, bb: &BBox3) {
         let (lo, hi) = line_extent(origin, d, bb);
-        self.tangencies
+        self.touches
             .extend((0..=64).map(|i| origin + d * (lo + (hi - lo) * f64::from(i) / 64.0)));
     }
 
     fn touching_circle(&mut self, center: Point3, axis: Dir3, radius: f64) {
         let f = Ax3::from_origin_and_z(center, axis);
-        self.tangencies.extend((0..64).map(|i| {
+        self.touches.extend((0..64).map(|i| {
             let (s, c) = (TAU * f64::from(i) / 64.0).sin_cos();
             f.to_world_point(radius * c, radius * s, 0.0)
         }));
@@ -212,7 +214,9 @@ fn coaxial(a: &Surf, b: &Surf, origin: Point3, d: Vec3, out: &mut Section) -> Ke
         if rho < -NEAR {
             continue;
         }
-        if rho < NEAR {
+        if rho < NEAR && tangent {
+            out.touches.push(center);
+        } else if rho < NEAR {
             out.tangencies.push(center);
         } else if tangent {
             out.touching_circle(center, axis, rho);

@@ -279,7 +279,7 @@ pub(super) fn intersect(a: &Patch, b: &Patch, out: &mut Section) -> KernelResult
         if contact.kind != ContactKind::Touch {
             return Err(unsupported("intersection curves cross each other"));
         }
-        out.tangencies.push(contact.sample.point);
+        out.touches.push(contact.sample.point);
     }
     let pair = Pair {
         a: &a.surf,

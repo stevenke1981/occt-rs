@@ -113,7 +113,7 @@ impl Builder<'_> {
         });
     }
 
-    /// Canonical edges of a chain whose midpoints the predicate accepts.
+    /// Canonical edges of a chain whose sample points the predicate accepts.
     fn pieces(
         &self,
         chain: usize,
@@ -122,10 +122,14 @@ impl Builder<'_> {
     ) -> KernelResult<Vec<(usize, bool)>> {
         let mut out = Vec::new();
         for &(e, same) in self.model.pool.chains[chain].pieces() {
-            let p = self.model.pool.edges[e].point(0.5);
+            // A piece may graze a boundary at isolated points, so one sample
+            // is not enough.
             let mut keep = true;
-            for &f in faces {
-                keep &= accept(self.model.trims[f].place(p)?);
+            for s in [0.5, 0.2718, 0.6871] {
+                let p = self.model.pool.edges[e].point(s);
+                for &f in faces {
+                    keep &= accept(self.model.trims[f].place(p)?);
+                }
             }
             if keep {
                 out.push((e, same));
