@@ -62,6 +62,24 @@ impl BRepStore {
         self.vertices.insert(Vertex::new(point, tolerance))
     }
 
+    /// Replaces a vertex created by the current operation and not yet shared.
+    pub(crate) fn set_vertex_tolerance(
+        &mut self,
+        id: VertexId,
+        point: Point3,
+        tolerance: f64,
+    ) -> KernelResult<()> {
+        let vertex = self
+            .vertices
+            .get_mut(id)
+            .ok_or(KernelError::EntityNotFound {
+                kind: "Vertex",
+                index: id.index(),
+            })?;
+        *vertex = Vertex::new(point, tolerance);
+        Ok(())
+    }
+
     pub fn add_edge(&mut self, edge: Edge) -> EdgeId {
         self.edges.insert(edge)
     }
