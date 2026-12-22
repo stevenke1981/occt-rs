@@ -102,6 +102,31 @@ pub fn limit_solid_tolerance(
     Ok(store.add_solid(Solid::new(outer, inners)))
 }
 
+/// Returns a new deep-copied shell whose entity tolerances are clamped to
+/// `[min_tol, max_tol]` without mutating the input shell.
+pub(crate) fn limit_shell_tolerances(
+    store: &mut BRepStore,
+    shell_id: ShellId,
+    min_tol: f64,
+    max_tol: f64,
+) -> KernelResult<ShellId> {
+    if !min_tol.is_finite() || !max_tol.is_finite() || min_tol <= 0.0 || max_tol < min_tol {
+        return Err(KernelError::InvalidParameter {
+            context: "limit_shell_tolerances",
+            detail: "require 0 < min_tol <= max_tol (finite)".to_owned(),
+        });
+    }
+    let mut ctx = LimitCtx {
+        min_tol,
+        max_tol,
+        v_map: HashMap::new(),
+        e_map: HashMap::new(),
+        w_map: HashMap::new(),
+        f_map: HashMap::new(),
+    };
+    limit_shell(store, shell_id, &mut ctx)
+}
+
 struct LimitCtx {
     min_tol: f64,
     max_tol: f64,

@@ -310,3 +310,13 @@ Rust 1.95.0 release，基準與本次版本各預熱一次後，交替執行 7 �
 | 縫合方向一致化與診斷 | [sewing.rs](crates/occt-topo/src/sewing.rs) 僅對非退化邊追蹤面與邊的合成方向（段階邊組成二部圖），以廣度優先逐連通分量翻轉殼層面參照方向（`Oriented<Face>`）使共用邊方向相反且不變更原輸入面，並回傳 `flipped_faces`、`non_manifold_edges`、`inconsistent_edges`；非定向閉環不會再被誤判為封閉流形。 | PASS |
 | 回歸測試 | 新增 [wave23_sewing.rs](crates/occt-rs/tests/wave23_sewing.rs) 驗證反置單一盒面會被翻正且外殼體積維持正向 `+8`、三面共邊回報 `non_manifold_edges == 1`、Möbius 三角剖分回報 `inconsistent_edges == 1` 與正確自由邊數。 | PASS |
 | 工作區 | `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` 全數通過；README 更新 `occt-topo` 能力說明。 | PASS |
+
+## Wave 24
+
+基準 `b14e08a`。Windows x86-64 MSVC、Intel Core i7-11800H、rustc 1.95.0。
+
+| 目標 | 觀察與證據 | 狀態 |
+| --- | --- | --- |
+| 拓撲修復與修復 | 新增 [heal.rs](crates/occt-topo/src/heal.rs)：`heal_shell` 與 `heal_solid` 以 `HealOptions` 控制縫合公差、移除焊接後端點重合的塌縮邊、修復面方向、選擇性夾限頂點／邊／面公差，並回報自由邊、非流形邊與方向不一致邊。`heal_solid` 逐殼層修復以保留內腔 `inner_shells`，且不改動原輸入幾何；[tolerance.rs](crates/occt-topo/src/tolerance.rs) 新增殼層級公差夾限輔助函式。 | PASS |
+| 回歸測試 | 新增 [wave24_heal.rs](crates/occt-rs/tests/wave24_heal.rs) 驗證小裂縫焊接、塌縮邊移除、破損方向盒面修復與公差夾限、含內腔空心盒的雙殼層保留與體積不變，以及非法選項拒絕。 | PASS |
+| 工作區 | `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` 全數通過；README 更新 `occt-topo` 修復能力。 | PASS |
