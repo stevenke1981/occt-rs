@@ -333,3 +333,13 @@ Rust 1.95.0 release，基準與本次版本各預熱一次後，交替執行 7 �
 | 回歸測試與 OCP 交叉驗證 | 新增 [wave25_step_protocols.rs](crates/occt-rs/tests/wave25_step_protocols.rs) 4 項測試，驗證協定別名／schema 辨識、三協定 analytic 與 faceted 匯出讀回、assembly 單位往返、CLI `convert`／`boolean`／primitive `--protocol` 與錯誤拒絕。[verify_ocp_interop.py](scripts/verify_ocp_interop.py) 新增 `check_protocols`，以 OCP 讀取三協定輸出並檢查單位轉換、BRepCheck 與體積／面積／質心，完整腳本 exit `0`。 | PASS |
 | 工作區 | `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` 全數通過；README 更新 STEP 協定說明。 | PASS |
 
+## Wave 26
+
+基準 `4ef8f41`。Windows x86-64 MSVC、Intel Core i7-11800H、rustc 1.95.0。
+
+| 目標 | 觀察與證據 | 狀態 |
+| --- | --- | --- |
+| STEP B-spline 家族相容性 | [step_nurbs.rs](crates/occt-io/src/step_nurbs.rs) 新增支援 `BEZIER_CURVE`、`QUASI_UNIFORM_CURVE`、`UNIFORM_CURVE`、`BEZIER_SURFACE`、`QUASI_UNIFORM_SURFACE`、`UNIFORM_SURFACE`（含獨立實體與 `RATIONAL_B_SPLINE_*` 複合實體），自動推導標準分段 Bézier／clamped 準均勻／非 clamped 均勻節點向量。 | PASS |
+| 解析器強健性 | `extract_complex_parts` 改為引號安全（處理字串內的括號與 `''` 跳脫）；`load_points` 驗證實體類型必須為 `CARTESIAN_POINT`；複合有理實體驗證權重陣列與控制點維度相符。 | PASS |
+| 回歸測試 | 新增 [wave26_step_bspline.rs](crates/occt-rs/tests/wave26_step_bspline.rs) 4 項測試，涵蓋 AP203／AP214／AP242 標頭下的單段／雙段 Bézier、準均勻、均勻曲線與曲面、有理複合實體引號括號名稱及無效定義拒絕。 | PASS |
+| 工作區 | `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` 全數通過。 | PASS |
