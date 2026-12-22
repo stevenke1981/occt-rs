@@ -437,7 +437,9 @@ fn cancel_folds(draft: &mut Draft) {
 /// keeps the two sheets apart.
 fn split_shared_chords(draft: &mut Draft) {
     type Key = [[u64; 3]; 2];
-    let mut uses: HashMap<Key, Vec<(usize, usize, bool)>> = HashMap::new();
+    /// Triangle, its local edge and the direction it runs in.
+    type Use = (usize, usize, bool);
+    let mut uses: HashMap<Key, Vec<Use>> = HashMap::new();
     for (i, t) in draft.mesh.indices.iter().enumerate() {
         for k in 0..3 {
             let bits = |j: usize| {
@@ -449,8 +451,7 @@ fn split_shared_chords(draft: &mut Draft) {
             uses.entry(key).or_default().push((i, k, a < b));
         }
     }
-    let mut crowded: Vec<(Key, Vec<(usize, usize, bool)>)> =
-        uses.into_iter().filter(|x| x.1.len() > 2).collect();
+    let mut crowded: Vec<(Key, Vec<Use>)> = uses.into_iter().filter(|x| x.1.len() > 2).collect();
     crowded.sort_by_key(|x| x.0);
     let mut touched = vec![false; draft.mesh.indices.len()];
     for (_, list) in crowded {
