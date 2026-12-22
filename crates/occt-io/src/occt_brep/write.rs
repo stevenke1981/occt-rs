@@ -15,7 +15,7 @@ use occt_topo::{
 
 use super::lex::unsupported;
 use super::project::{PCurve, Target};
-use super::walk::{Placed, WireEdge, place};
+use super::walk::{EdgeRef, Placed, WireEdge, place, signed_area};
 
 const CONFUSION: f64 = 1e-7;
 
@@ -34,9 +34,17 @@ struct EdgePlan {
     range: Option<(f64, f64)>,
 }
 
+#[derive(Clone)]
 struct FacePlan {
     id: FaceId,
     surface: usize,
+    /// Edge uses in wire order with their orientation.
+    wires: Vec<Vec<(EdgeRef, bool)>>,
+}
+
+struct PoleEdge {
+    vertex: VertexId,
+    data: String,
 }
 
 #[derive(Default)]
@@ -50,7 +58,9 @@ struct Writer {
     vertices: HashMap<VertexId, usize>,
     edge_records: HashMap<EdgeId, usize>,
     face_records: HashMap<FaceId, usize>,
-    face_surfaces: HashMap<FaceId, usize>,
+    face_plans: HashMap<FaceId, FacePlan>,
+    /// Added pole edges, taken in the order their faces are written.
+    poles: HashMap<FaceId, Vec<PoleEdge>>,
 }
 
 fn sign(orientation: Orientation) -> char {
@@ -312,6 +322,7 @@ impl Writer {
                 };
                 Ok(WireEdge {
                     edge: oe.id,
+                    end: edge.oriented_end(oe.orientation),
                     forward: oe.orientation == Orientation::Forward,
                     curve,
                     range: edge.range,
@@ -323,14 +334,13 @@ impl Writer {
 
     /// Writes the face's surface and the p-curves its edges need.
     fn plan_face(&mut self, store: &BRepStore, id: FaceId) -> KernelResult<FacePlan> {
-        if let Some(&surface) = self.face_surfaces.get(&id) {
-            return Ok(FacePlan { id, surface });
+        if let Some(plan) = self.face_plans.get(&id) {
+            return Ok(plan.clone());
         }
         let face: &Face = store.face(id)?;
         let (target, text) = classify_surface(&face.surface)?;
         self.surfaces.push(text);
         let surface = self.surfaces.len();
-        self.face_surfaces.insert(id, surface);
 
         let ids = std::iter::once(face.outer_wire).chain(face.inner_wires.iter().copied());
         let wires: Vec<Vec<WireEdge>> = ids
@@ -345,21 +355,75 @@ impl Writer {
                 .max(CONFUSION);
         }
         // Planes need no p-curves: OCCT projects the 3D curves itself.
-        if matches!(target, Target::Analytic(SurfaceDescriptor::Plane { .. })) {
-            if wires.iter().flatten().any(|e| e.curve.is_none()) {
-                return Err(unsupported("degenerate edge on a plane"));
+        let uses = if let Target::Analytic(SurfaceDescriptor::Plane { frame }) = target {
+            plane_wires(frame, &wires)?
+        } else {
+            let placed = place(&target, &wires)?;
+            let all: Vec<&Placed> = placed.iter().flatten().collect();
+            for (i, first) in all.iter().enumerate() {
+                if all[..i].iter().any(|p| p.edge == first.edge) {
+                    continue;
+                }
+                let same: Vec<&Placed> = all
+                    .iter()
+                    .copied()
+                    .filter(|p| p.edge == first.edge)
+                    .collect();
+                match first.edge {
+                    EdgeRef::Stored(edge) => {
+                        self.add_representation(store, &target, surface, edge, &same)?;
+                    }
+                    EdgeRef::Pole(_) => {
+                        for used in same {
+                            self.add_pole(id, &target, surface, store, used)?;
+                        }
+                    }
+                }
             }
-            return Ok(FacePlan { id, surface });
+            placed
+                .iter()
+                .map(|wire| wire.iter().map(|p| (p.edge, p.forward)).collect())
+                .collect()
+        };
+        let plan = FacePlan {
+            id,
+            surface,
+            wires: uses,
+        };
+        self.face_plans.insert(id, plan.clone());
+        Ok(plan)
+    }
+
+    fn add_pole(
+        &mut self,
+        face: FaceId,
+        target: &Target,
+        surface: usize,
+        store: &BRepStore,
+        used: &Placed,
+    ) -> KernelResult<()> {
+        let EdgeRef::Pole(vertex) = used.edge else {
+            return Ok(());
+        };
+        let point = store.vertex(vertex)?.point;
+        let gap = target.point(used.pcurve.point(used.first)).distance(point);
+        if gap > 1e-3 {
+            return Err(unsupported("surface pole away from the wire's vertex"));
         }
-        let placed = place(&target, &wires)?;
-        for (i, first) in placed.iter().enumerate() {
-            let uses: Vec<&Placed> = placed.iter().filter(|p| p.edge == first.edge).collect();
-            if placed[..i].iter().any(|p| p.edge == first.edge) {
-                continue;
-            }
-            self.add_representation(store, &target, surface, &uses)?;
-        }
-        Ok(FacePlan { id, surface })
+        let tolerance = self.vertex_tolerance.entry(vertex).or_default();
+        *tolerance = tolerance.max(gap * 1.2).max(CONFUSION);
+        self.curves2d.push(pcurve_text(&used.pcurve));
+        let data = format!(
+            " {CONFUSION:?} 1 1 1\n2  {} {surface} 0 {:?} {:?}\n0\n",
+            self.curves2d.len(),
+            used.first,
+            used.last
+        );
+        self.poles
+            .entry(face)
+            .or_default()
+            .push(PoleEdge { vertex, data });
+        Ok(())
     }
 
     fn add_representation(
@@ -367,9 +431,10 @@ impl Writer {
         store: &BRepStore,
         target: &Target,
         surface: usize,
+        id: EdgeId,
         uses: &[&Placed],
     ) -> KernelResult<()> {
-        let edge = store.edge(uses[0].edge)?;
+        let edge = store.edge(id)?;
         for used in uses {
             for (vertex, t) in [(edge.start, used.first), (edge.end, used.last)] {
                 let point = store.vertex(vertex)?.point;
@@ -400,7 +465,7 @@ impl Writer {
             }
             _ => return Err(unsupported("edge used more than twice by one face")),
         };
-        let plan = self.edges.entry(uses[0].edge).or_default();
+        let plan = self.edges.entry(id).or_default();
         for used in uses {
             plan.tolerance = plan.tolerance.max(used.error * 1.2);
         }
@@ -497,11 +562,27 @@ impl Writer {
             return Ok(at);
         }
         let face = store.face(plan.id)?;
+        let mut poles = self.poles.remove(&plan.id).unwrap_or_default().into_iter();
         let mut wires = Vec::new();
-        for &id in std::iter::once(&face.outer_wire).chain(&face.inner_wires) {
+        for uses in &plan.wires {
             let mut subs = Vec::new();
-            for oe in &store.wire(id)?.edges {
-                subs.push((sign(oe.orientation), self.edge(store, oe.id)?));
+            for &(edge, forward) in uses {
+                let at = match edge {
+                    EdgeRef::Stored(id) => self.edge(store, id)?,
+                    EdgeRef::Pole(_) => {
+                        let pole = poles
+                            .next()
+                            .ok_or_else(|| unsupported("lost track of a pole edge"))?;
+                        let vertex = self.vertex(store, pole.vertex)?;
+                        self.push(Record {
+                            kind: "Ed",
+                            data: pole.data,
+                            flags: "0101000",
+                            subs: vec![('+', vertex), ('-', vertex)],
+                        })
+                    }
+                };
+                subs.push((if forward { '+' } else { '-' }, at));
             }
             let at = self.push(Record {
                 kind: "Wi",
@@ -551,6 +632,41 @@ impl Writer {
         out.push_str(if total == 0 { "*\n" } else { "\n+1 0\n" });
         out
     }
+}
+
+/// Edge uses of a planar face, wound for OCCT.
+fn plane_wires(frame: Ax3, wires: &[Vec<WireEdge>]) -> KernelResult<Vec<Vec<(EdgeRef, bool)>>> {
+    // The V axis as written: a right-handed frame about the plane normal.
+    let v_axis = frame.z_dir.cross(frame.x_dir);
+    wires
+        .iter()
+        .enumerate()
+        .map(|(index, wire)| {
+            let mut points = Vec::new();
+            for item in wire {
+                let curve = item
+                    .curve
+                    .as_ref()
+                    .ok_or_else(|| unsupported("degenerate edge on a plane"))?;
+                for i in 0..16 {
+                    let s = f64::from(i) / 16.0;
+                    let s = if item.forward { s } else { 1.0 - s };
+                    let p = curve.point(item.range.lerp(s)) - frame.origin;
+                    points.push([p.dot(frame.x_dir.as_vec()), p.dot(v_axis)]);
+                }
+            }
+            let area = signed_area(&points);
+            let flip = (index == 0 && area < 0.0) || (index > 0 && area > 0.0);
+            let mut uses: Vec<(EdgeRef, bool)> = wire
+                .iter()
+                .map(|e| (EdgeRef::Stored(e.edge), e.forward != flip))
+                .collect();
+            if flip {
+                uses.reverse();
+            }
+            Ok(uses)
+        })
+        .collect()
 }
 
 fn shell_faces(store: &BRepStore, id: ShellId) -> KernelResult<Vec<(FaceId, Orientation)>> {

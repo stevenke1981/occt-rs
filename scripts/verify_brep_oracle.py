@@ -128,6 +128,41 @@ def relative(ours, theirs):
     return abs(ours - theirs) / max(abs(theirs), 1e-12)
 
 
+def read(path):
+    shape, builder = TopoDS_Shape(), BRep_Builder()
+    if not BRepTools.Read_s(shape, str(path), builder, Message_ProgressRange()):
+        return None
+    return shape
+
+
+def kernel_cases(work, cargo, env):
+    """Solids built by occt-rs: OCCT must accept them and agree with our mesh."""
+    subprocess.run([cargo, "test", "-q", "--release", "-p", "occt-rs", "--test",
+                    "r06_brep_oracle_kernel", "--", "--ignored"], cwd=ROOT, env=env,
+                   check=True, stdout=subprocess.DEVNULL)
+    print(f"\n{'kernel solid':20} {'our mesh vol':>13} {'OCCT volume':>13} {'dV':>9} "
+          f"{'dA':>9} valid")
+    failures = 0
+    for line in (work / "kernel.tsv").read_text().splitlines():
+        fields = line.split("\t")
+        name = fields[0]
+        if fields[1] != "ok":
+            print(f"{name:20} {fields[1]}: {fields[2]}")
+            continue
+        volume, area = float(fields[2]), float(fields[3])
+        shape = read(work / f"kernel_{name}.brep")
+        if shape is None:
+            print(f"{name:20} OCCT cannot read the file")
+            failures += 1
+            continue
+        _, v, a = measure(shape)
+        valid = BRepCheck_Analyzer(shape).IsValid()
+        dv, da = relative(volume, v), relative(area, a)
+        failures += not valid or dv > 2e-3 or da > 2e-3
+        print(f"{name:20} {volume:13.5f} {v:13.5f} {dv:9.1e} {da:9.1e} {valid}")
+    return failures
+
+
 def main():
     work = ROOT / "target" / "brep_oracle"
     shutil.rmtree(work, ignore_errors=True)
@@ -171,8 +206,8 @@ def main():
                 problems.setdefault(key, []).append(f"mesh: {mesh_error}")
         path = work / f"{key}.ours.brep"
         if path.exists():
-            shape, builder = TopoDS_Shape(), BRep_Builder()
-            if BRepTools.Read_s(shape, str(path), builder, Message_ProgressRange()):
+            shape = read(path)
+            if shape is not None:
                 n, v, a = measure(shape)
                 valid = BRepCheck_Analyzer(shape).IsValid()
                 dv, da = relative(v, volume), relative(a, area)
@@ -186,6 +221,7 @@ def main():
         print(line)
         for problem in problems.get(key, []):
             print(f"    {problem}")
+    failures += kernel_cases(work, cargo, env)
     print(f"failures: {failures}")
     return 1 if failures else 0
 

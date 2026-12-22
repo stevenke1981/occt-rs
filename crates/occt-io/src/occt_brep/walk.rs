@@ -3,14 +3,23 @@
 use std::sync::Arc;
 
 use occt_core::{Curve3d, KernelResult, ParamRange};
-use occt_topo::EdgeId;
+use occt_topo::{EdgeId, VertexId};
 
 use super::lex::unsupported;
 use super::project::{PCurve, Target, fit};
 
+/// A stored edge, or a pole edge the kernel's topology leaves out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum EdgeRef {
+    Stored(EdgeId),
+    Pole(VertexId),
+}
+
 /// An edge as used by a wire.
 pub(super) struct WireEdge {
     pub edge: EdgeId,
+    /// Vertex where this use ends, in wire direction.
+    pub end: VertexId,
     pub forward: bool,
     /// `None` for a degenerate edge.
     pub curve: Option<Arc<dyn Curve3d>>,
@@ -19,7 +28,7 @@ pub(super) struct WireEdge {
 }
 
 pub(super) struct Placed {
-    pub edge: EdgeId,
+    pub edge: EdgeRef,
     pub forward: bool,
     pub pcurve: PCurve,
     pub first: f64,
@@ -43,7 +52,7 @@ fn traced(target: &Target, item: &WireEdge, curve: &dyn Curve3d) -> KernelResult
     }
     Ok(Traced {
         placed: Placed {
-            edge: item.edge,
+            edge: EdgeRef::Stored(item.edge),
             forward: item.forward,
             pcurve: fitted.curve,
             first,
@@ -65,18 +74,23 @@ impl Traced {
 }
 
 /// The straight p-curve of a degenerate edge from `from` to `to` (wire order).
-fn bridge(item: &WireEdge, from: [f64; 2], to: [f64; 2]) -> KernelResult<Traced> {
-    let (a, b) = if item.forward { (from, to) } else { (to, from) };
+fn bridge(
+    edge: EdgeRef,
+    forward: bool,
+    first: f64,
+    from: [f64; 2],
+    to: [f64; 2],
+) -> KernelResult<Traced> {
+    let (a, b) = if forward { (from, to) } else { (to, from) };
     let length = (b[0] - a[0]).hypot(b[1] - a[1]);
     if length.is_nan() || length <= 1e-9 {
         return Err(unsupported("degenerate edge of zero length in UV"));
     }
     let dir = [(b[0] - a[0]) / length, (b[1] - a[1]) / length];
-    let first = item.range.start;
     Ok(Traced {
         placed: Placed {
-            edge: item.edge,
-            forward: item.forward,
+            edge,
+            forward,
             pcurve: PCurve::Line {
                 origin: [a[0] - first * dir[0], a[1] - first * dir[1]],
                 dir,
@@ -97,16 +111,32 @@ fn pole_step(item: &WireEdge, from: f64, to: f64, period: f64) -> f64 {
     sign * step
 }
 
-fn check_joint(target: &Target, from: [f64; 2], to: [f64; 2], tolerance: f64) -> KernelResult<()> {
+/// The pole edge the topology already has.
+fn pole_edge(item: &WireEdge, from: [f64; 2], to: [f64; 2]) -> KernelResult<Traced> {
+    let edge = EdgeRef::Stored(item.edge);
+    bridge(edge, item.forward, item.range.start, from, to)
+}
+
+/// Checks that `from` meets `to`. A jump along U at a pole returns the edge
+/// that has to be added there.
+fn joint(
+    target: &Target,
+    previous: &WireEdge,
+    from: [f64; 2],
+    to: [f64; 2],
+) -> KernelResult<Option<Traced>> {
     let (su, sv) = target.d1(from);
     let (du, dv) = ((to[0] - from[0]).abs(), (to[1] - from[1]).abs());
-    let gap = su.norm() * du + sv.norm() * dv;
-    if du > 0.1 || dv > 0.1 || gap > 10.0 * tolerance.max(1e-6) {
-        return Err(unsupported(
-            "wire does not close in the surface parameters (missing seam or pole edge)",
-        ));
+    let tolerance = previous.tolerance.max(1e-6);
+    if du <= 0.1 && dv <= 0.1 && su.norm() * du + sv.norm() * dv <= 10.0 * tolerance {
+        return Ok(None);
     }
-    Ok(())
+    if su.norm() <= 10.0 * tolerance && dv <= 1e-6 {
+        return bridge(EdgeRef::Pole(previous.end), true, 0.0, from, to).map(Some);
+    }
+    Err(unsupported(
+        "wire does not close in the surface parameters (missing seam or pole edge)",
+    ))
 }
 
 fn walk(target: &Target, wire: &[WireEdge]) -> KernelResult<Vec<Traced>> {
@@ -117,6 +147,7 @@ fn walk(target: &Target, wire: &[WireEdge]) -> KernelResult<Vec<Traced>> {
         .ok_or_else(|| unsupported("wire made of degenerate edges only"))?;
     let mut out: Vec<Traced> = Vec::with_capacity(wire.len());
     let mut pole: Option<&WireEdge> = None;
+    let mut previous = &wire[start];
     for offset in 0..wire.len() {
         let item = &wire[(start + offset) % wire.len()];
         let Some(curve) = item.curve.as_deref() else {
@@ -126,8 +157,8 @@ fn walk(target: &Target, wire: &[WireEdge]) -> KernelResult<Vec<Traced>> {
             continue;
         };
         let mut next = traced(target, item, curve)?;
-        if let Some(previous) = out.last() {
-            let from = previous.ends[1];
+        if let Some(last) = out.last() {
+            let from = last.ends[1];
             let at = next.ends[0];
             let mut by = [0.0; 2];
             for d in 0..2 {
@@ -140,11 +171,12 @@ fn walk(target: &Target, wire: &[WireEdge]) -> KernelResult<Vec<Traced>> {
             }
             next.translate(by);
             match pole.take() {
-                Some(p) => out.push(bridge(p, from, next.ends[0])?),
-                None => check_joint(target, from, next.ends[0], item.tolerance)?,
+                Some(p) => out.push(pole_edge(p, from, next.ends[0])?),
+                None => out.extend(joint(target, previous, from, next.ends[0])?),
             }
         }
         out.push(next);
+        previous = item;
     }
     let (Some(first), Some(last)) = (out.first(), out.last()) else {
         return Err(unsupported("empty wire"));
@@ -157,9 +189,9 @@ fn walk(target: &Target, wire: &[WireEdge]) -> KernelResult<Vec<Traced>> {
                     return Err(unsupported("wire does not close across a pole"));
                 }
             }
-            out.push(bridge(p, from, to)?);
+            out.push(pole_edge(p, from, to)?);
         }
-        None => check_joint(target, from, to, wire[start].tolerance)?,
+        None => out.extend(joint(target, previous, from, to)?),
     }
     Ok(out)
 }
@@ -182,8 +214,45 @@ fn extent(wire: &[Traced]) -> [[f64; 2]; 2] {
     out
 }
 
-/// P-curves for every wire of a face; the first wire is the outer one.
-pub(super) fn place(target: &Target, wires: &[Vec<WireEdge>]) -> KernelResult<Vec<Placed>> {
+/// Twice the signed area of a closed UV polygon.
+pub(super) fn signed_area(points: &[[f64; 2]]) -> f64 {
+    let Some(&[x0, y0]) = points.first() else {
+        return 0.0;
+    };
+    (0..points.len())
+        .map(|i| {
+            let (p, q) = (points[i], points[(i + 1) % points.len()]);
+            (p[0] - x0) * (q[1] - y0) - (q[0] - x0) * (p[1] - y0)
+        })
+        .sum()
+}
+
+/// OCCT bounds a face by a counter-clockwise outer wire and clockwise holes.
+/// The kernel does not fix hole winding, so it is normalised here.
+fn wind(wire: &mut [Traced], outer: bool) {
+    let points: Vec<[f64; 2]> = wire
+        .iter()
+        .flat_map(|t| {
+            let p = &t.placed;
+            (0..16).map(move |i| {
+                let s = f64::from(i) / 16.0;
+                let s = if p.forward { s } else { 1.0 - s };
+                p.pcurve.point(p.first + (p.last - p.first) * s)
+            })
+        })
+        .collect();
+    let area = signed_area(&points);
+    if (outer && area < 0.0) || (!outer && area > 0.0) {
+        wire.reverse();
+        for t in wire {
+            t.placed.forward = !t.placed.forward;
+            t.ends.reverse();
+        }
+    }
+}
+
+/// P-curves for every wire of a face, in wire order; the first wire is the outer one.
+pub(super) fn place(target: &Target, wires: &[Vec<WireEdge>]) -> KernelResult<Vec<Vec<Placed>>> {
     let periods = target.periods();
     let origin = target.start();
     let mut out = Vec::new();
@@ -210,8 +279,9 @@ pub(super) fn place(target: &Target, wires: &[Vec<WireEdge>]) -> KernelResult<Ve
             }
         }
         traced.iter_mut().for_each(|t| t.translate(by));
+        wind(&mut traced, out.is_empty());
         outer.get_or_insert_with(|| extent(&traced));
-        out.extend(traced.into_iter().map(|t| t.placed));
+        out.push(traced.into_iter().map(|t| t.placed).collect());
     }
     Ok(out)
 }
