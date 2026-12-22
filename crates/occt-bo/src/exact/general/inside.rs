@@ -1,0 +1,357 @@
+//! Parameter-space trims, point-in-face and point-in-solid on exact geometry.
+
+use std::f64::consts::TAU;
+use std::sync::Arc;
+
+use occt_core::{Curve3d, KernelResult};
+use occt_math::{BBox3, Point3, Vec3};
+
+use super::curve::{self, Roots};
+use super::load::{Face, Use};
+use super::pool::Pool;
+use super::surf::{Kind, Surf};
+use super::unsupported;
+
+/// Continuous parameter-space samples of `curve` on `surf` from `a` to `b`.
+pub(super) fn pcurve(surf: &Surf, curve: &dyn Curve3d, a: f64, b: f64, n: usize) -> Vec<[f64; 2]> {
+    let mut uv = Vec::with_capacity(n + 1);
+    let mut bad = Vec::with_capacity(n + 1);
+    for i in 0..=n {
+        let p = curve.point(a + (b - a) * i as f64 / n as f64);
+        uv.push(surf.invert(p));
+        bad.push(surf.singular(p));
+    }
+    for i in 0..=n {
+        if !bad[i] {
+            continue;
+        }
+        let near = (1..=n).find_map(|d| {
+            if i >= d && !bad[i - d] {
+                Some(uv[i - d][0])
+            } else if i + d <= n && !bad[i + d] {
+                Some(uv[i + d][0])
+            } else {
+                None
+            }
+        });
+        if let Some(u) = near {
+            uv[i][0] = u;
+        }
+    }
+    for i in 1..=n {
+        if surf.u_periodic() {
+            uv[i][0] += TAU * ((uv[i - 1][0] - uv[i][0]) / TAU).round();
+        }
+        if surf.v_periodic() {
+            uv[i][1] += TAU * ((uv[i - 1][1] - uv[i][1]) / TAU).round();
+        }
+    }
+    uv
+}
+
+pub(super) fn sample_count(curve: &dyn Curve3d) -> usize {
+    if curve.descriptor().is_some() {
+        128
+    } else {
+        384
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Place {
+    In,
+    On,
+    Out,
+}
+
+/// One directed boundary curve with its parameter-space image.
+pub(super) struct Side {
+    curve: Arc<dyn Curve3d>,
+    a: f64,
+    b: f64,
+    speed: f64,
+    bbox: BBox3,
+    forward: bool,
+    /// Samples in traversal order.
+    uv: Vec<[f64; 2]>,
+}
+
+impl Side {
+    pub fn new(surf: &Surf, curve: Arc<dyn Curve3d>, a: f64, b: f64, forward: bool) -> Self {
+        let n = sample_count(curve.as_ref());
+        let mut uv = pcurve(surf, curve.as_ref(), a, b, n);
+        if !forward {
+            uv.reverse();
+        }
+        Self {
+            speed: curve::speed(curve.as_ref(), a, b),
+            bbox: curve::bbox(curve.as_ref(), a, b),
+            curve,
+            a,
+            b,
+            forward,
+            uv,
+        }
+    }
+}
+
+/// A face's boundary prepared for point queries.
+pub(super) struct Trim {
+    pub surf: Surf,
+    sides: Vec<Side>,
+}
+
+impl Trim {
+    pub fn from_sides(surf: Surf, sides: Vec<Side>) -> Self {
+        Self { surf, sides }
+    }
+
+    pub fn new(pool: &Pool, face: &Face) -> Self {
+        let sides = face
+            .boundary()
+            .map(|&(chain, forward): &Use| {
+                let c = &pool.chains[chain];
+                Side::new(&face.surf, c.curve.clone(), c.a, c.b, forward)
+            })
+            .collect();
+        Self::from_sides(face.surf, sides)
+    }
+
+    /// Classifies a point assumed to lie on the face's surface.
+    pub fn place(&self, p: Point3) -> KernelResult<Place> {
+        if self.sides.is_empty() {
+            return Ok(Place::In);
+        }
+        let near = 1e-2 * self.surf.size().clamp(1e-3, 1.0);
+        let mut best: Option<(f64, usize, f64)> = None;
+        for (i, side) in self.sides.iter().enumerate() {
+            let (lo, hi) = (side.bbox.min, side.bbox.max);
+            if p.x < lo.x - near
+                || p.y < lo.y - near
+                || p.z < lo.z - near
+                || p.x > hi.x + near
+                || p.y > hi.y + near
+                || p.z > hi.z + near
+            {
+                continue;
+            }
+            let (t, d) = curve::project(side.curve.as_ref(), side.a, side.b, p);
+            if best.is_none_or(|b| d < b.0) {
+                best = Some((d, i, t));
+            }
+        }
+        if let Some((d, i, t)) = best {
+            if d < 1e-6 {
+                return Ok(Place::On);
+            }
+            let side = &self.sides[i];
+            let margin = 1e-7 * (side.b - side.a);
+            if d < near && t > side.a + margin && t < side.b - margin {
+                let q = side.curve.point(t);
+                let mut tangent = side.curve.d1(t);
+                if !side.forward {
+                    tangent = -tangent;
+                }
+                let inward = self.surf.gradient(q).cross(tangent);
+                let s = (p - q).dot(inward);
+                if s.abs() > 0.5 * d * inward.norm() {
+                    return Ok(if s > 0.0 { Place::In } else { Place::Out });
+                }
+            }
+        }
+        if matches!(self.surf.kind, Kind::Sphere { .. }) {
+            self.great_circle(p)
+        } else {
+            self.uv_ray(p)
+        }
+    }
+
+    fn uv_ray(&self, p: Point3) -> KernelResult<Place> {
+        let q = self.surf.invert(p);
+        let directions: [[f64; 2]; 6] = if self.surf.v_periodic() {
+            [
+                [1.0, 0.4137],
+                [0.377, 1.0],
+                [-1.0, 0.6211],
+                [0.719, -1.0],
+                [-0.263, -1.0],
+                [1.0, -0.1731],
+            ]
+        } else if self.surf.u_periodic() {
+            [
+                [0.0137, 1.0],
+                [-0.3119, 1.0],
+                [0.2213, -1.0],
+                [-0.0571, -1.0],
+                [0.7727, 1.0],
+                [-0.9137, -1.0],
+            ]
+        } else {
+            [
+                [0.8131, 0.5821],
+                [-0.5331, 0.8461],
+                [-0.9271, -0.3749],
+                [0.2957, -0.9553],
+                [0.9999, 0.0141],
+                [-0.0173, 0.9998],
+            ]
+        };
+        let shifts = |periodic: bool| if periodic { -4..=4 } else { 0..=0 };
+        let apex = self.surf.apex_v();
+        'direction: for d in directions {
+            // A cone face is bounded only on the side away from its apex.
+            if apex.is_some_and(|v| (q[1] - v) * d[1] < 0.0) {
+                continue;
+            }
+            let mut first: Option<(f64, f64)> = None;
+            for side in &self.sides {
+                for w in side.uv.windows(2) {
+                    for ku in shifts(self.surf.u_periodic()) {
+                        for kv in shifts(self.surf.v_periodic()) {
+                            let shift = [TAU * f64::from(ku), TAU * f64::from(kv)];
+                            let a = [w[0][0] + shift[0] - q[0], w[0][1] + shift[1] - q[1]];
+                            let e = [w[1][0] - w[0][0], w[1][1] - w[0][1]];
+                            let det = d[0] * e[1] - d[1] * e[0];
+                            if det.abs() < 1e-14 {
+                                continue;
+                            }
+                            let s = (a[0] * e[1] - a[1] * e[0]) / det;
+                            let t = (a[0] * d[1] - a[1] * d[0]) / det;
+                            if s <= 0.0 || !(-1e-9..=1.0 + 1e-9).contains(&t) {
+                                continue;
+                            }
+                            if first.is_none_or(|f| s < f.0 - 1e-12) {
+                                // cross(e, d) < 0 means the ray leaves the face.
+                                first = Some((s, -det));
+                            } else if first.is_some_and(|f| s < f.0 + 1e-12 && f.1 * -det < 0.0) {
+                                continue 'direction;
+                            }
+                        }
+                    }
+                }
+            }
+            match first {
+                Some((_, cross)) => {
+                    return Ok(if cross < 0.0 { Place::In } else { Place::Out });
+                }
+                None if !self.surf.v_periodic() => return Ok(Place::Out),
+                None => {}
+            }
+        }
+        Err(unsupported("cannot classify a point against a face trim"))
+    }
+
+    fn great_circle(&self, p: Point3) -> KernelResult<Place> {
+        let center = self.surf.frame.origin;
+        let radial = p - center;
+        let r = radial.norm();
+        let up = radial / r;
+        let helper = if up.x.abs() < 0.6 { Vec3::X } else { Vec3::Y };
+        let e1 = up.cross(helper) / up.cross(helper).norm();
+        let e2 = up.cross(e1);
+        'direction: for k in 0..12 {
+            let angle = 0.2137 + 0.5431 * f64::from(k);
+            let w = e1 * angle.cos() + e2 * angle.sin();
+            let normal = up.cross(w);
+            let mut first: Option<(f64, Vec3, Point3)> = None;
+            for side in &self.sides {
+                let f = |t: f64| normal.dot(side.curve.point(t) - center);
+                let Roots::Isolated { cross, touch } = curve::roots(&f, side.speed, side.a, side.b)
+                else {
+                    continue 'direction;
+                };
+                if !touch.is_empty() {
+                    continue 'direction;
+                }
+                for t in cross {
+                    let h = side.curve.point(t);
+                    let rel = h - center;
+                    let theta = rel.dot(w).atan2(rel.dot(up)).rem_euclid(TAU);
+                    let margin = 1e-7 * (side.b - side.a);
+                    if first.is_none_or(|f| theta < f.0) {
+                        let vertex = t - side.a < margin || side.b - t < margin;
+                        let mut tangent = side.curve.d1(t);
+                        if !side.forward {
+                            tangent = -tangent;
+                        }
+                        let tangent = if vertex { Vec3::ZERO } else { tangent };
+                        first = Some((theta, tangent, h));
+                    }
+                }
+            }
+            let Some((theta, tangent, h)) = first else {
+                continue;
+            };
+            let direction = w * theta.cos() - up * theta.sin();
+            let inward = self.surf.gradient(h).cross(tangent);
+            let s = direction.dot(inward);
+            if s.abs() < 1e-6 * inward.norm().max(1e-12) || inward.norm() < 1e-12 {
+                continue;
+            }
+            return Ok(if s < 0.0 { Place::In } else { Place::Out });
+        }
+        Err(unsupported(
+            "cannot classify a point against a spherical trim",
+        ))
+    }
+}
+
+pub(super) enum Where {
+    In,
+    Out,
+    /// On the boundary; holds the face index.
+    On(usize),
+}
+
+/// Classifies `p` against the solid made of the given faces by ray parity.
+pub(super) fn point_in_solid(trims: &[&Trim], p: Point3, reach: f64) -> KernelResult<Where> {
+    for (i, trim) in trims.iter().enumerate() {
+        if trim.surf.implicit(p).abs() < 1e-6 && trim.place(p)? != Place::Out {
+            return Ok(Where::On(i));
+        }
+    }
+    let directions = [
+        [0.5377, 0.6121, 0.5799],
+        [-0.7113, 0.3217, 0.6249],
+        [0.2311, -0.8837, 0.4067],
+        [0.3571, 0.2713, -0.8939],
+        [-0.6733, -0.5431, -0.5021],
+        [0.9131, -0.1733, 0.3691],
+        [-0.1137, 0.9719, -0.2061],
+    ];
+    'direction: for d in directions {
+        let d = Vec3::new(d[0], d[1], d[2]);
+        let d = d / d.norm();
+        let mut count = 0usize;
+        for trim in trims {
+            let f = |t: f64| trim.surf.implicit(p + d * t);
+            let Roots::Isolated { cross, touch } = curve::roots(&f, 1.0, 0.0, reach) else {
+                continue 'direction;
+            };
+            for t in touch {
+                if trim.place(p + d * t)? != Place::Out {
+                    continue 'direction;
+                }
+            }
+            for t in cross {
+                let h = p + d * t;
+                match trim.place(h)? {
+                    Place::Out => {}
+                    Place::On => continue 'direction,
+                    Place::In => {
+                        if trim.surf.gradient(h).dot(d).abs() < 1e-3 {
+                            continue 'direction;
+                        }
+                        count += 1;
+                    }
+                }
+            }
+        }
+        return Ok(if count % 2 == 1 {
+            Where::In
+        } else {
+            Where::Out
+        });
+    }
+    Err(unsupported("every classification ray is degenerate"))
+}

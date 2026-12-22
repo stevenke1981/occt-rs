@@ -3,10 +3,12 @@
 //! Pure-Rust CAD file format readers & writers: ASCII/Binary STL (`StlAPI`),
 //! Wavefront OBJ, and native STEP AP203/AP214/AP242 ISO 10303-21 (`STEPControl`).
 
+mod cdt;
 pub mod dxf;
 pub mod gltf;
 pub mod iges;
 pub mod iges_wire;
+mod imported;
 pub mod obj;
 pub mod occt_brep;
 pub mod ply;
@@ -20,6 +22,15 @@ mod step_units;
 pub use step_units::StepLengthUnit;
 pub mod stl;
 pub mod svg;
+mod swept;
+mod trim_layout;
+mod trim_mesh;
+pub use trim_mesh::{
+    has_imported_faces, is_imported_rim_solid, tessellate_trimmed_shell, tessellate_trimmed_solid,
+};
+mod trim_props;
+mod trim_uv;
+pub use trim_props::{BrepProperties, shell_properties, solid_properties};
 pub mod threemf;
 pub use threemf::write_3mf;
 
@@ -53,8 +64,8 @@ pub use step_nurbs::{
     write_step_nurbs_surface_with_protocol,
 };
 pub use step_reader::{
-    LayerItems, StepAssemblyAttributes, StepMaterial, read_step_assembly,
-    read_step_assembly_with_attributes, read_step_solid, read_step_solids,
+    LayerItems, StepAssemblyAttributes, StepMaterial, StepShapes, read_step_assembly,
+    read_step_assembly_with_attributes, read_step_shapes, read_step_solid, read_step_solids,
 };
 pub use step_trim::{
     SewnNurbsSolid, StepNurbsFace, sew_trimmed_nurbs_solid, write_step_trimmed_nurbs,

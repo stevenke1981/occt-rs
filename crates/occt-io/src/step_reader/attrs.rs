@@ -202,10 +202,11 @@ fn color(loader: &StepLoader<'_>, id: u64, depth: usize) -> KernelResult<Option<
 }
 
 pub(super) fn unquote(raw: &str) -> String {
-    raw.strip_prefix('\'')
-        .and_then(|s| s.strip_suffix('\''))
-        .unwrap_or("")
-        .replace("''", "'")
+    if raw.starts_with('\'') {
+        super::lexer::decode_string(raw)
+    } else {
+        String::new()
+    }
 }
 
 pub(super) fn collect_attributes(

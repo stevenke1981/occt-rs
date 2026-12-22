@@ -144,10 +144,111 @@ pub fn boolean_solids(
 
 /// Tessellates every face of a B-Rep solid (outer and inner cavity shells) into a `TriangleMesh`.
 ///
+/// Solids whose curved faces are not representable as parameter grids (for
+/// example general Boolean results) are triangulated in parameter space.
+///
 /// Matches curve segment counts across shared closed circular seams between curved lateral faces
 /// (cylinders, cones, revolved profiles) and planar caps/annuli so closed solids remain watertight
 /// at any radius and deflection. Planar faces with `inner_wires` are triangulated with hole bridging.
 pub fn tessellate_solid(
+    store: &BRepStore,
+    solid_id: SolidId,
+    params: TessellationParams,
+) -> KernelResult<TriangleMesh> {
+    let grid = tessellate_grid(store, solid_id, params);
+    let closed =
+        |m: &TriangleMesh| occt_mesh::analyze_mesh_quality(m, Tolerance::STANDARD).is_watertight;
+    // Imported faces are already meshed from their wires, not their rectangles.
+    let imported = occt_io::has_imported_faces(store, solid_id)?;
+    if matches!(&grid, Ok(m) if closed(m) && (imported || !has_trimmed_quadric(store, solid_id)?))
+        || matches!(grid, Err(occt_core::KernelError::InvalidParameter { .. }))
+    {
+        return grid;
+    }
+    match occt_bo::tessellate_trimmed_solid(store, solid_id, params) {
+        Ok(Some(mesh)) if closed(&mesh) => Ok(mesh),
+        _ => grid,
+    }
+}
+
+/// True if a face the grid tessellator cannot trim is present: a sphere, cone
+/// or torus face not covering its parameter rectangle, or a holed cylinder.
+fn has_trimmed_quadric(store: &BRepStore, solid_id: SolidId) -> KernelResult<bool> {
+    for oriented in store.solid_faces(solid_id)? {
+        let face = store.face(oriented.id)?;
+        match face.surface.descriptor() {
+            Some(SurfaceDescriptor::Cylinder { .. }) => {
+                if !face.inner_wires.is_empty() {
+                    return Ok(true);
+                }
+            }
+            Some(
+                descriptor @ (SurfaceDescriptor::Sphere { .. }
+                | SurfaceDescriptor::Cone { .. }
+                | SurfaceDescriptor::Torus { .. }),
+            ) => {
+                if !face.inner_wires.is_empty() {
+                    return Ok(true);
+                }
+                // Every boundary sample must lie on an edge of the rectangle.
+                let domain = face.surface.domain();
+                for oe in &store.wire(face.outer_wire)?.edges {
+                    let edge = store.edge(oe.id)?;
+                    let Some(curve) = &edge.curve else {
+                        continue;
+                    };
+                    for alpha in [0.21, 0.5, 0.83] {
+                        let p = curve.point(edge.range.lerp(alpha));
+                        if !on_rectangle(face.surface.as_ref(), descriptor, domain, p) {
+                            return Ok(true);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(false)
+}
+
+fn on_rectangle(
+    surface: &dyn occt_core::Surface,
+    descriptor: SurfaceDescriptor,
+    domain: occt_core::UvRange,
+    p: Point3,
+) -> bool {
+    let (frame, major) = match descriptor {
+        SurfaceDescriptor::Sphere { frame, .. } | SurfaceDescriptor::Cone { frame, .. } => {
+            (frame, 0.0)
+        }
+        SurfaceDescriptor::Torus {
+            frame,
+            major_radius,
+            ..
+        } => (frame, major_radius),
+        _ => return true,
+    };
+    let (x, y, z) = frame.to_local_coords(p);
+    let u = y.atan2(x);
+    let v = match descriptor {
+        SurfaceDescriptor::Sphere { .. } => z.atan2(x.hypot(y)),
+        SurfaceDescriptor::Cone { semi_angle, .. } => z / semi_angle.cos(),
+        _ => z.atan2(x.hypot(y) - major),
+    };
+    let near = |a: f64, b: f64| {
+        let d = (a - b).rem_euclid(TAU);
+        d.min(TAU - d) < 1e-6
+    };
+    let on_u = near(u, domain.u.start) || near(u, domain.u.end);
+    let on_v = if surface.is_v_periodic() {
+        near(v, domain.v.start) || near(v, domain.v.end)
+    } else {
+        (v - domain.v.start).abs() < 1e-6 || (v - domain.v.end).abs() < 1e-6
+    };
+    on_u || on_v
+}
+
+fn tessellate_grid(
     store: &BRepStore,
     solid_id: SolidId,
     params: TessellationParams,
@@ -158,6 +259,30 @@ pub fn tessellate_solid(
             detail: "require 1 <= min_subdivisions <= max_subdivisions".into(),
         });
     }
+    // Imported faces are bounded by their wires, not by a parameter rectangle. The
+    // structured result is kept for imported rim solids only when it closes them.
+    if occt_io::is_imported_rim_solid(store, solid_id)? {
+        let closed = |mesh: &TriangleMesh| {
+            occt_mesh::analyze_mesh_quality(mesh, Tolerance::STANDARD).is_watertight
+        };
+        match tessellate_structured(store, solid_id, params) {
+            Ok(mesh) if closed(&mesh) => return Ok(mesh),
+            Err(error @ occt_core::KernelError::InvalidParameter { .. }) => return Err(error),
+            _ => {}
+        }
+    }
+    if let Some(mesh) = occt_io::tessellate_trimmed_solid(store, solid_id, params)? {
+        return Ok(mesh);
+    }
+    tessellate_structured(store, solid_id, params)
+}
+
+/// Grid tessellation of faces whose parameter rectangle is the face.
+fn tessellate_structured(
+    store: &BRepStore,
+    solid_id: SolidId,
+    params: TessellationParams,
+) -> KernelResult<TriangleMesh> {
     if let Some(mesh) = occt_bo::tessellate_height_field(store, solid_id, params)? {
         return Ok(mesh);
     }

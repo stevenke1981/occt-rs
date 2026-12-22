@@ -19,7 +19,10 @@ use occt_topo::{
 
 pub mod clip;
 mod exact;
-pub use exact::{boolean_solids_exact, tessellate_height_field};
+pub use exact::{
+    boolean_solids_exact, exact_solid_measure, general_boolean_solids, tessellate_height_field,
+    tessellate_trimmed_solid,
+};
 pub mod multi;
 pub mod unify;
 

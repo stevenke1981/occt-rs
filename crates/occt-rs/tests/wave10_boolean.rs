@@ -110,9 +110,15 @@ fn analytic_through_hole_and_coaxial_cut_keep_cylinders() -> KernelResult<()> {
         let p = occt_rs::solid_analytic_properties(&s, common[0])?.expect("cylinder");
         assert!((p.volume - 40. * std::f64::consts::PI).abs() < 1e-7);
     }
-    let unsupported = MakeSphere::new(Point3::ORIGIN, 3.).build(&mut s)?;
+    // A ball at a corner removes exactly one octant (general engine).
+    let corner = MakeSphere::new(Point3::ORIGIN, 3.).build(&mut s)?;
+    let bitten = boolean_solids_exact(&mut s, a, corner, Cut, TOL)?;
+    assert_eq!(bitten.len(), 1);
+    let [volume, _] = occt_rs::bo::exact_solid_measure(&s, bitten[0])?;
+    assert!((volume - (1000. - 4.5 * std::f64::consts::PI)).abs() < 1e-7);
+    let touching = MakeSphere::new(Point3::new(5., 5., 13.), 3.).build(&mut s)?;
     assert!(matches!(
-        boolean_solids_exact(&mut s, a, unsupported, Cut, TOL),
+        boolean_solids_exact(&mut s, a, touching, Fuse, TOL),
         Err(KernelError::UnsupportedOperation { .. })
     ));
     let tilted = transform_solid(&mut s, a, &Trsf::rotation(Ax1::OZ, 0.2))?;

@@ -1,6 +1,7 @@
 //! Regularized solid operations without tessellation.
 mod blind;
 mod freeform;
+mod general;
 mod miter_cyl;
 mod notch;
 mod oblique;
@@ -9,6 +10,7 @@ mod round;
 mod steinmetz;
 mod tee;
 pub use freeform::tessellate_height_field;
+pub use general::{exact_solid_measure, general_boolean_solids, tessellate_trimmed_solid};
 
 use crate::BooleanOp;
 use occt_core::{KernelError, KernelResult};
@@ -35,6 +37,9 @@ fn unsupported(reason: &str) -> KernelError {
 /// through-box or cut across its full X or Y extent. The spline geometry is
 /// preserved. Box unions support separation, containment and base extensions.
 /// Predicates use floating-point coordinates and the supplied spatial tolerance.
+/// Configurations outside these special cases go to a general engine for
+/// planar, cylindrical, conical, spherical and toroidal faces that meet
+/// transversally (see [`general_boolean_solids`]).
 /// Never falls back to tessellation. Unsupported intersections return an error.
 pub fn boolean_solids_exact(
     store: &mut BRepStore,
@@ -59,32 +64,57 @@ pub fn boolean_solids_exact(
             vec![a]
         });
     }
-    let result = if let Some(result) = steinmetz::apply(store, a, b, op, tol)? {
-        result
-    } else if let Some(result) = tee::apply(store, a, b, op, tol)? {
-        result
-    } else if let Some(result) = miter_cyl::apply(store, a, b, op, tol)? {
-        result
-    } else if let Some(result) = round::apply(store, a, b, op, tol)? {
-        result
-    } else {
-        match orthogonal::apply(store, a, b, op, tol) {
-            Ok(ids) => ids,
-            Err(KernelError::UnsupportedOperation { .. }) => {
-                match oblique::apply(store, a, b, op, tol) {
-                    Err(error @ KernelError::UnsupportedOperation { .. }) => {
-                        freeform::apply(store, a, b, op, tol)?.ok_or(error)?
-                    }
-                    result => result?,
+    let result = match special_cases(store, a, b, op, tol) {
+        // The general engine takes every configuration no special case covers.
+        Err(error @ KernelError::UnsupportedOperation { .. }) => {
+            match general::general_boolean_solids(store, a, b, op, tol) {
+                Ok(result) => result,
+                Err(KernelError::UnsupportedOperation { detail }) => {
+                    return Err(KernelError::UnsupportedOperation {
+                        detail: format!("{error}; {detail}"),
+                    });
                 }
+                Err(_) => return Err(error),
             }
-            Err(e) => return Err(e),
         }
+        result => result?,
     };
     for &id in &result {
         check_solid(store, id, tol)?;
     }
     Ok(result)
+}
+
+fn special_cases(
+    store: &mut BRepStore,
+    a: SolidId,
+    b: SolidId,
+    op: BooleanOp,
+    tol: Tolerance,
+) -> KernelResult<Vec<SolidId>> {
+    if let Some(result) = steinmetz::apply(store, a, b, op, tol)? {
+        return Ok(result);
+    }
+    if let Some(result) = tee::apply(store, a, b, op, tol)? {
+        return Ok(result);
+    }
+    if let Some(result) = miter_cyl::apply(store, a, b, op, tol)? {
+        return Ok(result);
+    }
+    if let Some(result) = round::apply(store, a, b, op, tol)? {
+        return Ok(result);
+    }
+    match orthogonal::apply(store, a, b, op, tol) {
+        Err(KernelError::UnsupportedOperation { .. }) => {
+            match oblique::apply(store, a, b, op, tol) {
+                Err(error @ KernelError::UnsupportedOperation { .. }) => {
+                    freeform::apply(store, a, b, op, tol)?.ok_or(error)
+                }
+                result => result,
+            }
+        }
+        result => result,
+    }
 }
 
 fn check_solid(store: &BRepStore, id: SolidId, tol: Tolerance) -> KernelResult<()> {

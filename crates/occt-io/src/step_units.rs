@@ -79,14 +79,24 @@ pub(crate) fn component<'a>(e: &'a StepEntity, key: &str) -> Option<&'a str> {
     None
 }
 
+const CONFUSION: f64 = 1e-7;
+/// Larger declared uncertainties would make vertex matching meaningless.
+const MAX_TOLERANCE: f64 = 0.1;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Units {
     pub mm: f64,
     pub rad: f64,
+    /// Modelling tolerance in millimetres from the uncertainty measure.
+    pub tol: f64,
 }
 impl Default for Units {
     fn default() -> Self {
-        Self { mm: 1., rad: 1. }
+        Self {
+            mm: 1.,
+            rad: 1.,
+            tol: CONFUSION,
+        }
     }
 }
 
@@ -157,6 +167,30 @@ fn scale(index: &Index<'_>, unit: &StepEntity, length: bool, depth: u8) -> Kerne
     Ok(factor)
 }
 
+/// Declared length uncertainty of a context in millimetres.
+fn uncertainty(index: &Index<'_>, context: &StepEntity, mm: f64) -> KernelResult<f64> {
+    let Some(raw) = component(context, "GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT") else {
+        return Ok(CONFUSION);
+    };
+    let mut tolerance = CONFUSION;
+    for id in parse_ref_list(raw)? {
+        let measure = index
+            .get(&id)
+            .ok_or_else(|| invalid(format!("missing uncertainty #{id}")))?;
+        let args = split_top_level_args(&measure.params);
+        let value = field(&args, 0)?;
+        let Some(value) = value
+            .strip_prefix("LENGTH_MEASURE(")
+            .and_then(|v| v.strip_suffix(')'))
+        else {
+            continue;
+        };
+        let value = parse_f64(value, "uncertainty")? * mm;
+        tolerance = tolerance.max(value.clamp(0.0, MAX_TOLERANCE));
+    }
+    Ok(tolerance)
+}
+
 impl Contexts {
     pub fn resolve(doc: &StepDocument, index: &Index<'_>) -> KernelResult<Self> {
         let mut by_context = HashMap::new();
@@ -188,6 +222,7 @@ impl Contexts {
             if !length {
                 return Err(invalid(format!("missing length unit in context #{}", e.id)));
             }
+            units.tol = uncertainty(index, e, units.mm)?;
             by_context.insert(e.id, units);
         }
         let mut out = Self::default();
@@ -219,7 +254,10 @@ impl Contexts {
                 if index.get(&id).is_some_and(|item| {
                     matches!(
                         item.entity_type.as_str(),
-                        "MANIFOLD_SOLID_BREP" | "BREP_WITH_VOIDS" | "FACETED_BREP"
+                        "MANIFOLD_SOLID_BREP"
+                            | "BREP_WITH_VOIDS"
+                            | "FACETED_BREP"
+                            | "SHELL_BASED_SURFACE_MODEL"
                     )
                 }) && out.solids.insert(id, units).is_some_and(|old| old != units)
                 {
