@@ -50,7 +50,7 @@ fn cube_quads(s: f64) -> [[[f64; 3]; 4]; 6] {
 fn segment_face(store: &mut BRepStore, centre: f64) -> KernelResult<FaceId> {
     let radius = 1.0_f64.hypot(centre);
     let origin = Point3::new(0.0, centre, 0.0);
-    let frame = Ax3::try_from_origin_z_x(origin, Dir3::Z, Dir3::X).unwrap_or(Ax3::default());
+    let frame = Ax3::try_from_origin_z_x(origin, Dir3::Z, Dir3::X).unwrap_or_default();
     let right = (-centre).atan2(1.0);
     let range = ParamRange::try_new(right, PI - right)?;
     let a = store.add_vertex(Point3::new(1.0, 0.0, 0.0), 1e-7);

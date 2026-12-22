@@ -136,7 +136,7 @@ fn disk(store: &mut BRepStore, radius: f64, z: f64, seam: f64, up: bool) -> Kern
     let normal = if up { Dir3::Z } else { Dir3::NEG_Z };
     let x_dir = Dir3::try_from_vec(Point3::new(cos, sin, 0.0) - Point3::ORIGIN).unwrap_or(Dir3::X);
     let origin = Point3::new(0.0, 0.0, z);
-    let frame = Ax3::try_from_origin_z_x(origin, normal, x_dir).unwrap_or(Ax3::default());
+    let frame = Ax3::try_from_origin_z_x(origin, normal, x_dir).unwrap_or_default();
     let vertex = store.add_vertex(origin + x_dir * radius, 1e-7);
     let edge = store.add_edge(Edge {
         start: vertex,
