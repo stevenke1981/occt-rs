@@ -27,20 +27,47 @@ pub fn project_point_on_curve(
     let n = samples.max(8);
 
     let mut best_t = range.start;
-    let mut best_p = curve.point(best_t);
-    let mut best_d2 = best_p.distance_squared(target);
+    let mut best_d2 = curve.point(best_t).distance_squared(target);
 
     for i in 1..=n {
         let t = range.lerp(i as f64 / n as f64);
-        let p = curve.point(t);
-        let d2 = p.distance_squared(target);
+        let d2 = curve.point(t).distance_squared(target);
         if d2 < best_d2 {
             best_t = t;
-            best_p = p;
             best_d2 = d2;
         }
     }
 
+    let mut best = refine_on_curve(curve, target, best_t, tol);
+    // On a closed curve both ends are one point, so the coarse search cannot
+    // tell them apart and the clamped iteration cannot cross: try both.
+    if (best_t == range.start || best_t == range.end)
+        && curve.point(range.start).distance(curve.point(range.end)) <= tol.confusion
+    {
+        let other = if best_t == range.start {
+            range.end
+        } else {
+            range.start
+        };
+        let second = refine_on_curve(curve, target, other, tol);
+        if second.2 < best.2 {
+            best = second;
+        }
+    }
+    Ok(best)
+}
+
+/// Damped Newton refinement of a curve projection starting at `seed`.
+fn refine_on_curve(
+    curve: &dyn Curve3d,
+    target: Point3,
+    seed: f64,
+    tol: Tolerance,
+) -> (f64, Point3, f64) {
+    let range = curve.domain();
+    let mut best_t = seed;
+    let mut best_p = curve.point(seed);
+    let mut best_d2 = best_p.distance_squared(target);
     let mut t = best_t;
     for _ in 0..MAX_NEWTON_ITERS {
         let p = curve.point(t);
@@ -77,7 +104,7 @@ pub fn project_point_on_curve(
                 }
                 accepted = true;
                 if dt <= tol.parametric {
-                    return Ok((best_t, best_p, best_d2.sqrt()));
+                    return (best_t, best_p, best_d2.sqrt());
                 }
                 break;
             }
@@ -88,7 +115,7 @@ pub fn project_point_on_curve(
         }
     }
 
-    Ok((best_t, best_p, best_d2.sqrt()))
+    (best_t, best_p, best_d2.sqrt())
 }
 
 /// Projects `target` onto `surface`, returning `(u, v, closest_point, distance)`.
