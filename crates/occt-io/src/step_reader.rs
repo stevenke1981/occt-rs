@@ -1,74 +1,123 @@
-//! Analytic ISO 10303-21 STEP AP214 B-Rep reader (`MANIFOLD_SOLID_BREP` / `BREP_WITH_VOIDS` → `BRepStore`).
+//! ISO 10303-21 STEP B-Rep reader for AP203, AP214 and AP242: solids, surface models
+//! and assemblies are loaded into a `BRepStore` in millimetres.
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::f64::consts::{FRAC_PI_2, TAU};
 use std::sync::Arc;
 
 use occt_core::{
-    Curve3d, CurveDescriptor, DescriptorCurve, DescriptorSurface, KernelError, KernelResult,
-    ParamRange, RawNurbsCurve3d, RawNurbsSurface, Surface, SurfaceDescriptor, UvRange,
+    Curve3d, CurveDescriptor, DescriptorSurface, KernelError, KernelResult, ParamRange, Surface,
+    SurfaceDescriptor, UvRange,
 };
 use occt_math::{Ax3, Dir3, Point3, Tolerance};
 use occt_topo::{
     BRepStore, Edge, EdgeId, Face, FaceId, Orientation, Oriented, Shell, ShellId, Solid, SolidId,
-    VertexId, Wire, WireId,
+    VertexId, Wire, WireId, validate_solid,
 };
 
+mod args;
 mod attrs;
+mod curves;
+pub(crate) mod lexer;
+mod orient;
+mod shapes;
 mod span;
-use span::cylinder_span;
+mod splines;
+mod surfaces;
 mod tree;
-use crate::step::{StepDocument, StepEntity, parse_step};
+use args::{Args, entity_name, expected_err};
+pub(crate) use args::{
+    parse_f64, parse_f64_list, parse_ref, parse_ref_list, parse_vec3_tuple, split_top_level_args,
+};
+use span::cylinder_span;
+use surfaces::Shape;
+
+use crate::imported::ImportedSurface;
+use crate::step::{StepDocument, StepEntity};
 use crate::step_units::{Contexts, Units, invalid};
+pub use shapes::{StepShapes, read_step_shapes};
 pub use tree::{
     LayerItems, StepAssemblyAttributes, StepMaterial, read_step_assembly,
     read_step_assembly_with_attributes,
 };
 
-/// Parses an analytic ISO 10303-21 STEP AP214 B-Rep solid (`MANIFOLD_SOLID_BREP` or `BREP_WITH_VOIDS`)
-/// directly into a `BRepStore` using descriptor-backed evaluatable curves and surfaces.
+/// Parses one B-Rep solid (`MANIFOLD_SOLID_BREP` or `BREP_WITH_VOIDS`) into `store`.
 pub fn read_step_solid(input: &str, store: &mut BRepStore) -> KernelResult<SolidId> {
-    let doc = parse_step(input)?;
-    if doc.is_assembly() {
+    let doc = lexer::parse_exchange(input)?;
+    if doc.is_assembly() || doc.has_mapped_items() {
         return doc
             .load_solids(store)?
             .into_iter()
             .next()
-            .ok_or_else(no_solids);
+            .ok_or_else(|| no_solids(&doc));
     }
     load_solids(&doc, store, true)?
         .into_iter()
         .next()
-        .ok_or_else(no_solids)
+        .ok_or_else(|| no_solids(&doc))
 }
 
-/// Loads explicit analytic solids or placed assembly occurrences in millimetres.
+/// Loads explicit solids or placed assembly occurrences in millimetres.
 /// On a load error the store may contain entities created before the error.
 pub fn read_step_solids(input: &str, store: &mut BRepStore) -> KernelResult<Vec<SolidId>> {
-    parse_step(input)?.load_solids(store)
+    lexer::parse_exchange(input)?.load_solids(store)
 }
 
-fn no_solids() -> KernelError {
-    KernelError::IoFormatError {
-        format: "STEP",
-        detail: "no MANIFOLD_SOLID_BREP or BREP_WITH_VOIDS entity found".to_owned(),
-    }
+fn no_solids(doc: &StepDocument) -> KernelError {
+    // Name the representation the file does use, so the gap is actionable.
+    let other = doc.entities.iter().find(|e| {
+        matches!(
+            e.entity_type.as_str(),
+            "SHELL_BASED_SURFACE_MODEL"
+                | "TESSELLATED_SOLID"
+                | "TESSELLATED_SHELL"
+                | "CSG_SOLID"
+                | "SWEPT_AREA_SOLID"
+                | "EXTRUDED_AREA_SOLID"
+                | "REVOLVED_AREA_SOLID"
+                | "SOLID_REPLICA"
+                | "GEOMETRIC_CURVE_SET"
+                | "GEOMETRIC_SET"
+                | "EDGE_BASED_WIREFRAME_MODEL"
+        )
+    });
+    let hint = match other {
+        Some(e) if e.entity_type == "SHELL_BASED_SURFACE_MODEL" => {
+            format!("; #{} is a surface model, use read_step_shapes", e.id)
+        }
+        Some(e) => format!("; unsupported entity {} (#{})", entity_name(e), e.id),
+        None => String::new(),
+    };
+    invalid(format!(
+        "no MANIFOLD_SOLID_BREP or BREP_WITH_VOIDS entity found{hint}"
+    ))
 }
 
 impl StepDocument {
     /// As [`read_step_solids`], reusing a parsed document.
     pub fn load_solids(&self, store: &mut BRepStore) -> KernelResult<Vec<SolidId>> {
-        if self.is_assembly() {
+        let solids = if self.is_assembly() {
             let asm = self.load_assembly(store)?;
             let (_, placed) = asm.build_compound(store)?;
-            return Ok(placed.into_iter().map(|part| part.solid).collect());
-        }
-        let solids = load_solids(self, store, false)?;
+            placed.into_iter().map(|part| part.solid).collect()
+        } else if self.has_mapped_items() {
+            shapes::mapped_solids(self, store)?
+        } else {
+            load_solids(self, store, false)?
+        };
         if solids.is_empty() {
-            return Err(no_solids());
+            return Err(no_solids(self));
         }
         Ok(solids)
     }
+}
+
+fn is_solid(e: &StepEntity) -> bool {
+    matches!(
+        e.entity_type.as_str(),
+        "MANIFOLD_SOLID_BREP" | "BREP_WITH_VOIDS"
+    )
 }
 
 fn load_solids(
@@ -78,15 +127,10 @@ fn load_solids(
 ) -> KernelResult<Vec<SolidId>> {
     let mut loader = StepLoader::new(doc)?;
     let mut solids = Vec::new();
-    for ent in &doc.entities {
-        if matches!(
-            ent.entity_type.as_str(),
-            "MANIFOLD_SOLID_BREP" | "BREP_WITH_VOIDS"
-        ) {
-            solids.push(loader.load_solid(ent, store)?);
-            if first_only {
-                break;
-            }
+    for ent in doc.entities.iter().filter(|e| is_solid(e)) {
+        solids.push(loader.load_solid(ent, store)?);
+        if first_only {
+            break;
         }
     }
     Ok(solids)
@@ -99,9 +143,12 @@ struct StepLoader<'a> {
     vertices: HashMap<u64, VertexId>,
     edges: HashMap<u64, EdgeId>,
     legacy_bounds: bool,
+    /// Written by occt-rs: analytic faces keep the historical parameter domains.
+    native: bool,
     wires: HashMap<(u64, bool), WireId>,
     faces: HashMap<u64, FaceId>,
     shells: HashMap<u64, ShellId>,
+    extent: OnceCell<f64>,
 }
 
 impl<'a> StepLoader<'a> {
@@ -113,6 +160,7 @@ impl<'a> StepLoader<'a> {
         if entities.len() != doc.entities.len() {
             return Err(invalid("duplicate STEP entity number"));
         }
+        let native = doc.header_description.contains("occt-rs");
         Ok(Self {
             contexts: Contexts::resolve(doc, &entities)?,
             units: Units::default(),
@@ -121,14 +169,16 @@ impl<'a> StepLoader<'a> {
             edges: HashMap::new(),
             // Older occt-rs files wrote every bound as forward even when the
             // stored loop was relative to a reversed surface.
-            legacy_bounds: doc.header_description.contains("occt-rs")
+            legacy_bounds: native
                 && !doc.entities.iter().any(|e| {
                     matches!(e.entity_type.as_str(), "FACE_BOUND" | "FACE_OUTER_BOUND")
                         && e.params.ends_with(".F.")
                 }),
+            native,
             wires: HashMap::new(),
             faces: HashMap::new(),
             shells: HashMap::new(),
+            extent: OnceCell::new(),
         })
     }
     fn use_units(&mut self, units: Units) {
@@ -138,6 +188,7 @@ impl<'a> StepLoader<'a> {
             self.wires.clear();
             self.faces.clear();
             self.shells.clear();
+            self.extent = OnceCell::new();
             self.units = units;
         }
     }
@@ -145,45 +196,64 @@ impl<'a> StepLoader<'a> {
         self.faces.iter().map(|(&k, &v)| (k, v))
     }
 
-    fn load_solid(&mut self, solid: &StepEntity, store: &mut BRepStore) -> KernelResult<SolidId> {
+    /// Generous bound on model coordinates for otherwise unbounded parameters.
+    fn extent(&self) -> f64 {
+        *self.extent.get_or_init(|| {
+            let largest = self
+                .entities
+                .values()
+                .filter(|e| e.entity_type == "CARTESIAN_POINT")
+                .filter_map(|e| parse_vec3_tuple(&e.params).ok())
+                .flatten()
+                .fold(0.0_f64, |a, x| a.max(x.abs()));
+            (4.0 * largest * self.units.mm).clamp(1.0, 1e12)
+        })
+    }
+
+    fn use_solid_units(&mut self, id: u64) {
         self.use_units(
             self.contexts
                 .solids
-                .get(&solid.id)
+                .get(&id)
                 .copied()
                 .or(self.contexts.fallback)
                 .unwrap_or_default(),
         );
-        let args = split_top_level_args(&solid.params);
-        let outer_ref = parse_ref(args.get(1).copied().unwrap_or(""))?;
-        let outer_shell = self.load_shell(outer_ref, store)?;
+    }
+
+    fn load_solid(&mut self, solid: &StepEntity, store: &mut BRepStore) -> KernelResult<SolidId> {
+        self.use_solid_units(solid.id);
+        let args = Args::of(solid);
+        let outer_shell = self.load_shell(args.id_at(1)?, store, 0)?;
         let mut inner_shells = Vec::new();
-        if let Some(void_list) = args
-            .get(2)
-            .filter(|_| solid.entity_type == "BREP_WITH_VOIDS")
-        {
-            for r in parse_ref_list(void_list)? {
+        if solid.entity_type == "BREP_WITH_VOIDS" {
+            for mut r in args.ids(2)? {
+                // occt-rs files store void faces already pointing into the cavity
+                // and still flag the shell reversed.
                 let ent = self.entity(r)?;
-                if ent.entity_type == "ORIENTED_CLOSED_SHELL" {
-                    let o_args = split_top_level_args(&ent.params);
-                    let shell_ref = parse_ref(o_args.get(2).copied().unwrap_or(""))?;
-                    inner_shells.push(self.load_shell(shell_ref, store)?);
-                } else {
-                    inner_shells.push(self.load_shell(r, store)?);
+                if self.native && ent.entity_type == "ORIENTED_CLOSED_SHELL" {
+                    r = Args::of(ent).id_at(2)?;
                 }
+                inner_shells.push(self.load_shell(r, store, 0)?);
             }
         }
-        Ok(store.add_solid(Solid::new(outer_shell, inner_shells)))
+        let solid_id = store.add_solid(Solid::new(outer_shell, inner_shells));
+        if !self.native {
+            let open = validate_solid(store, solid_id)?.open_edges;
+            if open > 0 {
+                return Err(KernelError::InvalidTopology {
+                    detail: format!("STEP solid #{} is not closed: {open} free edges", solid.id),
+                });
+            }
+        }
+        Ok(solid_id)
     }
 
     fn entity(&self, id: u64) -> KernelResult<&'a StepEntity> {
         self.entities
             .get(&id)
             .copied()
-            .ok_or_else(|| KernelError::IoFormatError {
-                format: "STEP",
-                detail: format!("unresolved entity reference #{id}"),
-            })
+            .ok_or_else(|| invalid(format!("unresolved entity reference #{id}")))
     }
 
     fn load_point(&self, id: u64) -> KernelResult<Point3> {
@@ -209,10 +279,8 @@ impl<'a> StepLoader<'a> {
             return Err(expected_err("DIRECTION", &ent.entity_type, id));
         }
         let t = parse_vec3_tuple(&ent.params)?;
-        Dir3::try_new(t[0], t[1], t[2]).ok_or_else(|| KernelError::IoFormatError {
-            format: "STEP",
-            detail: format!("zero-length DIRECTION #{id}"),
-        })
+        Dir3::try_new(t[0], t[1], t[2])
+            .ok_or_else(|| invalid(format!("zero-length DIRECTION #{id}")))
     }
 
     fn load_axis2(&self, id: u64) -> KernelResult<Ax3> {
@@ -249,9 +317,8 @@ impl<'a> StepLoader<'a> {
         if ent.entity_type != "VERTEX_POINT" {
             return Err(expected_err("VERTEX_POINT", &ent.entity_type, id));
         }
-        let args = split_top_level_args(&ent.params);
-        let pt = self.load_point(parse_ref(args.get(1).copied().unwrap_or(""))?)?;
-        let vid = store.add_vertex(pt, Tolerance::STANDARD.confusion);
+        let pt = self.load_point(Args::of(ent).id_at(1)?)?;
+        let vid = store.add_vertex(pt, self.units.tol);
         self.vertices.insert(id, vid);
         Ok(vid)
     }
@@ -264,143 +331,78 @@ impl<'a> StepLoader<'a> {
         if ent.entity_type != "EDGE_CURVE" {
             return Err(expected_err("EDGE_CURVE", &ent.entity_type, id));
         }
-        let args = split_top_level_args(&ent.params);
-        let v_start = self.load_vertex(parse_ref(args.get(1).copied().unwrap_or(""))?, store)?;
-        let v_end = self.load_vertex(parse_ref(args.get(2).copied().unwrap_or(""))?, store)?;
-        let geom_ref = parse_ref(args.get(3).copied().unwrap_or(""))?;
-        // OCCT normally wraps the spatial curve with one or more surface
-        // pcurves. Our edges use only the explicit 3D geometry (second field).
-        let geom = self.entity(geom_ref)?;
-        let geom_ref = match geom.entity_type.as_str() {
-            "SURFACE_CURVE" | "SEAM_CURVE" => {
-                let fields = split_top_level_args(&geom.params);
-                parse_ref(fields.get(1).copied().unwrap_or(""))?
-            }
-            _ => geom_ref,
-        };
-        let same_sense = args.get(4).is_none_or(|s| parse_bool(s));
+        let args = Args::of(ent);
+        let (first, last) = (args.id_at(1)?, args.id_at(2)?);
+        let v_start = self.load_vertex(first, store)?;
+        let v_end = self.load_vertex(last, store)?;
         let p_start = store.vertex(v_start)?.point;
         let p_end = store.vertex(v_end)?.point;
-
-        let (curve, range): (Arc<dyn Curve3d>, ParamRange) = if let Some(mut nurbs) =
-            crate::step_nurbs::try_parse_nurbs_curve(self.entity(geom_ref)?, &self.entities)?
-        {
-            for p in &mut nurbs.control_points {
-                *p = occt_math::Trsf::uniform_scale(self.units.mm).apply_point(*p);
-            }
-            let c = RawNurbsCurve3d::try_new(nurbs)?;
-            let r = c.domain();
-            (Arc::new(c), r)
-        } else {
-            let (desc, r) = self.load_edge_curve_geom(geom_ref, p_start, p_end, same_sense)?;
-            (Arc::new(DescriptorCurve::new(desc, r)), r)
-        };
+        // Only the 3D curve of SURFACE_CURVE / SEAM_CURVE is used.
+        let (curve, range): (Arc<dyn Curve3d>, ParamRange) =
+            self.edge_geometry(args.id_at(3)?, p_start, p_end, args.flag(4), first == last)?;
+        let gap = curve
+            .point(range.start)
+            .distance(p_start)
+            .max(curve.point(range.end).distance(p_end));
+        if gap.is_nan() || gap > (1000.0 * self.units.tol).max(1e-3) {
+            return Err(invalid(format!(
+                "vertices of edge #{id} are {gap:.3e} mm off its curve"
+            )));
+        }
         let eid = store.add_edge(Edge {
             start: v_start,
             end: v_end,
             curve: Some(curve),
             range,
-            tolerance: Tolerance::STANDARD.confusion,
+            tolerance: self.units.tol.max(gap),
             is_degenerated: false,
         });
         self.edges.insert(id, eid);
         Ok(eid)
     }
 
-    fn load_edge_curve_geom(
-        &self,
-        id: u64,
-        p_start: Point3,
-        p_end: Point3,
-        same_sense: bool,
-    ) -> KernelResult<(CurveDescriptor, ParamRange)> {
-        let ent = self.entity(id)?;
-        let args = split_top_level_args(&ent.params);
-        match ent.entity_type.as_str() {
-            "LINE" => {
-                let origin = self.load_point(parse_ref(args.get(1).copied().unwrap_or(""))?)?;
-                let vec_ent = self.entity(parse_ref(args.get(2).copied().unwrap_or(""))?)?;
-                let v_args = split_top_level_args(&vec_ent.params);
-                let mut dir = self.load_dir(parse_ref(v_args.get(1).copied().unwrap_or(""))?)?;
-                let mut t0 = (p_start - origin).dot(dir.as_vec());
-                let mut t1 = (p_end - origin).dot(dir.as_vec());
-                if t1 < t0 {
-                    dir = -dir;
-                    t0 = (p_start - origin).dot(dir.as_vec());
-                    t1 = (p_end - origin).dot(dir.as_vec());
-                }
-                Ok((
-                    CurveDescriptor::Line { origin, dir },
-                    ParamRange::try_new(t0, t1)?,
-                ))
-            }
-            "CIRCLE" => {
-                let mut frame = self.load_axis2(parse_ref(args.get(1).copied().unwrap_or(""))?)?;
-                if !same_sense {
-                    frame.y_dir = -frame.y_dir;
-                    frame.z_dir = -frame.z_dir;
-                }
-                let radius =
-                    parse_f64(args.get(2).copied().unwrap_or(""), "CIRCLE radius")? * self.units.mm;
-                let range = conic_param_range(&frame, p_start, p_end, radius, radius)?;
-                Ok((CurveDescriptor::Circle { frame, radius }, range))
-            }
-            "ELLIPSE" => {
-                let mut frame = self.load_axis2(parse_ref(args.get(1).copied().unwrap_or(""))?)?;
-                if !same_sense {
-                    frame.y_dir = -frame.y_dir;
-                    frame.z_dir = -frame.z_dir;
-                }
-                let major =
-                    parse_f64(args.get(2).copied().unwrap_or(""), "ELLIPSE major")? * self.units.mm;
-                let minor =
-                    parse_f64(args.get(3).copied().unwrap_or(""), "ELLIPSE minor")? * self.units.mm;
-                let range = conic_param_range(&frame, p_start, p_end, major, minor)?;
-                Ok((
-                    CurveDescriptor::Ellipse {
-                        frame,
-                        major_radius: major,
-                        minor_radius: minor,
-                    },
-                    range,
-                ))
-            }
-            other => Err(KernelError::UnsupportedOperation {
-                detail: format!("unsupported STEP edge curve entity '{other}' (#{id})"),
-            }),
-        }
-    }
-
-    fn load_edge_loop(
+    fn load_loop(
         &mut self,
         id: u64,
         reverse: bool,
         store: &mut BRepStore,
-    ) -> KernelResult<WireId> {
-        if let Some(&wid) = self.wires.get(&(id, reverse)) {
-            return Ok(wid);
-        }
+    ) -> KernelResult<(WireId, bool)> {
         let ent = self.entity(id)?;
-        if ent.entity_type != "EDGE_LOOP" {
-            return Err(expected_err("EDGE_LOOP", &ent.entity_type, id));
+        let vertex_only = ent.entity_type == "VERTEX_LOOP";
+        if let Some(&wid) = self.wires.get(&(id, reverse)) {
+            return Ok((wid, vertex_only));
         }
-        let args = split_top_level_args(&ent.params);
-        let refs = parse_ref_list(args.get(1).copied().unwrap_or(""))?;
-        let mut edges = Vec::with_capacity(refs.len());
-        for r in refs {
-            let oe = self.entity(r)?;
-            if oe.entity_type != "ORIENTED_EDGE" {
-                return Err(expected_err("ORIENTED_EDGE", &oe.entity_type, r));
+        let args = Args::of(ent);
+        let mut edges = Vec::new();
+        if vertex_only {
+            // A pole or apex: a degenerate edge keeps the vertex in the face.
+            let vertex = self.load_vertex(args.id_at(1)?, store)?;
+            let edge = store.add_edge(Edge {
+                start: vertex,
+                end: vertex,
+                curve: None,
+                range: ParamRange::try_new(0.0, 0.0)?,
+                tolerance: self.units.tol,
+                is_degenerated: true,
+            });
+            edges.push(Oriented::forward(edge));
+        } else if ent.entity_type == "EDGE_LOOP" {
+            for r in args.ids(1)? {
+                let oe = self.entity(r)?;
+                if oe.entity_type != "ORIENTED_EDGE" {
+                    return Err(expected_err("ORIENTED_EDGE", &oe.entity_type, r));
+                }
+                let oriented = Args::of(oe);
+                let orient = if oriented.flag(4) {
+                    Orientation::Forward
+                } else {
+                    Orientation::Reversed
+                };
+                let eid = self.load_edge(oriented.id_at(3)?, store)?;
+                edges.push(Oriented::new(eid, orient));
             }
-            let o_args = split_top_level_args(&oe.params);
-            let ec_ref = parse_ref(o_args.get(3).copied().unwrap_or(""))?;
-            let orient = if o_args.get(4).is_none_or(|s| parse_bool(s)) {
-                Orientation::Forward
-            } else {
-                Orientation::Reversed
-            };
-            let eid = self.load_edge(ec_ref, store)?;
-            edges.push(Oriented::new(eid, orient));
+        } else {
+            return Err(expected_err("EDGE_LOOP", &entity_name(ent), id));
         }
         if reverse {
             edges.reverse();
@@ -408,96 +410,92 @@ impl<'a> StepLoader<'a> {
                 edge.orientation = edge.orientation.flip();
             }
         }
+        let count = edges.len();
+        for i in 0..count {
+            let (a, b) = (edges[i], edges[(i + 1) % count]);
+            let end = store.edge(a.id)?.oriented_end(a.orientation);
+            if end != store.edge(b.id)?.oriented_start(b.orientation) {
+                return Err(invalid(format!("loop #{id} is not closed")));
+            }
+        }
+        if count == 0 {
+            return Err(invalid(format!("loop #{id} has no edges")));
+        }
         let wid = store.add_wire(Wire::new(edges, true));
         self.wires.insert((id, reverse), wid);
-        Ok(wid)
+        Ok((wid, vertex_only))
     }
 
-    fn load_surface_desc(&self, id: u64) -> KernelResult<SurfaceDescriptor> {
-        let ent = self.entity(id)?;
-        let args = split_top_level_args(&ent.params);
-        let frame = self.load_axis2(parse_ref(args.get(1).copied().unwrap_or(""))?)?;
-        match ent.entity_type.as_str() {
-            "PLANE" => Ok(SurfaceDescriptor::Plane { frame }),
-            "CYLINDRICAL_SURFACE" => Ok(SurfaceDescriptor::Cylinder {
-                frame,
-                radius: parse_f64(args.get(2).copied().unwrap_or(""), "CYLINDER radius")?
-                    * self.units.mm,
-            }),
-            "CONICAL_SURFACE" => Ok(SurfaceDescriptor::Cone {
-                frame,
-                ref_radius: parse_f64(args.get(2).copied().unwrap_or(""), "CONE ref_radius")?
-                    * self.units.mm,
-                semi_angle: parse_f64(args.get(3).copied().unwrap_or(""), "CONE semi_angle")?
-                    * self.units.rad,
-            }),
-            "SPHERICAL_SURFACE" => Ok(SurfaceDescriptor::Sphere {
-                frame,
-                radius: parse_f64(args.get(2).copied().unwrap_or(""), "SPHERE radius")?
-                    * self.units.mm,
-            }),
-            "TOROIDAL_SURFACE" => Ok(SurfaceDescriptor::Torus {
-                frame,
-                major_radius: parse_f64(args.get(2).copied().unwrap_or(""), "TORUS major")?
-                    * self.units.mm,
-                minor_radius: parse_f64(args.get(3).copied().unwrap_or(""), "TORUS minor")?
-                    * self.units.mm,
-            }),
-            other => Err(KernelError::UnsupportedOperation {
-                detail: format!("unsupported STEP surface entity '{other}' (#{id})"),
-            }),
-        }
-    }
-
-    fn load_face(&mut self, id: u64, store: &mut BRepStore) -> KernelResult<FaceId> {
+    /// Loads a face and the orientation a wrapping `ORIENTED_FACE` gives it.
+    fn load_face(
+        &mut self,
+        id: u64,
+        store: &mut BRepStore,
+        depth: u8,
+    ) -> KernelResult<Oriented<Face>> {
         if let Some(&fid) = self.faces.get(&id) {
-            return Ok(fid);
+            return Ok(Oriented::forward(fid));
         }
         let ent = self.entity(id)?;
-        if ent.entity_type != "ADVANCED_FACE" {
-            return Err(expected_err("ADVANCED_FACE", &ent.entity_type, id));
+        let args = Args::of(ent);
+        if ent.entity_type == "ORIENTED_FACE" && depth < curves::MAX_NESTING {
+            let face = self.load_face(args.id_at(2)?, store, depth + 1)?;
+            return Ok(if args.flag(3) { face } else { face.flipped() });
         }
-        let args = split_top_level_args(&ent.params);
-        let bound_refs = parse_ref_list(args.get(1).copied().unwrap_or(""))?;
-        let surf_ref = parse_ref(args.get(2).copied().unwrap_or(""))?;
-        let same_sense = args.get(3).is_none_or(|s| parse_bool(s));
+        if !matches!(ent.entity_type.as_str(), "ADVANCED_FACE" | "FACE_SURFACE") {
+            return Err(expected_err("ADVANCED_FACE", &entity_name(ent), id));
+        }
+        let bound_refs = args.ids(1)?;
+        let surf_ref = args.id_at(2)?;
+        let same_sense = args.flag(3);
 
         let mut outer_wire = None;
-        let mut inner_wires = Vec::new();
+        let mut others = Vec::new();
         for br in bound_refs {
-            let b_ent = self.entity(br)?;
-            let b_args = split_top_level_args(&b_ent.params);
-            let loop_ref = parse_ref(b_args.get(1).copied().unwrap_or(""))?;
+            let bound = Args::of(self.entity(br)?);
             // STEP bounds orient the loop relative to the face. Our validator
             // composes the face orientation later, so factor that out here.
-            let bound_sense = b_args.get(2).is_none_or(|s| parse_bool(s));
-            let reverse = !self.legacy_bounds && bound_sense != same_sense;
-            let wid = self.load_edge_loop(loop_ref, reverse, store)?;
-            if b_ent.entity_type == "FACE_OUTER_BOUND" && outer_wire.is_none() {
+            let reverse = !self.legacy_bounds && bound.flag(2) != same_sense;
+            let (wid, vertex_only) = self.load_loop(bound.id_at(1)?, reverse, store)?;
+            if self.entity(br)?.entity_type == "FACE_OUTER_BOUND"
+                && outer_wire.is_none()
+                && !vertex_only
+            {
                 outer_wire = Some(wid);
             } else {
-                inner_wires.push(wid);
+                others.push((wid, vertex_only));
             }
         }
-        let outer_wire = outer_wire
-            .or_else(|| (!inner_wires.is_empty()).then(|| inner_wires.remove(0)))
-            .ok_or_else(|| KernelError::IoFormatError {
-                format: "STEP",
-                detail: format!("ADVANCED_FACE #{id} has no face bounds"),
-            })?;
-
-        let surf: Arc<dyn Surface> = if let Some(mut nurbs) =
-            crate::step_nurbs::try_parse_nurbs_surface(self.entity(surf_ref)?, &self.entities)?
-        {
-            for p in nurbs.control_grid.iter_mut().flatten() {
-                *p = occt_math::Trsf::uniform_scale(self.units.mm).apply_point(*p);
+        let mut inner_wires = others;
+        let outer_wire = match outer_wire {
+            Some(wire) => wire,
+            None if inner_wires.is_empty() => {
+                return Err(invalid(format!("face #{id} has no face bounds")));
             }
-            Arc::new(RawNurbsSurface::try_new(nurbs)?)
-        } else {
-            let desc = self.load_surface_desc(surf_ref)?;
-            let domain = infer_surface_uv(store, desc, outer_wire, &inner_wires)?;
-            Arc::new(DescriptorSurface::new(desc, domain))
+            None => {
+                let at = inner_wires.iter().position(|w| !w.1).unwrap_or(0);
+                inner_wires.remove(at).0
+            }
         };
+        let inner_wires: Vec<WireId> = inner_wires.into_iter().map(|w| w.0).collect();
+
+        let loaded = self.surface(surf_ref, 0)?;
+        let trim = loaded.trim;
+        let imported = !self.native || matches!(loaded.shape, Shape::Free(_));
+        let mut surf: Arc<dyn Surface> = match loaded.shape {
+            Shape::Free(surface) => surface,
+            Shape::Analytic(desc) => {
+                let domain = match infer_surface_uv(store, desc, outer_wire, &inner_wires) {
+                    Ok(domain) => domain,
+                    Err(_) if imported => trim.natural,
+                    Err(error) => return Err(error),
+                };
+                Arc::new(DescriptorSurface::new(desc, domain))
+            }
+        };
+        if imported {
+            surf = Arc::new(ImportedSurface::new(surf, trim));
+        }
         let fid = store.add_face(Face {
             surface: surf,
             outer_wire,
@@ -507,52 +505,53 @@ impl<'a> StepLoader<'a> {
             } else {
                 Orientation::Reversed
             },
-            tolerance: Tolerance::STANDARD.confusion,
+            tolerance: self.units.tol,
         });
         self.faces.insert(id, fid);
-        Ok(fid)
+        Ok(Oriented::forward(fid))
     }
 
-    fn load_shell(&mut self, id: u64, store: &mut BRepStore) -> KernelResult<ShellId> {
+    fn load_shell(&mut self, id: u64, store: &mut BRepStore, depth: u8) -> KernelResult<ShellId> {
         if let Some(&sid) = self.shells.get(&id) {
             return Ok(sid);
         }
         let ent = self.entity(id)?;
-        let is_closed = match ent.entity_type.as_str() {
-            "CLOSED_SHELL" => true,
-            "OPEN_SHELL" => false,
+        let args = Args::of(ent);
+        let sid = match ent.entity_type.as_str() {
+            "ORIENTED_CLOSED_SHELL" | "ORIENTED_OPEN_SHELL" if depth < curves::MAX_NESTING => {
+                let base = self.load_shell(args.id_at(2)?, store, depth + 1)?;
+                if args.flag(3) {
+                    base
+                } else {
+                    let shell = store.shell(base)?;
+                    let closed = shell.is_closed;
+                    let faces = shell.faces.iter().map(|f| f.flipped()).collect();
+                    store.add_shell(Shell::new(faces, closed))
+                }
+            }
+            kind @ ("CLOSED_SHELL" | "OPEN_SHELL") => {
+                let face_refs = args.ids(1)?;
+                if face_refs.is_empty() {
+                    return Err(invalid(format!("shell #{id} has no faces")));
+                }
+                let mut faces = Vec::with_capacity(face_refs.len());
+                for fr in face_refs {
+                    faces.push(self.load_face(fr, store, 0)?);
+                }
+                if !self.native {
+                    for (old, new) in orient::repair_loops(store, &mut faces)? {
+                        for face in self.faces.values_mut().filter(|f| **f == old) {
+                            *face = new;
+                        }
+                    }
+                }
+                store.add_shell(Shell::new(faces, kind == "CLOSED_SHELL"))
+            }
             other => return Err(expected_err("CLOSED_SHELL", other, id)),
         };
-        let args = split_top_level_args(&ent.params);
-        let face_refs = parse_ref_list(args.get(1).copied().unwrap_or(""))?;
-        let mut faces = Vec::with_capacity(face_refs.len());
-        for fr in face_refs {
-            faces.push(Oriented::forward(self.load_face(fr, store)?));
-        }
-        let sid = store.add_shell(Shell::new(faces, is_closed));
         self.shells.insert(id, sid);
         Ok(sid)
     }
-}
-
-fn conic_param_range(
-    frame: &Ax3,
-    p_start: Point3,
-    p_end: Point3,
-    major: f64,
-    minor: f64,
-) -> KernelResult<ParamRange> {
-    let (x0, y0, _) = frame.to_local_coords(p_start);
-    let a0 = (y0 / minor).atan2(x0 / major);
-    if p_start.is_equal(p_end, Tolerance::STANDARD) {
-        return ParamRange::try_new(a0, a0 + TAU);
-    }
-    let (x1, y1, _) = frame.to_local_coords(p_end);
-    let mut a1 = (y1 / minor).atan2(x1 / major);
-    if a1 <= a0 {
-        a1 += TAU;
-    }
-    ParamRange::try_new(a0, a1)
 }
 
 fn infer_surface_uv(
@@ -649,139 +648,5 @@ fn infer_surface_uv(
         _ => Err(KernelError::UnsupportedOperation {
             detail: "unsupported surface descriptor during STEP UV inference".to_owned(),
         }),
-    }
-}
-
-pub(crate) fn split_top_level_args(s: &str) -> Vec<&str> {
-    let mut out = Vec::new();
-    let mut depth = 0usize;
-    let mut in_quote = false;
-    let mut start = 0usize;
-    for (i, ch) in s.char_indices() {
-        match ch {
-            '\'' => in_quote = !in_quote,
-            '(' if !in_quote => depth += 1,
-            ')' if !in_quote => depth = depth.saturating_sub(1),
-            ',' if !in_quote && depth == 0 => {
-                out.push(s[start..i].trim());
-                start = i + 1;
-            }
-            _ => {}
-        }
-    }
-    let tail = s[start..].trim();
-    if !tail.is_empty() {
-        out.push(tail);
-    }
-    out
-}
-
-pub(crate) fn parse_ref(s: &str) -> KernelResult<u64> {
-    let t = s.trim();
-    let num = t
-        .strip_prefix('#')
-        .ok_or_else(|| KernelError::IoFormatError {
-            format: "STEP",
-            detail: format!("expected entity ref '#id', got '{t}'"),
-        })?;
-    num.trim()
-        .parse::<u64>()
-        .map_err(|_| KernelError::IoFormatError {
-            format: "STEP",
-            detail: format!("invalid entity ref '{t}'"),
-        })
-}
-
-pub(crate) fn parse_ref_list(s: &str) -> KernelResult<Vec<u64>> {
-    let t = s.trim();
-    let inner = t
-        .strip_prefix('(')
-        .and_then(|r| r.strip_suffix(')'))
-        .ok_or_else(|| KernelError::IoFormatError {
-            format: "STEP",
-            detail: format!("expected reference list '(...)', got '{t}'"),
-        })?;
-    if inner.trim().is_empty() {
-        return Ok(Vec::new());
-    }
-    inner.split(',').map(parse_ref).collect()
-}
-
-pub(crate) fn parse_vec3_tuple(params: &str) -> KernelResult<[f64; 3]> {
-    // Anonymous placement points and directions dominate assembly imports.
-    // Named items still need the quote-aware parser (names can contain commas).
-    let tuple = if let Some(rest) = params.strip_prefix("'',") {
-        rest.trim()
-    } else {
-        split_top_level_args(params)
-            .get(1)
-            .copied()
-            .ok_or_else(|| KernelError::IoFormatError {
-                format: "STEP",
-                detail: format!("missing coordinate tuple in '{params}'"),
-            })?
-    };
-    let invalid_tuple = || KernelError::IoFormatError {
-        format: "STEP",
-        detail: format!("expected 3 finite coordinates in '{tuple}'"),
-    };
-    let inner = tuple
-        .strip_prefix('(')
-        .and_then(|s| s.strip_suffix(')'))
-        .ok_or_else(invalid_tuple)?;
-    let mut fields = inner.split(',');
-    let mut values = [0.; 3];
-    for v in &mut values {
-        *v = parse_f64(fields.next().ok_or_else(invalid_tuple)?, "STEP float list")?;
-    }
-    if fields.next().is_some() {
-        return Err(invalid_tuple());
-    }
-    Ok(values)
-}
-
-pub(crate) fn parse_f64_list(s: &str) -> KernelResult<Vec<f64>> {
-    let t = s.trim();
-    let inner = t
-        .strip_prefix('(')
-        .and_then(|r| r.strip_suffix(')'))
-        .ok_or_else(|| KernelError::IoFormatError {
-            format: "STEP",
-            detail: format!("expected numeric list '(...)', got '{t}'"),
-        })?;
-    if inner.trim().is_empty() {
-        return Ok(Vec::new());
-    }
-    inner
-        .split(',')
-        .map(|tok| parse_f64(tok, "STEP float list"))
-        .collect()
-}
-
-pub(crate) fn parse_f64(s: &str, ctx: &str) -> KernelResult<f64> {
-    let v = s
-        .trim()
-        .parse::<f64>()
-        .map_err(|_| KernelError::IoFormatError {
-            format: "STEP",
-            detail: format!("invalid float '{s}' in {ctx}"),
-        })?;
-    if !v.is_finite() {
-        return Err(KernelError::IoFormatError {
-            format: "STEP",
-            detail: format!("non-finite float in {ctx}"),
-        });
-    }
-    Ok(v)
-}
-
-fn parse_bool(s: &str) -> bool {
-    matches!(s.trim(), ".T." | "T" | "true")
-}
-
-fn expected_err(expected: &str, actual: &str, id: u64) -> KernelError {
-    KernelError::IoFormatError {
-        format: "STEP",
-        detail: format!("expected {expected} for #{id}, got {actual}"),
     }
 }

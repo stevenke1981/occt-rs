@@ -5,6 +5,7 @@
 
 pub mod descriptors;
 pub mod nurbs_data;
+pub mod trim_domain;
 pub mod uv_polygon;
 
 pub use descriptors::{
@@ -15,6 +16,7 @@ pub use nurbs_data::{
     NurbsCurveData, NurbsSurfaceData, RawNurbsCurve3d, RawNurbsSurface, decode_knot_multiplicities,
     encode_knot_multiplicities, eval_basis_ders, find_knot_span, validate_nurbs_knots,
 };
+pub use trim_domain::TrimDomain;
 
 use occt_math::{BBox3, Dir3, Point2, Point3, Tolerance, Vec2, Vec3};
 use std::fmt;
@@ -379,6 +381,14 @@ pub trait Surface: fmt::Debug + Send + Sync {
     }
     /// Optional rational NURBS surface data for STEP AP214 export and affine transforms.
     fn nurbs_surface_data(&self) -> Option<NurbsSurfaceData> {
+        None
+    }
+    /// `Some` for faces whose wires, not `domain()`, bound the material.
+    fn trim_domain(&self) -> Option<TrimDomain> {
+        None
+    }
+    /// Parameters of a point on (or nearest to) the surface, for trimmed surfaces.
+    fn parameters_of(&self, _point: Point3, _hint: Option<(f64, f64)>) -> Option<(f64, f64)> {
         None
     }
 }

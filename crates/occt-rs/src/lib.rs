@@ -158,7 +158,9 @@ pub fn tessellate_solid(
     let grid = tessellate_grid(store, solid_id, params);
     let closed =
         |m: &TriangleMesh| occt_mesh::analyze_mesh_quality(m, Tolerance::STANDARD).is_watertight;
-    if matches!(&grid, Ok(m) if closed(m) && !has_trimmed_quadric(store, solid_id)?)
+    // Imported faces are already meshed from their wires, not their rectangles.
+    let imported = occt_io::has_imported_faces(store, solid_id)?;
+    if matches!(&grid, Ok(m) if closed(m) && (imported || !has_trimmed_quadric(store, solid_id)?))
         || matches!(grid, Err(occt_core::KernelError::InvalidParameter { .. }))
     {
         return grid;
@@ -257,6 +259,30 @@ fn tessellate_grid(
             detail: "require 1 <= min_subdivisions <= max_subdivisions".into(),
         });
     }
+    // Imported faces are bounded by their wires, not by a parameter rectangle. The
+    // structured result is kept for imported rim solids only when it closes them.
+    if occt_io::is_imported_rim_solid(store, solid_id)? {
+        let closed = |mesh: &TriangleMesh| {
+            occt_mesh::analyze_mesh_quality(mesh, Tolerance::STANDARD).is_watertight
+        };
+        match tessellate_structured(store, solid_id, params) {
+            Ok(mesh) if closed(&mesh) => return Ok(mesh),
+            Err(error @ occt_core::KernelError::InvalidParameter { .. }) => return Err(error),
+            _ => {}
+        }
+    }
+    if let Some(mesh) = occt_io::tessellate_trimmed_solid(store, solid_id, params)? {
+        return Ok(mesh);
+    }
+    tessellate_structured(store, solid_id, params)
+}
+
+/// Grid tessellation of faces whose parameter rectangle is the face.
+fn tessellate_structured(
+    store: &BRepStore,
+    solid_id: SolidId,
+    params: TessellationParams,
+) -> KernelResult<TriangleMesh> {
     if let Some(mesh) = occt_bo::tessellate_height_field(store, solid_id, params)? {
         return Ok(mesh);
     }

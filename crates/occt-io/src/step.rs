@@ -295,6 +295,12 @@ pub fn parse_step(input: &str) -> KernelResult<StepDocument> {
             let Some(close_paren) = rhs.rfind(')') else {
                 continue;
             };
+            if close_paren < open_paren {
+                return Err(KernelError::IoFormatError {
+                    format: "STEP",
+                    detail: format!("unbalanced parentheses in entity #{id}"),
+                });
+            }
             let entity_type = rhs[..open_paren].trim().to_owned();
             let params = rhs[open_paren + 1..close_paren].trim().to_owned();
             entities.push(StepEntity {
