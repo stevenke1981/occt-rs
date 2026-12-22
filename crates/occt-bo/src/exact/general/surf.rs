@@ -1,24 +1,28 @@
-//! Analytic surface model: evaluation, inversion and a 1-Lipschitz implicit form.
+//! Face carrier model: analytic quadrics and tori with closed forms, and
+//! free-form NURBS surfaces through projection.
 
-use std::f64::consts::FRAC_PI_2;
+use std::f64::consts::{FRAC_PI_2, TAU};
 use std::sync::Arc;
 
-use occt_core::{KernelResult, ParamRange, Surface, SurfaceDescriptor, UvRange};
+use occt_core::{Curve3d, KernelResult, ParamRange, Surface, SurfaceDescriptor, UvRange};
 use occt_geom::{Cone, Cylinder, Plane, Sphere, Torus};
 use occt_math::{Ax3, Dir3, Point3, Vec3};
 
+use super::curve::{self, Roots};
+use super::nurbs::Nurbs;
 use super::unsupported;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone)]
 pub(super) enum Kind {
     Plane,
     Cylinder { r: f64 },
     Cone { r: f64, a: f64 },
     Sphere { r: f64 },
     Torus { major: f64, minor: f64 },
+    Nurbs(Arc<Nurbs>),
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(super) struct Surf {
     pub frame: Ax3,
     pub kind: Kind,
@@ -57,9 +61,15 @@ impl Surf {
                 },
             ),
             _ => {
-                return Err(unsupported(
-                    "face surface is not an analytic quadric or torus",
-                ));
+                let Some(data) = surface.nurbs_surface_data() else {
+                    return Err(unsupported(
+                        "face surface is neither analytic nor a NURBS surface",
+                    ));
+                };
+                (
+                    Ax3::STANDARD,
+                    Kind::Nurbs(Arc::new(Nurbs::new(surface, data)?)),
+                )
             }
         };
         let hand = frame.x_dir.cross(frame.y_dir).dot(frame.z_dir.as_vec());
@@ -81,15 +91,62 @@ impl Surf {
     }
 
     pub fn is_plane(&self) -> bool {
-        self.kind == Kind::Plane
+        matches!(self.kind, Kind::Plane)
+    }
+
+    /// Period of parameter `k`, for closed directions.
+    pub fn period(&self, k: usize) -> Option<f64> {
+        match &self.kind {
+            Kind::Plane => None,
+            Kind::Nurbs(n) => n.closed[k].then(|| n.hi[k] - n.lo[k]),
+            Kind::Torus { .. } => Some(TAU),
+            _ => (k == 0).then_some(TAU),
+        }
     }
 
     pub fn u_periodic(&self) -> bool {
-        !self.is_plane()
+        self.period(0).is_some()
     }
 
     pub fn v_periodic(&self) -> bool {
-        matches!(self.kind, Kind::Torus { .. })
+        self.period(1).is_some()
+    }
+
+    /// Moves `uv` by whole periods to the branch nearest `near`.
+    pub fn unwrap_near(&self, uv: &mut [f64; 2], near: [f64; 2]) {
+        for k in 0..2 {
+            if let Some(period) = self.period(k) {
+                uv[k] += period * ((near[k] - uv[k]) / period).round();
+            }
+        }
+    }
+
+    /// Degenerate parameter lines as `(v, traversed towards +u)`.
+    pub fn poles(&self) -> Vec<(f64, bool)> {
+        match &self.kind {
+            Kind::Sphere { .. } => vec![(-FRAC_PI_2, true), (FRAC_PI_2, false)],
+            Kind::Nurbs(n) => n.poles.iter().map(|x| (x.0, x.0 == n.lo[1])).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// `u` range covered by a degenerate line.
+    pub fn u_window(&self) -> [f64; 2] {
+        match &self.kind {
+            Kind::Nurbs(n) => [n.lo[0], n.hi[0]],
+            _ => [0.0, TAU],
+        }
+    }
+
+    /// Parameters where a curve meets this surface.
+    pub fn crossings(&self, curve: &dyn Curve3d, speed: f64, a: f64, b: f64) -> Roots {
+        match &self.kind {
+            Kind::Nurbs(n) => n.crossings(curve, speed, a, b),
+            _ => {
+                let f = |t: f64| self.implicit(curve.point(t));
+                curve::roots(&f, speed, a, b)
+            }
+        }
     }
 
     fn radial(&self, u: f64) -> Vec3 {
@@ -101,6 +158,7 @@ impl Surf {
         let f = &self.frame;
         let z = f.z_dir.as_vec();
         match self.kind {
+            Kind::Nurbs(ref n) => n.point(u, v),
             Kind::Plane => f.to_world_point(u, v, 0.0),
             Kind::Cylinder { r } => f.origin + self.radial(u) * r + z * v,
             Kind::Cone { r, a } => {
@@ -119,6 +177,7 @@ impl Surf {
         let (su, cu) = u.sin_cos();
         let tangent = f.y_dir * cu - f.x_dir * su;
         match self.kind {
+            Kind::Nurbs(ref n) => n.d1(u, v),
             Kind::Plane => (f.x_dir.as_vec(), f.y_dir.as_vec()),
             Kind::Cylinder { r } => (tangent * r, z),
             Kind::Cone { r, a } => (
@@ -140,6 +199,7 @@ impl Surf {
     pub fn normal(&self, u: f64, v: f64) -> Vec3 {
         let z = self.frame.z_dir.as_vec();
         match self.kind {
+            Kind::Nurbs(ref n) => n.normal(u, v),
             Kind::Plane => z,
             Kind::Cylinder { .. } => self.radial(u),
             Kind::Cone { a, .. } => self.radial(u) * a.cos() - z * a.sin(),
@@ -151,6 +211,7 @@ impl Surf {
     pub fn implicit(&self, p: Point3) -> f64 {
         let (x, y, z) = self.frame.to_local_coords(p);
         match self.kind {
+            Kind::Nurbs(ref n) => n.implicit(p),
             Kind::Plane => z,
             Kind::Cylinder { r } => x.hypot(y) - r,
             Kind::Cone { r, a } => (x.hypot(y) - r) * a.cos() - z * a.sin(),
@@ -171,6 +232,10 @@ impl Surf {
         };
         let zd = f.z_dir.as_vec();
         match self.kind {
+            Kind::Nurbs(ref n) => {
+                let q = n.project(p, None).0;
+                n.normal(q[0], q[1])
+            }
             Kind::Plane => zd,
             Kind::Cylinder { .. } => radial,
             Kind::Cone { a, .. } => radial * a.cos() - zd * a.sin(),
@@ -191,10 +256,11 @@ impl Surf {
         }
     }
 
-    /// Parameters of the closest surface point; `u` in `(-pi, pi]`.
+    /// Parameters of the closest surface point; analytic `u` in `(-pi, pi]`.
     pub fn invert(&self, p: Point3) -> [f64; 2] {
         let (x, y, z) = self.frame.to_local_coords(p);
         match self.kind {
+            Kind::Nurbs(ref n) => n.project(p, None).0,
             Kind::Plane => [x, y],
             Kind::Cylinder { .. } => [y.atan2(x), z],
             Kind::Cone { r, a } => [y.atan2(x), (x.hypot(y) - r) * a.sin() + z * a.cos()],
@@ -203,8 +269,19 @@ impl Surf {
         }
     }
 
+    /// Inversion of a point known to be close to the parameters `near`.
+    pub fn invert_near(&self, p: Point3, near: [f64; 2]) -> [f64; 2] {
+        match &self.kind {
+            Kind::Nurbs(n) => n.project(p, Some(near)).0,
+            _ => self.invert(p),
+        }
+    }
+
     /// True where `u` is undefined (sphere pole, cone apex).
     pub fn singular(&self, p: Point3) -> bool {
+        if let Kind::Nurbs(n) = &self.kind {
+            return n.pole(p);
+        }
         if !matches!(self.kind, Kind::Sphere { .. } | Kind::Cone { .. }) {
             return false;
         }
@@ -222,6 +299,7 @@ impl Surf {
     /// Characteristic radius used to scale parameter differences.
     pub fn size(&self) -> f64 {
         match self.kind {
+            Kind::Nurbs(ref n) => 0.5 * n.size,
             Kind::Plane => 1.0,
             Kind::Cylinder { r } | Kind::Sphere { r } => r,
             Kind::Cone { r, .. } => r.max(1.0),
@@ -249,21 +327,22 @@ impl Surf {
         let parallel = z.cross(oz).norm() < 1e-10;
         let delta = other.frame.origin - self.frame.origin;
         let on_axis = delta.cross(z).norm() < eps;
-        match (self.kind, other.kind) {
+        match (&self.kind, &other.kind) {
+            (Kind::Nurbs(a), Kind::Nurbs(b)) => (a.data == b.data).then_some(true),
             (Kind::Plane, Kind::Plane) => {
                 (parallel && delta.dot(z).abs() < eps).then_some(z.dot(oz) > 0.0)
             }
-            (Kind::Cylinder { r: a }, Kind::Cylinder { r: b }) => {
+            (&Kind::Cylinder { r: a }, &Kind::Cylinder { r: b }) => {
                 (parallel && on_axis && (a - b).abs() < eps).then_some(true)
             }
-            (Kind::Sphere { r: a }, Kind::Sphere { r: b }) => {
+            (&Kind::Sphere { r: a }, &Kind::Sphere { r: b }) => {
                 (delta.norm() < eps && (a - b).abs() < eps).then_some(true)
             }
-            (Kind::Torus { major: a, minor: b }, Kind::Torus { major: c, minor: d }) => {
+            (&Kind::Torus { major: a, minor: b }, &Kind::Torus { major: c, minor: d }) => {
                 (parallel && delta.norm() < eps && (a - c).abs() < eps && (b - d).abs() < eps)
                     .then_some(true)
             }
-            (Kind::Cone { r: ra, a: aa }, Kind::Cone { r: rb, a: ab }) => {
+            (&Kind::Cone { r: ra, a: aa }, &Kind::Cone { r: rb, a: ab }) => {
                 let apex_a = self.frame.origin + z * (-ra / aa.tan());
                 let apex_b = other.frame.origin + oz * (-rb / ab.tan());
                 // Opening direction of the nappe with non-negative radius.
@@ -283,14 +362,14 @@ impl Surf {
     pub fn with_frame(&self, frame: Ax3) -> Self {
         Self {
             frame,
-            kind: self.kind,
+            kind: self.kind.clone(),
         }
     }
 
     /// Rotates the `u = 0` meridian by `angle` about the axis.
     pub fn rotated(&self, angle: f64) -> Self {
-        if self.is_plane() || angle == 0.0 {
-            return *self;
+        if self.is_plane() || matches!(self.kind, Kind::Nurbs(_)) || angle == 0.0 {
+            return self.clone();
         }
         let f = self.frame;
         let (s, c) = angle.sin_cos();
@@ -305,7 +384,7 @@ impl Surf {
     }
 
     /// Builds the kernel surface covering the given parameter box.
-    pub fn to_surface(self, u: [f64; 2], v: [f64; 2]) -> KernelResult<Arc<dyn Surface>> {
+    pub fn to_surface(&self, u: [f64; 2], v: [f64; 2]) -> KernelResult<Arc<dyn Surface>> {
         let mut v = v;
         if matches!(self.kind, Kind::Sphere { .. }) {
             v = [v[0].max(-FRAC_PI_2), v[1].min(FRAC_PI_2)];
@@ -315,6 +394,7 @@ impl Surf {
             ParamRange::try_new(v[0], v[1].max(v[0] + 1e-9))?,
         );
         Ok(match self.kind {
+            Kind::Nurbs(ref n) => n.surface.clone(),
             Kind::Plane => Arc::new(Plane::new(self.frame, domain)),
             Kind::Cylinder { r } => Arc::new(Cylinder::new(self.frame, r, domain)?),
             Kind::Cone { r, a } => Arc::new(Cone::new(self.frame, r, a, domain)?),

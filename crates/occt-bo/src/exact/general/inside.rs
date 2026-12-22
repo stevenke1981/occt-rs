@@ -4,6 +4,7 @@ use std::f64::consts::TAU;
 use std::sync::Arc;
 
 use occt_core::{Curve3d, KernelResult};
+use occt_geom::Line3d;
 use occt_math::{BBox3, Point3, Vec3};
 
 use super::curve::{self, Roots};
@@ -18,7 +19,10 @@ pub(super) fn pcurve(surf: &Surf, curve: &dyn Curve3d, a: f64, b: f64, n: usize)
     let mut bad = Vec::with_capacity(n + 1);
     for i in 0..=n {
         let p = curve.point(a + (b - a) * i as f64 / n as f64);
-        uv.push(surf.invert(p));
+        uv.push(match uv.last() {
+            Some(&previous) => surf.invert_near(p, previous),
+            None => surf.invert(p),
+        });
         bad.push(surf.singular(p));
     }
     for i in 0..=n {
@@ -39,12 +43,8 @@ pub(super) fn pcurve(surf: &Surf, curve: &dyn Curve3d, a: f64, b: f64, n: usize)
         }
     }
     for i in 1..=n {
-        if surf.u_periodic() {
-            uv[i][0] += TAU * ((uv[i - 1][0] - uv[i][0]) / TAU).round();
-        }
-        if surf.v_periodic() {
-            uv[i][1] += TAU * ((uv[i - 1][1] - uv[i][1]) / TAU).round();
-        }
+        let near = uv[i - 1];
+        surf.unwrap_near(&mut uv[i], near);
     }
     uv
 }
@@ -66,7 +66,8 @@ pub(super) enum Place {
 
 /// One directed boundary curve with its parameter-space image.
 pub(super) struct Side {
-    curve: Arc<dyn Curve3d>,
+    /// `None` for a degenerate (pole) line, which only exists in parameters.
+    curve: Option<Arc<dyn Curve3d>>,
     a: f64,
     b: f64,
     speed: f64,
@@ -86,10 +87,23 @@ impl Side {
         Self {
             speed: curve::speed(curve.as_ref(), a, b),
             bbox: curve::bbox(curve.as_ref(), a, b),
-            curve,
+            curve: Some(curve),
             a,
             b,
             forward,
+            uv,
+        }
+    }
+
+    /// A degenerate parameter line, in traversal order.
+    pub fn degenerate(uv: Vec<[f64; 2]>) -> Self {
+        Self {
+            curve: None,
+            a: 0.0,
+            b: 1.0,
+            speed: 0.0,
+            bbox: BBox3::from_point(Point3::ORIGIN),
+            forward: true,
             uv,
         }
     }
@@ -102,19 +116,63 @@ pub(super) struct Trim {
 }
 
 impl Trim {
-    pub fn from_sides(surf: Surf, sides: Vec<Side>) -> Self {
+    pub fn from_sides(surf: Surf, mut sides: Vec<Side>) -> Self {
+        // Great-circle queries need the true boundary only: a sphere seam,
+        // used once in each direction, lies inside the face.
+        if matches!(surf.kind, Kind::Sphere { .. }) {
+            let twin = |x: &Side, y: &Side| match (&x.curve, &y.curve) {
+                (Some(a), Some(b)) => {
+                    Arc::ptr_eq(a, b) && x.a == y.a && x.b == y.b && x.forward != y.forward
+                }
+                _ => false,
+            };
+            let seam: Vec<bool> = sides
+                .iter()
+                .map(|x| sides.iter().any(|y| twin(x, y)))
+                .collect();
+            let mut i = 0;
+            sides.retain(|_| {
+                i += 1;
+                !seam[i - 1]
+            });
+            if sides.iter().all(|x| x.curve.is_none()) {
+                sides.clear();
+            }
+        }
         Self { surf, sides }
     }
 
     pub fn new(pool: &Pool, face: &Face) -> Self {
-        let sides = face
+        let mut sides: Vec<Side> = face
             .boundary()
             .map(|&(chain, forward): &Use| {
                 let c = &pool.chains[chain];
                 Side::new(&face.surf, c.curve.clone(), c.a, c.b, forward)
             })
             .collect();
-        Self::from_sides(face.surf, sides)
+        // Sphere queries use great circles; other carriers need the pole lines.
+        if let Kind::Nurbs(n) = &face.surf.kind {
+            let window = face.surf.u_window();
+            for &(v, point) in &n.poles {
+                if !face
+                    .singular
+                    .iter()
+                    .any(|&i| pool.verts.points[i].distance(point) < 1e-6)
+                {
+                    continue;
+                }
+                let (a, b) = if v == n.lo[1] {
+                    (window[0], window[1])
+                } else {
+                    (window[1], window[0])
+                };
+                let uv = (0..=8)
+                    .map(|i| [a + (b - a) * f64::from(i) / 8.0, v])
+                    .collect();
+                sides.push(Side::degenerate(uv));
+            }
+        }
+        Self::from_sides(face.surf.clone(), sides)
     }
 
     /// Classifies a point assumed to lie on the face's surface.
@@ -125,6 +183,9 @@ impl Trim {
         let near = 1e-2 * self.surf.size().clamp(1e-3, 1.0);
         let mut best: Option<(f64, usize, f64)> = None;
         for (i, side) in self.sides.iter().enumerate() {
+            let Some(curve) = &side.curve else {
+                continue;
+            };
             let (lo, hi) = (side.bbox.min, side.bbox.max);
             if p.x < lo.x - near
                 || p.y < lo.y - near
@@ -135,7 +196,7 @@ impl Trim {
             {
                 continue;
             }
-            let (t, d) = curve::project(side.curve.as_ref(), side.a, side.b, p);
+            let (t, d) = curve::project(curve.as_ref(), side.a, side.b, p);
             if best.is_none_or(|b| d < b.0) {
                 best = Some((d, i, t));
             }
@@ -147,8 +208,11 @@ impl Trim {
             let side = &self.sides[i];
             let margin = 1e-7 * (side.b - side.a);
             if d < near && t > side.a + margin && t < side.b - margin {
-                let q = side.curve.point(t);
-                let mut tangent = side.curve.d1(t);
+                let Some(curve) = &side.curve else {
+                    return Err(unsupported("degenerate side in a proximity test"));
+                };
+                let q = curve.point(t);
+                let mut tangent = curve.d1(t);
                 if !side.forward {
                     tangent = -tangent;
                 }
@@ -196,9 +260,34 @@ impl Trim {
                 [-0.0173, 0.9998],
             ]
         };
-        let shifts = |periodic: bool| if periodic { -4..=4 } else { 0..=0 };
+        let period = [self.surf.period(0), self.surf.period(1)];
+        let shifts = |k: usize| if period[k].is_some() { -4..=4 } else { 0..=0 };
+        let span = [period[0].unwrap_or(0.0), period[1].unwrap_or(0.0)];
         let apex = self.surf.apex_v();
-        'direction: for d in directions {
+        // On a doubly periodic carrier a small face can lie between the fixed
+        // rays, so also aim at the boundary itself.
+        let mut aimed = Vec::new();
+        if self.surf.v_periodic() {
+            for side in &self.sides {
+                let n = side.uv.len();
+                for i in [n / 3, 2 * n / 3] {
+                    let [Some(a), Some(b)] = [side.uv.get(i), side.uv.get(i + 1)] else {
+                        continue;
+                    };
+                    let mut d = [0.0; 2];
+                    for k in 0..2 {
+                        d[k] = 0.5 * (a[k] + b[k]) - q[k];
+                        if let Some(period) = period[k] {
+                            d[k] -= period * (d[k] / period).round();
+                        }
+                    }
+                    if d[0].hypot(d[1]) > 1e-9 {
+                        aimed.push(d);
+                    }
+                }
+            }
+        }
+        'direction: for d in directions.into_iter().chain(aimed) {
             // A cone face is bounded only on the side away from its apex.
             if apex.is_some_and(|v| (q[1] - v) * d[1] < 0.0) {
                 continue;
@@ -206,9 +295,9 @@ impl Trim {
             let mut first: Option<(f64, f64)> = None;
             for side in &self.sides {
                 for w in side.uv.windows(2) {
-                    for ku in shifts(self.surf.u_periodic()) {
-                        for kv in shifts(self.surf.v_periodic()) {
-                            let shift = [TAU * f64::from(ku), TAU * f64::from(kv)];
+                    for ku in shifts(0) {
+                        for kv in shifts(1) {
+                            let shift = [span[0] * f64::from(ku), span[1] * f64::from(kv)];
                             let a = [w[0][0] + shift[0] - q[0], w[0][1] + shift[1] - q[1]];
                             let e = [w[1][0] - w[0][0], w[1][1] - w[0][1]];
                             let det = d[0] * e[1] - d[1] * e[0];
@@ -249,13 +338,26 @@ impl Trim {
         let helper = if up.x.abs() < 0.6 { Vec3::X } else { Vec3::Y };
         let e1 = up.cross(helper) / up.cross(helper).norm();
         let e2 = up.cross(e1);
-        'direction: for k in 0..12 {
+        // Great circles through a small patch are rare among evenly spread
+        // ones, so also aim at its sides.
+        let spread = (0..12).map(|k| {
             let angle = 0.2137 + 0.5431 * f64::from(k);
-            let w = e1 * angle.cos() + e2 * angle.sin();
+            e1 * angle.cos() + e2 * angle.sin()
+        });
+        let aimed = self.sides.iter().filter_map(|side| {
+            let curve = side.curve.as_ref()?;
+            let d = curve.point(side.a + 0.4137 * (side.b - side.a)) - center;
+            let w = d - up * d.dot(up);
+            (w.norm() > 1e-6 * r).then(|| w / w.norm())
+        });
+        'direction: for w in spread.chain(aimed) {
             let normal = up.cross(w);
             let mut first: Option<(f64, Vec3, Point3)> = None;
             for side in &self.sides {
-                let f = |t: f64| normal.dot(side.curve.point(t) - center);
+                let Some(curve) = &side.curve else {
+                    continue;
+                };
+                let f = |t: f64| normal.dot(curve.point(t) - center);
                 let Roots::Isolated { cross, touch } = curve::roots(&f, side.speed, side.a, side.b)
                 else {
                     continue 'direction;
@@ -264,13 +366,13 @@ impl Trim {
                     continue 'direction;
                 }
                 for t in cross {
-                    let h = side.curve.point(t);
+                    let h = curve.point(t);
                     let rel = h - center;
                     let theta = rel.dot(w).atan2(rel.dot(up)).rem_euclid(TAU);
                     let margin = 1e-7 * (side.b - side.a);
                     if first.is_none_or(|f| theta < f.0) {
                         let vertex = t - side.a < margin || side.b - t < margin;
-                        let mut tangent = side.curve.d1(t);
+                        let mut tangent = curve.d1(t);
                         if !side.forward {
                             tangent = -tangent;
                         }
@@ -324,17 +426,23 @@ pub(super) fn point_in_solid(trims: &[&Trim], p: Point3, reach: f64) -> KernelRe
         let d = d / d.norm();
         let mut count = 0usize;
         for trim in trims {
-            let f = |t: f64| trim.surf.implicit(p + d * t);
-            let Roots::Isolated { cross, touch } = curve::roots(&f, 1.0, 0.0, reach) else {
+            let Ok(ray) = Line3d::from_points(p, p + d * reach) else {
+                continue 'direction;
+            };
+            let range = ray.domain();
+            // Ray parameters are distances, matching the unit speed.
+            let Roots::Isolated { cross, touch } =
+                trim.surf.crossings(&ray, 1.0, range.start, range.end)
+            else {
                 continue 'direction;
             };
             for t in touch {
-                if trim.place(p + d * t)? != Place::Out {
+                if trim.place(ray.point(t))? != Place::Out {
                     continue 'direction;
                 }
             }
             for t in cross {
-                let h = p + d * t;
+                let h = ray.point(t);
                 match trim.place(h)? {
                     Place::Out => {}
                     Place::On => continue 'direction,

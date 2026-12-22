@@ -15,12 +15,14 @@ mod inside;
 mod load;
 mod measure;
 mod mesh;
+mod nurbs;
 mod pool;
 mod setup;
 mod split;
 mod ssi;
 mod surf;
 mod trace;
+mod traced;
 
 pub use mesh::tessellate_trimmed_solid;
 
@@ -39,13 +41,16 @@ pub(super) fn unsupported(reason: &str) -> KernelError {
     }
 }
 
+/// Pool, selected faces and the points where the operands only touch.
+type Evaluated = (Pool, Vec<OutFace>, Vec<Point3>);
+
 /// Splits every face and returns the selected regions.
 fn evaluate(
     store: &BRepStore,
     a: SolidId,
     b: Option<(SolidId, BooleanOp)>,
     attempt: usize,
-) -> KernelResult<(Pool, Vec<OutFace>)> {
+) -> KernelResult<Evaluated> {
     let mut pool = Pool::default();
     let mut faces = Vec::new();
     load::solid(store, &mut pool, a, 0, &mut faces)?;
@@ -69,7 +74,7 @@ fn evaluate(
     for index in 0..model.faces.len() {
         let (halves, regions) = faces::regions(&mut model, &contacts, index)?;
         let side = model.faces[index].side;
-        let surf = model.faces[index].surf;
+        let surf = model.faces[index].surf.clone();
         let sense = model.faces[index].sense;
         let others: Vec<usize> = (0..model.faces.len())
             .filter(|&i| model.faces[i].side != side)
@@ -78,10 +83,32 @@ fn evaluate(
             let mut keep = true;
             let mut flip = false;
             if let Some((_, op)) = b {
-                let q = arrange::interior(&surf, &halves, &region)?;
-                let p = surf.point(q[0], q[1]);
                 let trims: Vec<&Trim> = others.iter().map(|&i| &model.trims[i]).collect();
-                let place = inside::point_in_solid(&trims, p, 4.0 * reach)?;
+                // A sample sitting on a face that only grazes this one says
+                // nothing about the region, so take the next one.
+                let mut sample = None;
+                for q in arrange::interiors(&surf, &halves, &region)?
+                    .into_iter()
+                    .take(12)
+                {
+                    let p = surf.point(q[0], q[1]);
+                    let place = inside::point_in_solid(&trims, p, 4.0 * reach)?;
+                    let grazing = match place {
+                        Where::On(i) => {
+                            let other = &model.faces[others[i]].surf;
+                            let (m, n) = (surf.gradient(p), other.gradient(p));
+                            surf.same_surface(other, 1e-7).is_none()
+                                && m.cross(n).norm() < 1e-2 * m.norm() * n.norm()
+                        }
+                        _ => false,
+                    };
+                    sample = Some((q, p, place));
+                    if !grazing {
+                        break;
+                    }
+                }
+                let (q, p, place) =
+                    sample.ok_or_else(|| unsupported("face region is too thin to classify"))?;
                 keep = match place {
                     Where::On(i) => {
                         let other = &model.faces[others[i]];
@@ -129,14 +156,14 @@ fn evaluate(
                 })
                 .collect();
             out.push(OutFace {
-                surf,
+                surf: surf.clone(),
                 sense: sense != flip,
                 halves: picked,
                 loops,
             });
         }
     }
-    Ok((model.pool, out))
+    Ok((model.pool, out, contacts.touches))
 }
 
 /// Runs `evaluate` with successive seam placements until one is unambiguous.
@@ -144,7 +171,7 @@ fn attempts(
     store: &BRepStore,
     a: SolidId,
     b: Option<(SolidId, BooleanOp)>,
-) -> KernelResult<(Pool, Vec<OutFace>)> {
+) -> KernelResult<Evaluated> {
     let mut first = None;
     for attempt in 0..3 {
         match evaluate(store, a, b, attempt) {
@@ -173,11 +200,11 @@ pub fn general_boolean_solids(
     for id in [a, b] {
         super::check_solid(store, id, tol)?;
     }
-    let (pool, faces) = attempts(store, a, Some((b, op)))?;
+    let (pool, faces, touches) = attempts(store, a, Some((b, op)))?;
     let out = if faces.is_empty() {
         Vec::new()
     } else {
-        build::write(store, &pool, &faces)?
+        build::write(store, &pool, &faces, &touches)?
     };
     for &id in &out {
         super::check_solid(store, id, tol)?;
@@ -188,7 +215,7 @@ pub fn general_boolean_solids(
 /// Exact `[volume, area]` of a solid with analytic faces, computed from its
 /// trimmed surfaces without tessellation.
 pub fn exact_solid_measure(store: &BRepStore, solid: SolidId) -> KernelResult<[f64; 2]> {
-    let (pool, faces) = attempts(store, solid, None)?;
+    let (pool, faces, _) = attempts(store, solid, None)?;
     let center = pool.verts.points.first().copied().unwrap_or(Point3::ORIGIN);
     let mut total = [0.0; 2];
     for face in &faces {

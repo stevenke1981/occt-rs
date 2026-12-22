@@ -344,10 +344,17 @@ impl StepEmitter {
                 self.emit(&format!("CYLINDRICAL_SURFACE('',#{ax},{radius:.16E})"))
             }
             SurfaceDescriptor::Cone {
-                frame,
+                mut frame,
                 ref_radius,
-                semi_angle,
+                mut semi_angle,
             } => {
+                // STEP requires a positive angle. Reversing the axis and y keeps
+                // the same surface and the same du x dv normal.
+                if semi_angle < 0.0 {
+                    frame.y_dir = -frame.y_dir;
+                    frame.z_dir = -frame.z_dir;
+                    semi_angle = -semi_angle;
+                }
                 let ax = self.axis2_placement(frame);
                 let ref_radius = ref_radius / self.unit.millimetres();
                 self.emit(&format!(

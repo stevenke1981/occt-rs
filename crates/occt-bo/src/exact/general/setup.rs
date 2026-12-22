@@ -72,7 +72,7 @@ fn sphere_frame(pool: &Pool, faces: &[Face], index: usize, r: f64, attempt: usiz
     }
     let i = chosen.map_or(0, |c| c.1);
     let surf = if i == 0 {
-        face.surf
+        face.surf.clone()
     } else {
         let a = axes[i];
         let z = Dir3::try_new(a[0], a[1], a[2]).unwrap_or(Dir3::Z);
@@ -98,7 +98,7 @@ fn circle_chain(pool: &mut Pool, frame: Ax3, radius: f64, a: f64, b: f64) -> Ker
 
 /// Adds the seams of one face and returns its parameter window.
 fn seams(pool: &mut Pool, face: &mut Face, attempt: usize) -> KernelResult<([f64; 2], [f64; 2])> {
-    let surf = face.surf;
+    let surf = face.surf.clone();
     let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
     for &(c, _) in face.boundary() {
         let c = &pool.chains[c];
@@ -125,6 +125,19 @@ fn seams(pool: &mut Pool, face: &mut Face, attempt: usize) -> KernelResult<([f64
     };
     match surf.kind {
         Kind::Plane => Ok((lo, hi)),
+        Kind::Nurbs(ref n) => {
+            for k in 0..2 {
+                if n.closed[k] {
+                    let curve = Arc::new(n.seam(k)?);
+                    let range = curve.domain();
+                    let v0 = pool.verts.add(curve.point(range.start))?;
+                    let v1 = pool.verts.add(curve.point(range.end))?;
+                    let chain = Chain::new(curve, range.start, range.end, v0, v1);
+                    face.seams.push(pool.add_chain(chain));
+                }
+            }
+            Ok((n.lo, n.hi))
+        }
         Kind::Cylinder { .. } | Kind::Cone { .. } => {
             let apex = surf.apex_v().filter(|_| !face.singular.is_empty());
             let (mut lo, mut hi) = (lo[1], hi[1]);
@@ -197,7 +210,7 @@ fn seams(pool: &mut Pool, face: &mut Face, attempt: usize) -> KernelResult<([f64
 }
 
 fn patch(pool: &Pool, face: &Face, lo: [f64; 2], hi: [f64; 2]) -> Patch {
-    let surf = face.surf;
+    let surf = face.surf.clone();
     let (mut lo, mut hi) = (lo, hi);
     let mut bb;
     if surf.is_plane() {
@@ -238,7 +251,6 @@ fn patch(pool: &Pool, face: &Face, lo: [f64; 2], hi: [f64; 2]) -> Patch {
 pub(super) fn model(mut pool: Pool, mut faces: Vec<Face>, attempt: usize) -> KernelResult<Model> {
     for i in 0..faces.len() {
         faces[i].surf = match faces[i].surf.kind {
-            Kind::Plane => faces[i].surf,
             Kind::Sphere { r } => sphere_frame(&pool, &faces, i, r, attempt),
             _ => faces[i].surf.rotated(ANGLES[attempt % ANGLES.len()]),
         };

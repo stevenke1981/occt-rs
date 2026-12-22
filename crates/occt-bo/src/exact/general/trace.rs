@@ -273,7 +273,7 @@ pub(super) fn intersect(a: &Patch, b: &Patch, out: &mut Section) -> KernelResult
         (b, a)
     };
     let radius = |s: &Surf| match s.kind {
-        super::surf::Kind::Plane => f64::INFINITY,
+        super::surf::Kind::Plane | super::surf::Kind::Nurbs(_) => f64::INFINITY,
         super::surf::Kind::Cylinder { r } | super::surf::Kind::Sphere { r } => r,
         super::surf::Kind::Cone { r, .. } => r.max(diagonal(a) * 0.05),
         super::surf::Kind::Torus { minor, .. } => minor,

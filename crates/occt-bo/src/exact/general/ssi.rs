@@ -9,10 +9,10 @@ use occt_geom::{Circle3d, Ellipse3d, Line3d};
 use occt_math::{Ax3, BBox3, Dir3, Point3, Vec3};
 
 use super::surf::{Kind, Surf};
-use super::{trace, unsupported};
+use super::{trace, traced, unsupported};
 
 /// A surface restricted to the region a face may occupy.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(super) struct Patch {
     pub surf: Surf,
     pub lo: [f64; 2],
@@ -30,8 +30,10 @@ pub(super) struct Branch {
 #[derive(Default)]
 pub(super) struct Section {
     pub curves: Vec<Branch>,
-    /// Points where the surfaces touch without crossing.
+    /// Points where the surfaces are tangent and may or may not cross.
     pub tangencies: Vec<Point3>,
+    /// Points where the surfaces touch without crossing.
+    pub touches: Vec<Point3>,
 }
 
 const NEAR: f64 = 2e-6;
@@ -68,13 +70,13 @@ impl Section {
 
     fn touching_line(&mut self, origin: Point3, d: Dir3, bb: &BBox3) {
         let (lo, hi) = line_extent(origin, d, bb);
-        self.tangencies
+        self.touches
             .extend((0..=64).map(|i| origin + d * (lo + (hi - lo) * f64::from(i) / 64.0)));
     }
 
     fn touching_circle(&mut self, center: Point3, axis: Dir3, radius: f64) {
         let f = Ax3::from_origin_and_z(center, axis);
-        self.tangencies.extend((0..64).map(|i| {
+        self.touches.extend((0..64).map(|i| {
             let (s, c) = (TAU * f64::from(i) / 64.0).sin_cos();
             f.to_world_point(radius * c, radius * s, 0.0)
         }));
@@ -104,6 +106,7 @@ enum AxisSpec {
 
 fn axis_spec(s: &Surf) -> AxisSpec {
     match s.kind {
+        Kind::Nurbs(_) => AxisSpec::Along(Vec3::ZERO),
         Kind::Plane => AxisSpec::Along(s.frame.z_dir.as_vec()),
         Kind::Sphere { .. } => AxisSpec::Through(s.frame.origin),
         _ => AxisSpec::Line(s.frame.origin, s.frame.z_dir.as_vec()),
@@ -139,7 +142,8 @@ fn meridian(s: &Surf, origin: Point3, d: Vec3) -> Meridian {
     let h = (s.frame.origin - origin).dot(d);
     let sign = s.frame.z_dir.as_vec().dot(d).signum();
     match s.kind {
-        Kind::Plane => Meridian::Line([0.0, 1.0], h),
+        // Free-form surfaces never reach the coaxial solver.
+        Kind::Nurbs(_) | Kind::Plane => Meridian::Line([0.0, 1.0], h),
         Kind::Cylinder { r } => Meridian::Line([1.0, 0.0], r),
         Kind::Cone { r, a } => {
             // rho = r + sign * (height - h) * tan(a)
@@ -210,7 +214,9 @@ fn coaxial(a: &Surf, b: &Surf, origin: Point3, d: Vec3, out: &mut Section) -> Ke
         if rho < -NEAR {
             continue;
         }
-        if rho < NEAR {
+        if rho < NEAR && tangent {
+            out.touches.push(center);
+        } else if rho < NEAR {
             out.tangencies.push(center);
         } else if tangent {
             out.touching_circle(center, axis, rho);
@@ -343,6 +349,10 @@ pub(super) fn intersect(a: &Patch, b: &Patch) -> KernelResult<Section> {
     bb.expand_point(b.bbox.min);
     bb.expand_point(b.bbox.max);
     let (x, y) = (&a.surf, &b.surf);
+    if matches!(x.kind, Kind::Nurbs(_)) || matches!(y.kind, Kind::Nurbs(_)) {
+        traced::intersect(a, b, &mut out)?;
+        return Ok(out);
+    }
     if x.is_plane() && y.is_plane() {
         plane_plane(x, y, &bb, &mut out)?;
         return Ok(out);
@@ -352,12 +362,12 @@ pub(super) fn intersect(a: &Patch, b: &Patch) -> KernelResult<Section> {
         return Ok(out);
     }
     let (p, q) = if y.is_plane() { (y, x) } else { (x, y) };
-    let done = match (p.kind, q.kind) {
-        (Kind::Plane, Kind::Cylinder { r }) => plane_cylinder(p, q, r, &bb, &mut out)?,
-        (Kind::Plane, Kind::Torus { major, minor }) => {
+    let done = match (&p.kind, &q.kind) {
+        (Kind::Plane, &Kind::Cylinder { r }) => plane_cylinder(p, q, r, &bb, &mut out)?,
+        (Kind::Plane, &Kind::Torus { major, minor }) => {
             plane_through_torus_axis(p, q, major, minor, &mut out)?
         }
-        (Kind::Cylinder { r }, Kind::Cylinder { r: s }) => {
+        (&Kind::Cylinder { r }, &Kind::Cylinder { r: s }) => {
             parallel_cylinders(p, r, q, s, &bb, &mut out)?
         }
         _ => false,
