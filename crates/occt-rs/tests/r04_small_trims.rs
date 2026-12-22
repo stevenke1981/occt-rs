@@ -1,15 +1,18 @@
 //! Small and awkward trims from a random sweep: every result has to be
 //! measurable and mesh watertight. References are `BRepAlgoAPI` values.
+use std::sync::Arc;
+
 use occt_rs::{
     BooleanOp::{Common, Cut, Fuse},
     bo::exact_solid_measure,
     boolean_solids_exact,
-    core::{KernelResult, TessellationParams},
+    core::{KernelError, KernelResult, ParamRange, TessellationParams},
+    geom::Circle3d,
     math::{Ax3, Dir3, Point3, Tolerance},
     mesh::analyze_mesh_quality,
     prim::{MakeCone, MakeCylinder, MakeSphere, MakeTorus},
     tessellate_solid,
-    topo::{BRepStore, SolidId},
+    topo::{BRepStore, Edge, Face, Orientation, Oriented, Shell, Solid, SolidId, Wire},
 };
 
 #[derive(Clone, Copy)]
@@ -125,4 +128,45 @@ fn torus_cut_by_cylinder() -> KernelResult<()> {
         ([-2.103, 0.932, -1.983], 1, Shape::Cylinder(1.434, 5.073)),
         [36.799_087_024, 4.026_325_430, 30.119_287_416, 2.653_474_114],
     )
+}
+
+/// A sphere face bounded by one small circle is a cap. Meshing the whole sphere
+/// would be watertight and wrong, so it has to be an error.
+#[test]
+fn a_trimmed_face_is_never_meshed_as_its_whole_surface() -> KernelResult<()> {
+    let mut s = BRepStore::new();
+    let ball = MakeSphere::new(Point3::ORIGIN, 2.0).build(&mut s)?;
+    let face = s.solid_faces(ball)?[0].id;
+    let surface = s.face(face)?.surface.clone();
+    let circle = Circle3d::full(
+        Ax3 {
+            origin: Point3::new(0., 0., 1.6),
+            ..Ax3::STANDARD
+        },
+        1.2,
+    )?;
+    let vertex = s.add_vertex(Point3::new(1.2, 0., 1.6), 1e-7);
+    let edge = s.add_edge(Edge {
+        start: vertex,
+        end: vertex,
+        curve: Some(Arc::new(circle)),
+        range: ParamRange::try_new(0.0, std::f64::consts::TAU)?,
+        tolerance: 1e-7,
+        is_degenerated: false,
+    });
+    let outer_wire = s.add_wire(Wire::new(vec![Oriented::forward(edge)], true));
+    let cap = s.add_face(Face {
+        surface,
+        outer_wire,
+        inner_wires: Vec::new(),
+        orientation: Orientation::Forward,
+        tolerance: 1e-7,
+    });
+    let shell = s.add_shell(Shell::new(vec![Oriented::forward(cap)], true));
+    let solid = s.add_solid(Solid::new(shell, Vec::new()));
+    assert!(matches!(
+        tessellate_solid(&s, solid, TessellationParams::default()),
+        Err(KernelError::UnsupportedOperation { .. })
+    ));
+    Ok(())
 }
