@@ -18,6 +18,7 @@ mod profile;
 mod revolve;
 mod spline_pipe;
 mod thread;
+mod twist;
 
 pub use frame::FrameLaw;
 pub use loft::MakeThruSections;
@@ -26,6 +27,7 @@ pub use pipe::{MakeExtrusion, MakePipeShell, Rail};
 pub use profile::{Profile, ProfileEdge};
 pub use revolve::MakeRevolved;
 pub use thread::MakeThread;
+pub use twist::MakeTwistedSweep;
 
 use occt_core::{KernelError, KernelResult};
 use occt_math::{Ax1, Dir3, Point3, Trsf, Vec3};

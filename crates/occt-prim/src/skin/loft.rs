@@ -313,7 +313,7 @@ fn analytic(a: &ProfileEdge, b: &ProfileEdge) -> KernelResult<Option<Arc<dyn Sur
     })
 }
 
-fn skin(sections: &[Profile], ruled: bool) -> KernelResult<Grid> {
+pub(super) fn skin(sections: &[Profile], ruled: bool) -> KernelResult<Grid> {
     let count = sections.len();
     let n = sections[0].edges().len();
     let columns = (0..n)
