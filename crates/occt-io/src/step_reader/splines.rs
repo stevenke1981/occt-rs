@@ -2,6 +2,7 @@
 
 use super::args::{Args, parse_f64_list, parse_ref_list, split_top_level_args};
 use super::{StepEntity, StepLoader};
+use crate::step_nurbs::implicit_knots_for_type;
 use crate::step_units::{component, invalid};
 use occt_core::{KernelResult, NurbsCurveData, NurbsSurfaceData, decode_knot_multiplicities};
 use occt_math::Point3;
@@ -60,9 +61,9 @@ fn knot_vector(
             "invalid B-spline degree {degree} with {poles} poles in #{id}"
         )));
     }
-    let count = poles + degree + 1;
     let out: Vec<f64> = match knots {
         Knots::Given => {
+            let count = poles + degree + 1;
             let (mults, values) =
                 given.ok_or_else(|| invalid(format!("missing knots in #{id}")))?;
             let mults = integers(mults, id)?;
@@ -74,24 +75,13 @@ fn knot_vector(
             }
             decode_knot_multiplicities(&parse_f64_list(values)?, &mults)?
         }
-        Knots::Uniform => (0..count).map(|i| i as f64 - degree as f64).collect(),
-        Knots::Bezier | Knots::QuasiUniform => {
-            let step = if matches!(knots, Knots::Bezier) {
-                degree
-            } else {
-                1
-            };
-            if (poles - 1 - degree) % step != 0 {
-                return Err(invalid(format!("invalid pole count in #{id}")));
-            }
-            let spans = (poles - 1 - degree) / step + 1;
-            let mut out = vec![0.0; degree + 1];
-            for span in 1..spans {
-                out.extend(std::iter::repeat_n(span as f64, step));
-            }
-            out.extend(std::iter::repeat_n(spans as f64, degree + 1));
-            out
-        }
+        Knots::Bezier => implicit_knots_for_type("BEZIER_", poles, degree)?,
+        Knots::QuasiUniform => implicit_knots_for_type("QUASI_UNIFORM_", poles, degree)?,
+        // ISO 10303-42 uniform knots start at -degree; trim parameters depend on it.
+        Knots::Uniform => implicit_knots_for_type("UNIFORM_", poles, degree)?
+            .into_iter()
+            .map(|knot| knot - degree as f64)
+            .collect(),
     };
     occt_core::validate_nurbs_knots(&out, poles, degree, "STEP B-spline")?;
     Ok(out)

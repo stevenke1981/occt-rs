@@ -408,7 +408,7 @@ fn validate_grid_dims(grid: &[Vec<Point3>]) -> KernelResult<(usize, usize)> {
     Ok((grid.len(), nv))
 }
 
-fn implicit_knots_for_type(
+pub(crate) fn implicit_knots_for_type(
     entity_type: &str,
     n_ctrl: usize,
     degree: usize,

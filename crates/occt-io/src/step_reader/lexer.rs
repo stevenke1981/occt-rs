@@ -11,6 +11,7 @@ pub(crate) fn parse_exchange(input: &str) -> KernelResult<StepDocument> {
     let mut doc = StepDocument {
         header_description: String::new(),
         header_name: String::new(),
+        file_schema: String::new(),
         entities: Vec::new(),
     };
     let mut section = Section::Outside;
@@ -41,6 +42,7 @@ pub(crate) fn parse_exchange(input: &str) -> KernelResult<StepDocument> {
                     doc.header_description = s.to_owned();
                 }
                 Section::Header if s.starts_with("FILE_NAME") => doc.header_name = s.to_owned(),
+                Section::Header if s.starts_with("FILE_SCHEMA") => doc.file_schema = s.to_owned(),
                 Section::Header | Section::Other => {}
                 Section::Outside => {
                     return Err(invalid("statement outside a STEP section"));
