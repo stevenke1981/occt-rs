@@ -143,6 +143,21 @@ fn spline_extrusion_is_drilled_and_exported() {
 }
 
 #[test]
+fn revolved_spline_is_cut_and_exported() {
+    let mut set = load("revolved_box_a.step");
+    let before = report(&mut set).expect("report").volume;
+    write_shapes(&mut set, 0..1, Format::Step, StepProtocol::Ap214).expect("STEP");
+    let (n, above, _) = volume("revolved_box_a.step", "revolved_box_b.step", BooleanOp::Cut);
+    let (_, inside, _) = volume(
+        "revolved_box_a.step",
+        "revolved_box_b.step",
+        BooleanOp::Common,
+    );
+    assert!(n >= 1);
+    close(above + inside, before, "cut plus common");
+}
+
+#[test]
 fn section_is_trimmed_to_both_faces() {
     let (mut set, left, right) = pair("box_box_a.step", "box_box_b.step");
     let found = section(&mut set, left, right).expect("section");

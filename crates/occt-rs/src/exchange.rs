@@ -16,6 +16,7 @@ mod region;
 mod report;
 mod section;
 mod sew;
+mod sweeps;
 mod write;
 mod write_curves;
 
