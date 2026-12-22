@@ -255,15 +255,27 @@ fn crossing_with_clipped_ends_or_skew_axes_is_not_a_full_steinmetz_solid() -> Ke
         12.,
     )
     .build(&mut s)?;
-    for (start, y, r) in [(-1., 0., 2.), (-6., 0.1, 2.)] {
-        let b = MakeCylinder::new(
-            Ax3::from_origin_and_z(Point3::new(start, y, 0.), Dir3::X),
-            r,
-            12.,
-        )
-        .build(&mut s)?;
-        assert!(boolean_solids_exact(&mut s, a, b, Common, Tolerance::STANDARD).is_err());
-    }
+    // The clipped end touches the other wall tangentially.
+    let clipped = MakeCylinder::new(
+        Ax3::from_origin_and_z(Point3::new(-1., 0., 0.), Dir3::X),
+        2.,
+        12.,
+    )
+    .build(&mut s)?;
+    assert!(boolean_solids_exact(&mut s, a, clipped, Common, Tolerance::STANDARD).is_err());
+    // Skew equal radii cross transversally: the general engine matches
+    // `BRepAlgoAPI_Common`.
+    let skew = MakeCylinder::new(
+        Ax3::from_origin_and_z(Point3::new(-6., 0.1, 0.), Dir3::X),
+        2.,
+        12.,
+    )
+    .build(&mut s)?;
+    let ids = boolean_solids_exact(&mut s, a, skew, Common, Tolerance::STANDARD)?;
+    assert_eq!(ids.len(), 1);
+    let [volume, area] = occt_rs::bo::exact_solid_measure(&s, ids[0])?;
+    assert!((volume - 42.483_676_249).abs() < 1e-6);
+    assert!((area - 63.888_489_777).abs() < 1e-6);
     // Unequal-radius orthogonal intersections are now handled by exact::tee (Wave 19).
     let unequal = MakeCylinder::new(
         Ax3::from_origin_and_z(Point3::new(-6., 0., 0.), Dir3::X),
