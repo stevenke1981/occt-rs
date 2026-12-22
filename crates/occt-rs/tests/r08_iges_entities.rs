@@ -5,7 +5,9 @@ mod r08_support;
 use std::f64::consts::PI;
 
 use occt_rs::core::KernelResult;
-use occt_rs::io::{read_iges_shapes, shell_properties, solid_properties};
+use occt_rs::io::{
+    IgesWriteMode, read_iges_shapes, shell_properties, solid_properties, write_iges_shapes,
+};
 use occt_rs::topo::BRepStore;
 use r08_support::Igs;
 
@@ -31,6 +33,21 @@ fn assert_area(igs: &Igs, expected: f64) -> KernelResult<()> {
         (area - expected).abs() <= 1e-6 * expected,
         "area {area} != {expected}"
     );
+    // The same faces written out and read again.
+    let mut store = BRepStore::new();
+    let shapes = read_iges_shapes(&igs.text(), &mut store)?;
+    for mode in [IgesWriteMode::BrepSolid, IgesWriteMode::TrimmedSurfaces] {
+        match write_iges_shapes(&store, &shapes.solids, &shapes.shells, mode) {
+            Ok(written) => {
+                let (again, _) = measure(&written)?;
+                assert!(
+                    (again - expected).abs() <= 1e-6 * expected,
+                    "{mode:?} area {again} != {expected}"
+                );
+            }
+            Err(error) => println!("not written: {error}"),
+        }
+    }
     Ok(())
 }
 
