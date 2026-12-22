@@ -160,7 +160,7 @@ pub(crate) fn write_step_header(
     let _ = writeln!(out, "FILE_DESCRIPTION(('{description}'),'2;1');");
     let _ = writeln!(
         out,
-        "FILE_NAME('{escaped_name}.stp','2026-12-19T00:00:00',('occt-rs'),('occt-rs'),'occt-rs 0.1','occt-rs','');"
+        "FILE_NAME('{escaped_name}.stp','2026-12-19T00:00:00',('occt-rs'),('occt-rs'),'occt-rs 0.2','occt-rs','');"
     );
     let _ = writeln!(out, "FILE_SCHEMA(('{}'));", protocol.file_schema());
     let _ = writeln!(out, "ENDSEC;");

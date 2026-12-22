@@ -145,6 +145,9 @@ struct StepLoader<'a> {
     legacy_bounds: bool,
     /// Written by occt-rs: analytic faces keep the historical parameter domains.
     native: bool,
+    /// Written by occt-rs 0.1, whose void shells and early bounds broke the
+    /// standard orientation rules.
+    legacy: bool,
     wires: HashMap<(u64, bool), WireId>,
     faces: HashMap<u64, FaceId>,
     shells: HashMap<u64, ShellId>,
@@ -161,6 +164,7 @@ impl<'a> StepLoader<'a> {
             return Err(invalid("duplicate STEP entity number"));
         }
         let native = doc.header_description.contains("occt-rs");
+        let legacy = native && doc.header_name.contains("'occt-rs 0.1'");
         Ok(Self {
             contexts: Contexts::resolve(doc, &entities)?,
             units: Units::default(),
@@ -169,12 +173,13 @@ impl<'a> StepLoader<'a> {
             edges: HashMap::new(),
             // Older occt-rs files wrote every bound as forward even when the
             // stored loop was relative to a reversed surface.
-            legacy_bounds: native
+            legacy_bounds: legacy
                 && !doc.entities.iter().any(|e| {
                     matches!(e.entity_type.as_str(), "FACE_BOUND" | "FACE_OUTER_BOUND")
                         && e.params.ends_with(".F.")
                 }),
             native,
+            legacy,
             wires: HashMap::new(),
             faces: HashMap::new(),
             shells: HashMap::new(),
@@ -228,10 +233,10 @@ impl<'a> StepLoader<'a> {
         let mut inner_shells = Vec::new();
         if solid.entity_type == "BREP_WITH_VOIDS" {
             for mut r in args.ids(2)? {
-                // occt-rs files store void faces already pointing into the cavity
-                // and still flag the shell reversed.
+                // occt-rs 0.1 stored void faces already pointing into the cavity
+                // and still flagged the shell reversed.
                 let ent = self.entity(r)?;
-                if self.native && ent.entity_type == "ORIENTED_CLOSED_SHELL" {
+                if self.legacy && ent.entity_type == "ORIENTED_CLOSED_SHELL" {
                     r = Args::of(ent).id_at(2)?;
                 }
                 inner_shells.push(self.load_shell(r, store, 0)?);

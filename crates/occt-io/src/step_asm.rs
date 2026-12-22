@@ -226,6 +226,7 @@ impl Writer<'_> {
                 "NEXT_ASSEMBLY_USAGE_OCCURRENCE('occ_{pos}','{title}','',#{},#{},$)",
                 parent.definition, child.definition
             ));
+            self.out.assembly_usage(usage);
             let link = self.out.emit(&format!(
                 "PRODUCT_DEFINITION_SHAPE('Placement','',#{usage})"
             ));
@@ -241,7 +242,7 @@ impl Writer<'_> {
                 self.emit_occurrence_faces(index, cds, link, pos)?;
             }
             if let Some((shape, base, c)) = override_style {
-                let usage = self.emit_surface_style(c)?;
+                let usage = self.out.surface_style(c)?;
                 let assign = self
                     .out
                     .emit(&format!("PRESENTATION_STYLE_ASSIGNMENT((#{usage}))"));
@@ -300,7 +301,7 @@ impl Writer<'_> {
                 .faces
                 .get(&face)
                 .ok_or_else(|| invalid("instance face is not in the assembly"))?;
-            let usage = self.emit_surface_style(c)?;
+            let usage = self.out.surface_style(c)?;
             let assign = self
                 .out
                 .emit(&format!("PRESENTATION_STYLE_ASSIGNMENT((#{usage}))"));
@@ -326,7 +327,7 @@ impl Writer<'_> {
                 .faces
                 .get(&face)
                 .ok_or_else(|| invalid("colored face is not in the assembly"))?;
-            let usage = self.emit_surface_style(color)?;
+            let usage = self.out.surface_style(color)?;
             let assign = self
                 .out
                 .emit(&format!("PRESENTATION_STYLE_ASSIGNMENT((#{usage}))"));
@@ -437,34 +438,6 @@ impl Writer<'_> {
         Ok(())
     }
 
-    fn emit_surface_style(&mut self, c: ColorRgb) -> KernelResult<u64> {
-        if ![c.r, c.g, c.b]
-            .iter()
-            .all(|v| v.is_finite() && (0.0..=1.0).contains(v))
-        {
-            return Err(invalid("RGB channels must be in [0,1]"));
-        }
-        // ColorRgb stores linear light. STEPCAF exchanges COLOUR_RGB in sRGB.
-        let [r, g, b] = [c.r, c.g, c.b].map(|value| {
-            let v = f64::from(value);
-            if v <= 0.0031308 {
-                12.92 * v
-            } else {
-                1.055 * v.powf(1. / 2.4) - 0.055
-            }
-        });
-        let rgb = self
-            .out
-            .emit(&format!("COLOUR_RGB('',{r:.16E},{g:.16E},{b:.16E})"));
-        let fill = self.out.emit(&format!("FILL_AREA_STYLE_COLOUR('',#{rgb})"));
-        let style = self.out.emit(&format!("FILL_AREA_STYLE('',(#{fill}))"));
-        let area = self.out.emit(&format!("SURFACE_STYLE_FILL_AREA(#{style})"));
-        let side = self.out.emit(&format!("SURFACE_SIDE_STYLE('',(#{area}))"));
-        Ok(self
-            .out
-            .emit(&format!("SURFACE_STYLE_USAGE(.BOTH.,#{side})")))
-    }
-
     fn part(&mut self, name: &str, solid: SolidId) -> KernelResult<PartEntry> {
         if let Some(&entry) = self.parts.get(&solid) {
             return Ok(entry);
@@ -480,7 +453,7 @@ impl Writer<'_> {
             .unwrap_or(SolidColorState::Uniform(None));
         let base_styled = match state {
             SolidColorState::Uniform(Some(c)) => {
-                let usage = self.emit_surface_style(c)?;
+                let usage = self.out.surface_style(c)?;
                 let assign = self
                     .out
                     .emit(&format!("PRESENTATION_STYLE_ASSIGNMENT((#{usage}))"));
