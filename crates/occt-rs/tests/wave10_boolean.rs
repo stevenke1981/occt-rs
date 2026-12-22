@@ -1,7 +1,7 @@
 use occt_rs::{
     BooleanOp::{Common, Cut, Fuse},
     boolean_solids_exact,
-    core::{KernelError, KernelResult, SurfaceDescriptor},
+    core::{KernelResult, SurfaceDescriptor},
     io::{parse_step, read_step_solids, write_step_solids},
     math::{Ax1, Ax3, Point3, Tolerance, Trsf},
     mesh::{analyze_mesh_quality, compute_mass_properties},
@@ -116,11 +116,15 @@ fn analytic_through_hole_and_coaxial_cut_keep_cylinders() -> KernelResult<()> {
     assert_eq!(bitten.len(), 1);
     let [volume, _] = occt_rs::bo::exact_solid_measure(&s, bitten[0])?;
     assert!((volume - (1000. - 4.5 * std::f64::consts::PI)).abs() < 1e-7);
+    // A ball resting on a face stays a second solid, as in `BRepAlgoAPI`.
     let touching = MakeSphere::new(Point3::new(5., 5., 13.), 3.).build(&mut s)?;
-    assert!(matches!(
-        boolean_solids_exact(&mut s, a, touching, Fuse, TOL),
-        Err(KernelError::UnsupportedOperation { .. })
-    ));
+    let pair = boolean_solids_exact(&mut s, a, touching, Fuse, TOL)?;
+    assert_eq!(pair.len(), 2);
+    let mut volume = 0.0;
+    for id in pair {
+        volume += occt_rs::bo::exact_solid_measure(&s, id)?[0];
+    }
+    assert!((volume - (1000. + 36. * std::f64::consts::PI)).abs() < 1e-7);
     let tilted = transform_solid(&mut s, a, &Trsf::rotation(Ax1::OZ, 0.2))?;
     let union = boolean_solids_exact(&mut s, a, tilted, Fuse, TOL)?;
     assert_eq!(union.len(), 1);

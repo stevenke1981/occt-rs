@@ -168,12 +168,21 @@ pub fn tessellate_solid(
     }
     match occt_bo::tessellate_trimmed_solid(store, solid_id, params) {
         Ok(Some(mesh)) if closed(&mesh) => Ok(mesh),
-        _ => grid,
+        // A grid over the whole parameter rectangle of a trimmed face is a
+        // different shape, and an open grid mesh does not bound the solid.
+        _ => match grid {
+            Ok(m) if closed(&m) && (imported || !has_trimmed_quadric(store, solid_id)?) => Ok(m),
+            Ok(_) => Err(occt_core::KernelError::UnsupportedOperation {
+                detail: "tessellate_solid: the faces could not be triangulated watertight".into(),
+            }),
+            error => error,
+        },
     }
 }
 
-/// True if a face the grid tessellator cannot trim is present: a sphere, cone
-/// or torus face not covering its parameter rectangle, or a holed cylinder.
+/// True if a face the grid tessellator cannot trim is present: a sphere, cone,
+/// torus or free-form face not covering its parameter rectangle, or a holed
+/// cylinder.
 fn has_trimmed_quadric(store: &BRepStore, solid_id: SolidId) -> KernelResult<bool> {
     for oriented in store.solid_faces(solid_id)? {
         let face = store.face(oriented.id)?;
@@ -206,10 +215,64 @@ fn has_trimmed_quadric(store: &BRepStore, solid_id: SolidId) -> KernelResult<boo
                     }
                 }
             }
+            None if face.surface.nurbs_surface_data().is_some() => {
+                if !face.inner_wires.is_empty() {
+                    return Ok(true);
+                }
+                for oe in &store.wire(face.outer_wire)?.edges {
+                    let edge = store.edge(oe.id)?;
+                    let Some(curve) = &edge.curve else {
+                        continue;
+                    };
+                    let tolerance = 10.0 * edge.tolerance.max(1e-5);
+                    for alpha in [0.21, 0.5, 0.83] {
+                        let p = curve.point(edge.range.lerp(alpha));
+                        if border_distance(face.surface.as_ref(), p) > tolerance {
+                            return Ok(true);
+                        }
+                    }
+                }
+            }
             _ => {}
         }
     }
     Ok(false)
+}
+
+/// Distance from `p` to the four border isolines of a surface.
+fn border_distance(surface: &dyn occt_core::Surface, p: Point3) -> f64 {
+    let domain = surface.domain();
+    let (u, v) = (domain.u, domain.v);
+    let mut best = f64::INFINITY;
+    for side in 0..4 {
+        let at = |t: f64| {
+            let q = match side {
+                0 => surface.point(u.start, v.lerp(t)),
+                1 => surface.point(u.end, v.lerp(t)),
+                2 => surface.point(u.lerp(t), v.start),
+                _ => surface.point(u.lerp(t), v.end),
+            };
+            q.distance(p)
+        };
+        let nearest = (0..=64)
+            .map(|i| f64::from(i) / 64.0)
+            .min_by(|&a, &b| at(a).total_cmp(&at(b)))
+            .unwrap_or(0.0);
+        let (mut lo, mut hi) = (
+            (nearest - 1.0 / 64.0).max(0.0),
+            (nearest + 1.0 / 64.0).min(1.0),
+        );
+        for _ in 0..60 {
+            let third = (hi - lo) / 3.0;
+            if at(lo + third) < at(hi - third) {
+                hi -= third;
+            } else {
+                lo += third;
+            }
+        }
+        best = best.min(at(0.5 * (lo + hi)));
+    }
+    best
 }
 
 fn on_rectangle(
