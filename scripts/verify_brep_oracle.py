@@ -168,6 +168,11 @@ def trimmed_cases():
         "cut_torus": BRepAlgoAPI_Cut(BRepPrimAPI_MakeTorus(10, 2).Shape(), tilted).Shape(),
         "drilled_cone": BRepAlgoAPI_Cut(cone, side_bore).Shape(),
         "nurbs_cross_drill": BRepBuilderAPI_NurbsConvert(cross).Shape(),
+        # Converted surfaces keep collapsed poles but lose the analytic normal there.
+        "nurbs_sphere": BRepBuilderAPI_NurbsConvert(ball).Shape(),
+        "nurbs_torus": BRepBuilderAPI_NurbsConvert(BRepPrimAPI_MakeTorus(10, 2).Shape()).Shape(),
+        "nurbs_fillet": BRepBuilderAPI_NurbsConvert(filleted()).Shape(),
+        "nurbs_cone": BRepBuilderAPI_NurbsConvert(BRepPrimAPI_MakeCone(3, 0, 7).Shape()).Shape(),
         "mirrored_cylinder": mirrored(cylinder(1, 2, 3, 3, 7)),
         "mirrored_fillet": mirrored(filleted()),
         "mirrored_cross": mirrored(cross),

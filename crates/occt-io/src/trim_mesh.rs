@@ -219,7 +219,7 @@ fn interior(
     polygon: &[Ring],
     scale: Uv,
     params: TessellationParams,
-) -> Vec<Uv> {
+) -> (Vec<Uv>, Uv) {
     let (lo, hi) = bounds(polygon.iter().flatten());
     let mut step = [
         surface_step(surface, 0, (lo, hi), params),
@@ -257,7 +257,7 @@ fn interior(
             }
         }
     }
-    out
+    (out, step)
 }
 
 /// Mean metric lengths of the parameter directions over a region.
@@ -304,25 +304,36 @@ impl Nodes {
     }
 }
 
-/// Midpoints of interior triangle sides under which the surface turns far more
-/// than a grid cell allows: chords that would cut through the body. With
-/// `chords`, the number of boundary nodes, every curved side joining two of
-/// them is taken as well.
+/// What makes a triangle side worth splitting.
+struct Limits {
+    /// Boundary node count, when curved chords between them are lifted too.
+    chords: Option<usize>,
+    /// Linear deflection asked for.
+    tolerance: f64,
+    /// Grid step used for the interior points.
+    step: Uv,
+}
+
+/// Midpoints of the sides that cut through the body: longer than the grid
+/// would make them, with the surface under them turning far and missing them by
+/// more than the tolerance. A crease never stops turning, so the distance is
+/// what ends its refinement.
 fn straying(
     surface: &dyn Surface,
     triangles: &[[usize; 3]],
     nodes: &Nodes,
     walls: &[(usize, usize)],
     polygon: &[Ring],
-    chords: Option<usize>,
+    limits: &Limits,
 ) -> Vec<Uv> {
-    let mut done: HashSet<(usize, usize)> =
-        walls.iter().map(|&(a, b)| (a.min(b), a.max(b))).collect();
+    // No normal at a collapsed pole: what is left of `du x dv` there is noise.
+    let floor = 1e-6 * nodes.scale[0] * nodes.scale[1];
     let normal = |uv: Uv| {
         let (du, dv) = surface.d1(uv[0], uv[1]);
-        du.cross(dv)
+        Some(du.cross(dv)).filter(|n| n.norm() > floor)
     };
-    let normals: Vec<Vec3> = nodes.vertices.iter().map(|&(uv, _)| normal(uv)).collect();
+    let mut done: HashSet<(usize, usize)> =
+        walls.iter().map(|&(a, b)| (a.min(b), a.max(b))).collect();
     let mut out = Vec::new();
     for t in triangles {
         for k in 0..3 {
@@ -331,12 +342,29 @@ fn straying(
                 continue;
             }
             let ((ua, pa), (ub, pb)) = (nodes.vertices[a], nodes.vertices[b]);
+            let chord = limits.chords.is_some_and(|boundary| b < boundary);
+            let long = (0..2).any(|i| (ub[i] - ua[i]).abs() > 1.5 * limits.step[i]);
+            // Ends at one point: a step along a pole, which has no midpoint.
+            if !(chord || long) || pa.distance(pb) <= 1e-9 {
+                continue;
+            }
             let uv = [0.5 * (ua[0] + ub[0]), 0.5 * (ua[1] + ub[1])];
-            let middle = normal(uv);
-            let chord = chords.is_some_and(|boundary| {
-                a.max(b) < boundary && surface.point(uv[0], uv[1]).distance(midpoint(pa, pb)) > 1e-7
-            });
-            if !chord && angle(normals[a], middle) + angle(middle, normals[b]) <= GROSS_TURN {
+            let off = surface.point(uv[0], uv[1]) - midpoint(pa, pb);
+            let chord = chord && off.norm() > 1e-7;
+            let gross = long && {
+                let middle = normal(uv);
+                middle.is_some_and(|middle| {
+                    // A side that ends on a pole is judged by its other half alone.
+                    let turn = match (normal(ua), normal(ub)) {
+                        (Some(start), Some(end)) => angle(start, middle) + angle(middle, end),
+                        (Some(end), None) | (None, Some(end)) => 2.0 * angle(end, middle),
+                        (None, None) => 0.0,
+                    };
+                    // Distance along the normal ignores uneven parameter speed.
+                    turn > GROSS_TURN && off.dot(middle).abs() > limits.tolerance * middle.norm()
+                })
+            };
+            if !chord && !gross {
                 continue;
             }
             // A point hugging the boundary would only make slivers.
@@ -396,15 +424,20 @@ fn face_mesh(
         }
     }
     let boundary = nodes.points.len();
-    for uv in interior(&mapped, &polygon, scale, params) {
+    let (grid, step) = interior(&mapped, &polygon, scale, params);
+    for uv in grid {
         nodes.add(uv, mapped.point(uv[0], uv[1]));
     }
     let mut triangles = crate::cdt::triangulate(&nodes.points, &walls)?;
     // The grid can leave nothing between boundaries far apart along a curved
     // direction; add points until no side strays from the surface.
     for _ in 0..REFINE_PASSES {
-        let chords = lift_chords.then_some(boundary);
-        let extra = straying(&mapped, &triangles, &nodes, &walls, &polygon, chords);
+        let limits = Limits {
+            chords: lift_chords.then_some(boundary),
+            tolerance: params.linear_deflection,
+            step,
+        };
+        let extra = straying(&mapped, &triangles, &nodes, &walls, &polygon, &limits);
         if extra.is_empty() || nodes.points.len() + extra.len() > 2 * MAX_INTERIOR {
             break;
         }
