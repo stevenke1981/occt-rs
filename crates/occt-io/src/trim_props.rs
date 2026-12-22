@@ -30,6 +30,9 @@ const GAUSS: [(f64, f64); 8] = [
     (0.960_289_856_497_536_2, 0.101_228_536_290_376_26),
 ];
 
+/// Bisections allowed per boundary segment; a near-cusp needs about thirty.
+const MAX_SPLITS: u32 = 96;
+
 /// Ascending integration breakpoints of one parameter direction.
 fn breakpoints(knots: Option<&[f64]>, range: ParamRange) -> Vec<f64> {
     let mut breaks = vec![range.start, range.end];
@@ -218,7 +221,8 @@ fn segment_integral(
         Ok([sign * value[0] * step, sign * value[1] * step])
     };
     let whole = gauss(&integrand, 0.0, 1.0)?;
-    adaptive(&integrand, (0.0, 1.0), whole, 0)
+    let mut splits = MAX_SPLITS;
+    adaptive(&integrand, (0.0, 1.0), whole, 0, &mut splits)
 }
 
 fn gauss(f: &dyn Fn(f64) -> KernelResult<[f64; 2]>, a: f64, b: f64) -> KernelResult<[f64; 2]> {
@@ -239,6 +243,7 @@ fn adaptive(
     (a, b): (f64, f64),
     whole: [f64; 2],
     depth: u8,
+    splits: &mut u32,
 ) -> KernelResult<[f64; 2]> {
     let mid = 0.5 * (a + b);
     let left = gauss(f, a, mid)?;
@@ -248,8 +253,12 @@ fn adaptive(
     if close || depth >= 10 {
         return Ok(sum);
     }
-    let left = adaptive(f, (a, mid), left, depth + 1)?;
-    let right = adaptive(f, (mid, b), right, depth + 1)?;
+    // Only boundaries that leave their surface never settle; refuse them.
+    *splits = splits
+        .checked_sub(1)
+        .ok_or_else(|| unsupported("face boundary integral does not converge"))?;
+    let left = adaptive(f, (a, mid), left, depth + 1, splits)?;
+    let right = adaptive(f, (mid, b), right, depth + 1, splits)?;
     Ok([left[0] + right[0], left[1] + right[1]])
 }
 
