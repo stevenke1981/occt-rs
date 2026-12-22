@@ -175,10 +175,9 @@ fn edges_against_faces(model: &mut Model, side: usize) -> KernelResult<()> {
             if !overlap(&chain.bbox, &model.patches[g].bbox) {
                 continue;
             }
-            let surf = model.faces[g].surf;
+            let surf = model.faces[g].surf.clone();
             let curve = chain.curve.clone();
-            let f = |t: f64| surf.implicit(curve.point(t));
-            match curve::roots(&f, chain.speed, chain.a, chain.b) {
+            match surf.crossings(curve.as_ref(), chain.speed, chain.a, chain.b) {
                 Roots::Coincident => {
                     if surf.is_plane() || !boundary.contains(&c) {
                         continue;

@@ -176,10 +176,21 @@ fn spline_base_union_and_explicit_unsupported_intersections() {
     assert_roof(&store, result[0], 0., 4., 0., 2.);
     assert_eq!(store.solid_bbox(result[0]).expect("bounds").min.z, -2.);
     let partial = box_at(&mut store, 1., 0.5, -1., [2., 1., 8.]);
-    for op in [BooleanOp::Cut, BooleanOp::Fuse] {
-        let error = boolean_solids_exact(&mut store, stock, partial, op, Tolerance::STANDARD)
-            .expect_err("reject unsupported result topology");
-        assert!(error.to_string().contains("spline height field"), "{error}");
+    // Beyond the height-field special case: the general engine matches
+    // `BRepAlgoAPI` for a box poking through the spline lid.
+    for (op, volume, area) in [
+        (BooleanOp::Cut, 21.625, 77.308_089_893),
+        (BooleanOp::Fuse, 37.625, 86.891_423_226),
+    ] {
+        let ids = boolean_solids_exact(&mut store, stock, partial, op, Tolerance::STANDARD)
+            .expect("general engine");
+        assert_eq!(ids.len(), 1);
+        validate_solid_geometry(&store, ids[0], Tolerance::STANDARD).expect("geometry");
+        let [v, a] = occt_rs::bo::exact_solid_measure(&store, ids[0]).expect("measure");
+        assert!(
+            (v - volume).abs() < 1e-6 && (a - area).abs() < 1e-6,
+            "{v} {a}"
+        );
     }
     let result = boolean_solids_exact(
         &mut store,
@@ -191,14 +202,14 @@ fn spline_base_union_and_explicit_unsupported_intersections() {
     .expect("intersect a box inside the footprint");
     assert_roof(&store, result[0], 1., 3., 0.5, 1.5);
     let shallow = box_at(&mut store, 0., 0., 4., [2., 2., 3.]);
-    assert!(
-        boolean_solids_exact(
-            &mut store,
-            stock,
-            shallow,
-            BooleanOp::Common,
-            Tolerance::STANDARD
-        )
-        .is_err()
-    );
+    // The roof stays below z = 4 over this footprint, so nothing is common.
+    let common = boolean_solids_exact(
+        &mut store,
+        stock,
+        shallow,
+        BooleanOp::Common,
+        Tolerance::STANDARD,
+    )
+    .expect("disjoint solids");
+    assert!(common.is_empty());
 }

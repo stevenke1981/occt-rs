@@ -15,12 +15,14 @@ mod inside;
 mod load;
 mod measure;
 mod mesh;
+mod nurbs;
 mod pool;
 mod setup;
 mod split;
 mod ssi;
 mod surf;
 mod trace;
+mod traced;
 
 pub use mesh::tessellate_trimmed_solid;
 
@@ -69,7 +71,7 @@ fn evaluate(
     for index in 0..model.faces.len() {
         let (halves, regions) = faces::regions(&mut model, &contacts, index)?;
         let side = model.faces[index].side;
-        let surf = model.faces[index].surf;
+        let surf = model.faces[index].surf.clone();
         let sense = model.faces[index].sense;
         let others: Vec<usize> = (0..model.faces.len())
             .filter(|&i| model.faces[i].side != side)
@@ -129,7 +131,7 @@ fn evaluate(
                 })
                 .collect();
             out.push(OutFace {
-                surf,
+                surf: surf.clone(),
                 sense: sense != flip,
                 halves: picked,
                 loops,

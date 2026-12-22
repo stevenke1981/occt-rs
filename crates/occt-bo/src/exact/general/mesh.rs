@@ -2,7 +2,7 @@
 //! Every edge is sampled once and shared by its faces.
 
 use std::collections::HashMap;
-use std::f64::consts::{PI, TAU};
+use std::f64::consts::PI;
 
 use occt_core::{Curve3d, KernelResult, TessellationParams, TriangleMesh};
 use occt_math::Point3;
@@ -97,12 +97,8 @@ fn wire_loop(
             }
         }
         for i in 1..n {
-            if surf.u_periodic() {
-                uv[i][0] += TAU * ((uv[i - 1][0] - uv[i][0]) / TAU).round();
-            }
-            if surf.v_periodic() {
-                uv[i][1] += TAU * ((uv[i - 1][1] - uv[i][1]) / TAU).round();
-            }
+            let near = uv[i - 1];
+            surf.unwrap_near(&mut uv[i], near);
         }
         chains.push(Some(uv.into_iter().zip(points).collect()));
     }
@@ -126,18 +122,21 @@ fn wire_loop(
             let mut shift = [0.0; 2];
             if let Some((at, point)) = pole.take() {
                 // Run along the pole or apex edge in the boundary direction.
+                let [u_lo, u_hi] = surf.u_window();
+                let period = u_hi - u_lo;
                 let low = match surf.kind {
+                    Kind::Nurbs(ref n) => at[1] < 0.5 * (n.lo[1] + n.hi[1]),
                     Kind::Sphere { .. } => at[1] < 0.0,
                     _ => at[1] < chain[chain.len() / 2].0[1],
                 };
-                let mut span = (start[0] - at[0]).rem_euclid(TAU);
+                let mut span = (start[0] - at[0]).rem_euclid(period);
                 if span < 1e-9 {
-                    span = TAU;
+                    span = period;
                 }
                 if !low {
-                    span -= TAU;
+                    span -= period;
                     if span > -1e-9 {
-                        span = -TAU;
+                        span = -period;
                     }
                 }
                 shift[0] = at[0] + span - start[0];
@@ -146,11 +145,10 @@ fn wire_loop(
                     out.push(([u, at[1]], point));
                 }
             } else {
-                if surf.u_periodic() {
-                    shift[0] = TAU * ((prev[0] - start[0]) / TAU).round();
-                }
-                if surf.v_periodic() {
-                    shift[1] = TAU * ((prev[1] - start[1]) / TAU).round();
+                for k in 0..2 {
+                    if let Some(period) = surf.period(k) {
+                        shift[k] = period * ((prev[k] - start[k]) / period).round();
+                    }
                 }
             }
             for node in &mut chain {
@@ -189,6 +187,32 @@ fn spacing(surf: &Surf, loops: &[Vec<Node>], params: TessellationParams) -> ([f6
     };
     match surf.kind {
         Kind::Plane => ([1.0, 1.0], [0.0, 0.0]),
+        Kind::Nurbs(ref n) => {
+            // Cells follow the turning of the normal along the middle isolines.
+            let mid = [0.5 * (n.lo[0] + n.hi[0]), 0.5 * (n.lo[1] + n.hi[1])];
+            let step = |k: usize| {
+                let span = n.hi[k] - n.lo[k];
+                let (mut turn, mut length) = (0.0, 0.0);
+                for i in 0..32 {
+                    let at = |i: usize| {
+                        let mut q = mid;
+                        q[k] = n.lo[k] + span * (i as f64 + 0.01) / 32.02;
+                        q
+                    };
+                    let (a, b) = (at(i), at(i + 1));
+                    turn += n
+                        .normal(a[0], a[1])
+                        .dot(n.normal(b[0], b[1]))
+                        .clamp(-1.0, 1.0)
+                        .acos();
+                    length += n.point(a[0], a[1]).distance(n.point(b[0], b[1]));
+                }
+                let cells = (turn / angle(0.25 * n.size)).ceil().clamp(8.0, 256.0);
+                (span / cells, length.max(1e-6) / span)
+            };
+            let (u, v) = (step(0), step(1));
+            ([u.1, v.1], [u.0, v.0 * v.1])
+        }
         Kind::Cylinder { r } => ([r, 1.0], [angle(r), 6.0 * r * angle(r)]),
         Kind::Cone { r, a } => {
             let widest = loops
@@ -234,16 +258,11 @@ fn face_mesh(
     let center = |l: &[Node], k: usize| l.iter().map(|n| n.0[k]).sum::<f64>() / l.len() as f64;
     for i in 1..loops.len() {
         for k in 0..2 {
-            let periodic = if k == 0 {
-                surf.u_periodic()
-            } else {
-                surf.v_periodic()
-            };
-            if !periodic {
+            let Some(period) = surf.period(k) else {
                 continue;
-            }
+            };
             let min = loops[0].iter().fold(f64::INFINITY, |m, n| m.min(n.0[k]));
-            let shift = TAU * ((center(&loops[i], k) - min) / TAU).floor();
+            let shift = period * ((center(&loops[i], k) - min) / period).floor();
             for n in &mut loops[i] {
                 n.0[k] -= shift;
             }

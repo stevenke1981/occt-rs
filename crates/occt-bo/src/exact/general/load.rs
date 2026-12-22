@@ -145,7 +145,11 @@ pub(super) fn solid(
             }
             loops.push(lp);
         }
-        if loops.is_empty() && !matches!(surf.kind, Kind::Sphere { .. } | Kind::Torus { .. }) {
+        let closed = matches!(
+            surf.kind,
+            Kind::Sphere { .. } | Kind::Torus { .. } | Kind::Nurbs(_)
+        );
+        if loops.is_empty() && !closed {
             return Err(unsupported("face without a boundary loop"));
         }
         faces.push(Face {

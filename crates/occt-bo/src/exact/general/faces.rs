@@ -1,7 +1,6 @@
 //! Builds the parameter-space half-edges of each face and traces its regions.
 
 use std::collections::HashSet;
-use std::f64::consts::{FRAC_PI_2, TAU};
 
 use occt_core::KernelResult;
 
@@ -23,17 +22,17 @@ impl Builder<'_> {
     /// Adds one directed half of canonical edge `e`.
     fn half(&mut self, e: usize, fwd: bool, role: Role) {
         let model = self.model;
-        let surf = model.faces[self.face].surf;
+        let surf = model.faces[self.face].surf.clone();
         let edge = &model.pool.edges[e];
         let n = sample_count(edge.curve.as_ref());
         let mut uv = pcurve(&surf, edge.curve.as_ref(), edge.a, edge.b, n);
-        let window = [0.0, model.patches[self.face].lo[1]];
-        let periodic = [surf.u_periodic(), surf.v_periodic()];
+        let window = model.patches[self.face].lo;
+        let periodic = [surf.period(0), surf.period(1)];
         for k in 0..2 {
-            if !periodic[k] {
+            let Some(period) = periodic[k] else {
                 continue;
-            }
-            let shift = TAU * ((uv[n / 2][k] - window[k]) / TAU).floor();
+            };
+            let shift = period * ((uv[n / 2][k] - window[k]) / period).floor();
             for q in &mut uv {
                 q[k] -= shift;
             }
@@ -42,12 +41,12 @@ impl Builder<'_> {
         let sign = if fwd { 1.0 } else { -1.0 };
         let d = [sign * (uv[n][0] - uv[0][0]), sign * (uv[n][1] - uv[0][1])];
         for k in 0..2 {
-            if !periodic[k] {
+            let Some(period) = periodic[k] else {
                 continue;
-            }
+            };
             let on_edge = uv.iter().all(|q| {
-                let r = (q[k] - window[k]).rem_euclid(TAU);
-                r < 1e-6 || r > TAU - 1e-6
+                let r = (q[k] - window[k]).rem_euclid(period);
+                r < 1e-6 || r > period - 1e-6
             });
             if on_edge {
                 // Interior lies to the left of the traversal.
@@ -55,7 +54,7 @@ impl Builder<'_> {
                 let value = if toward_positive {
                     window[k]
                 } else {
-                    window[k] + TAU
+                    window[k] + period
                 };
                 for q in &mut uv {
                     q[k] = value;
@@ -96,7 +95,8 @@ impl Builder<'_> {
     }
 
     fn degenerate(&mut self, vertex: usize, v: f64, forward: bool) {
-        let (a, b) = if forward { (0.0, TAU) } else { (TAU, 0.0) };
+        let [lo, hi] = self.model.faces[self.face].surf.u_window();
+        let (a, b) = if forward { (lo, hi) } else { (hi, lo) };
         let sign = if forward { 1.0 } else { -1.0 };
         let uv = (0..=32)
             .map(|i| [a + (b - a) * f64::from(i) / 32.0, v])
@@ -149,12 +149,26 @@ pub(super) fn regions(
     index: usize,
 ) -> KernelResult<(Vec<Half>, Vec<Region>)> {
     // Poles and apices need pool vertices before the shared borrow below.
-    let surf = model.faces[index].surf;
+    let surf = model.faces[index].surf.clone();
     let mut singular: Vec<(usize, f64, bool)> = Vec::new();
     match surf.kind {
+        // A free-form input face lists the poles it contains as degenerate edges.
+        Kind::Nurbs(_) => {
+            for (v, forward) in surf.poles() {
+                let pole = surf.point(surf.u_window()[0], v);
+                let found = model.faces[index]
+                    .singular
+                    .iter()
+                    .copied()
+                    .find(|&i| model.pool.verts.points[i].distance(pole) < 1e-6);
+                if let Some(vertex) = found {
+                    singular.push((vertex, v, forward));
+                }
+            }
+        }
         Kind::Sphere { .. } => {
-            for (v, forward) in [(-FRAC_PI_2, true), (FRAC_PI_2, false)] {
-                let pole = surf.point(0.0, v);
+            for (v, forward) in surf.poles() {
+                let pole = surf.point(surf.u_window()[0], v);
                 match model.trims[index].place(pole)? {
                     Place::In => {
                         singular.push((model.pool.verts.add(pole)?, v, forward));

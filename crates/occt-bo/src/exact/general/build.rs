@@ -33,13 +33,18 @@ impl OutFace {
             .loops
             .iter()
             .flatten()
-            .filter_map(|&h| {
+            .map(|&h| {
                 let half = &self.halves[h];
-                let e = &pool.edges[half.edge?];
-                Some(Side::new(&self.surf, e.curve.clone(), e.a, e.b, half.fwd))
+                match half.edge {
+                    Some(e) => {
+                        let e = &pool.edges[e];
+                        Side::new(&self.surf, e.curve.clone(), e.a, e.b, half.fwd)
+                    }
+                    None => Side::degenerate(half.uv.clone()),
+                }
             })
             .collect();
-        Trim::from_sides(self.surf, sides)
+        Trim::from_sides(self.surf.clone(), sides)
     }
 
     fn interior_point(&self) -> KernelResult<Point3> {
@@ -221,7 +226,10 @@ pub(super) fn write(
                     wires.push(store.add_wire(Wire::new(oriented, true)));
                 }
                 let id = store.add_face(Face {
-                    surface: face.surf.to_surface([lo[0], hi[0]], [lo[1], hi[1]])?,
+                    surface: face
+                        .surf
+                        .clone()
+                        .to_surface([lo[0], hi[0]], [lo[1], hi[1]])?,
                     outer_wire: wires[0],
                     inner_wires: wires[1..].to_vec(),
                     orientation: if face.sense {
