@@ -37,6 +37,32 @@ fn gauss(a: f64, b: f64, f: &mut dyn FnMut(f64) -> [f64; 2]) -> [f64; 2] {
     [sum[0] * half, sum[1] * half]
 }
 
+/// Gauss quadrature that halves the interval until the pair of integrals
+/// settles. Arc length of a free-form surface is no polynomial: a fixed rule
+/// misses it by several parts in ten thousand near a slow stretch of a spline.
+fn adaptive(a: f64, b: f64, f: &mut dyn FnMut(f64) -> [f64; 2]) -> [f64; 2] {
+    fn refine(
+        a: f64,
+        b: f64,
+        whole: [f64; 2],
+        depth: u32,
+        f: &mut dyn FnMut(f64) -> [f64; 2],
+    ) -> [f64; 2] {
+        let mid = 0.5 * (a + b);
+        let (left, right) = (gauss(a, mid, f), gauss(mid, b, f));
+        let sum = [left[0] + right[0], left[1] + right[1]];
+        let settled = (0..2).all(|i| (sum[i] - whole[i]).abs() <= 1e-8 * (sum[i].abs() + 1.0));
+        if settled || depth == 0 {
+            return sum;
+        }
+        let left = refine(a, mid, left, depth - 1, f);
+        let right = refine(mid, b, right, depth - 1, f);
+        [left[0] + right[0], left[1] + right[1]]
+    }
+    let whole = gauss(a, b, f);
+    refine(a, b, whole, 6, f)
+}
+
 /// Distinct interior knot lines of direction `k`, repeated over periods.
 fn knot_lines(surf: &Surf, k: usize) -> Vec<f64> {
     let Kind::Nurbs(n) = &surf.kind else {
@@ -63,7 +89,15 @@ fn knot_lines(surf: &Surf, k: usize) -> Vec<f64> {
 }
 
 /// `[volume, area]` potentials `-int_{v0}^{v} f(u, w) dw`.
-fn potential(surf: &Surf, center: Point3, u: f64, v0: f64, v: f64, lines: &[f64]) -> [f64; 2] {
+fn potential(
+    surf: &Surf,
+    center: Point3,
+    u: f64,
+    v0: f64,
+    v: f64,
+    lines: &[f64],
+    accurate: bool,
+) -> [f64; 2] {
     let step = match surf.kind {
         Kind::Sphere { .. } | Kind::Torus { .. } => FRAC_PI_4,
         _ => f64::INFINITY,
@@ -79,11 +113,16 @@ fn potential(surf: &Surf, center: Point3, u: f64, v0: f64, v: f64, lines: &[f64]
         for i in 0..pieces {
             let a = span[0] + (span[1] - span[0]) * i as f64 / pieces as f64;
             let b = span[0] + (span[1] - span[0]) * (i + 1) as f64 / pieces as f64;
-            let part = gauss(a, b, &mut |w| {
+            let mut integrand = |w: f64| {
                 let (su, sv) = surf.d1(u, w);
                 let n = su.cross(sv);
                 [(surf.point(u, w) - center).dot(n) / 3.0, n.norm()]
-            });
+            };
+            let part = if accurate {
+                adaptive(a, b, &mut integrand)
+            } else {
+                gauss(a, b, &mut integrand)
+            };
             sum[0] -= flip * part[0];
             sum[1] -= flip * part[1];
         }
@@ -98,6 +137,7 @@ pub(super) fn region(
     halves: &[Half],
     loops: &[Vec<usize>],
     center: Point3,
+    accurate: bool,
 ) -> [f64; 2] {
     let v0 = loops
         .first()
@@ -105,6 +145,10 @@ pub(super) fn region(
         .map_or(0.0, |&h| halves[h].uv[0][1]);
     let mut total = [0.0; 2];
     let (u_lines, v_lines) = (knot_lines(surf, 0), knot_lines(surf, 1));
+    // The volume integrand of a spline is smooth; only the area needs the
+    // costly rule.
+    let accurate = accurate && matches!(surf.kind, Kind::Nurbs(_));
+    let rule = if accurate { adaptive } else { gauss };
     for &h in loops.iter().flatten() {
         let half = &halves[h];
         let Some(e) = half.edge else {
@@ -116,8 +160,8 @@ pub(super) fn region(
             stops.extend(u_lines.iter().copied().filter(|&t| t > lo && t < hi));
             stops.sort_by(|x, y| (x * (b[0] - a[0])).total_cmp(&(y * (b[0] - a[0]))));
             for w in stops.windows(2) {
-                let part = gauss(w[0], w[1], &mut |u| {
-                    potential(surf, center, u, v0, a[1], &v_lines)
+                let part = rule(w[0], w[1], &mut |u| {
+                    potential(surf, center, u, v0, a[1], &v_lines, accurate)
                 });
                 total[0] += part[0];
                 total[1] += part[1];
@@ -175,11 +219,13 @@ pub(super) fn region(
             stops.extend(cuts);
             stops.sort_by(f64::total_cmp);
         }
+        // A finely knotted edge (a traced curve) already has short intervals.
+        let along = if stops.len() > 48 { gauss } else { rule };
         for w in stops.windows(2) {
-            let part = gauss(w[0], w[1], &mut |t| {
+            let part = along(w[0], w[1], &mut |t| {
                 let uv = param(t);
                 let du = surf.uv_direction(uv[0], uv[1], edge.curve.d1(t))[0];
-                let g = potential(surf, center, uv[0], v0, uv[1], &v_lines);
+                let g = potential(surf, center, uv[0], v0, uv[1], &v_lines, accurate);
                 [g[0] * du, g[1] * du]
             });
             total[0] += sign * part[0];

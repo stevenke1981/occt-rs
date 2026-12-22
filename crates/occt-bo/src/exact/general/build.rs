@@ -23,8 +23,15 @@ pub(super) struct OutFace {
 }
 
 impl OutFace {
-    pub fn measure(&self, pool: &Pool, center: Point3) -> [f64; 2] {
-        let [v, a] = measure::region(&self.surf, &pool.edges, &self.halves, &self.loops, center);
+    pub fn measure(&self, pool: &Pool, center: Point3, accurate: bool) -> [f64; 2] {
+        let [v, a] = measure::region(
+            &self.surf,
+            &pool.edges,
+            &self.halves,
+            &self.loops,
+            center,
+            accurate,
+        );
         [if self.sense { v } else { -v }, a]
     }
 
@@ -105,7 +112,7 @@ fn solids(pool: &Pool, faces: &[OutFace]) -> KernelResult<Vec<Vec<Vec<usize>>>> 
     for shell in shells(faces)? {
         let volume: f64 = shell
             .iter()
-            .map(|&f| faces[f].measure(pool, center)[0])
+            .map(|&f| faces[f].measure(pool, center, false)[0])
             .sum();
         if volume.abs() < 1e-9 {
             return Err(unsupported("the result contains a shell without volume"));
