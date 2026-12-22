@@ -38,7 +38,7 @@ fn climb(surface: &dyn Surface, mut uv: (f64, f64), axis: usize, sign: f64) -> O
         let (du, dv) = surface.d1(uv.0, uv.1);
         let g = [du, dv].map(|d| sign * [d.x, d.y, d.z][axis]);
         let norm = g[0].hypot(g[1]);
-        if !(norm > 1e-10) || step < 1e-10 {
+        if norm.is_nan() || norm <= 1e-10 || step < 1e-10 {
             break;
         }
         let next = clamp((uv.0 + step * g[0] / norm, uv.1 + step * g[1] / norm));

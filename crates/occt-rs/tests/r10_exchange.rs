@@ -2,6 +2,8 @@
 //! (`scripts/oracle_forma_exchange.py --gen`). Expected values are analytic and
 //! agree with that script's Open CASCADE comparison.
 
+#![allow(clippy::expect_used)]
+
 use std::f64::consts::{PI, TAU};
 use std::ops::Range;
 use std::path::PathBuf;

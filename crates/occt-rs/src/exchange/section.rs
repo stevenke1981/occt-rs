@@ -108,7 +108,7 @@ pub(super) fn surface_parameters(surface: &dyn Surface, p: Point3) -> Option<(f6
         let (du, dv) = surface.d1(best.0, best.1);
         let (e, f, g) = (du.dot(du), du.dot(dv), dv.dot(dv));
         let det = e * g - f * f;
-        if !(det > 1e-20) {
+        if det.is_nan() || det <= 1e-20 {
             break;
         }
         let (a, b) = (du.dot(r), dv.dot(r));
@@ -445,7 +445,7 @@ fn circle(points: &[Point3], tol: f64) -> Option<SectionCurve> {
     let (u, v) = (b - a, c - a);
     let w = u.cross(v);
     let w2 = w.dot(w);
-    if !(w2 > 1e-12 * u.dot(u) * v.dot(v)) {
+    if w2.is_nan() || w2 <= 1e-12 * u.dot(u) * v.dot(v) {
         return None;
     }
     let center = a + (w.cross(u) * v.dot(v) + v.cross(w) * u.dot(u)) * (0.5 / w2);

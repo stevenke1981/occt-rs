@@ -162,14 +162,15 @@ struct Node {
 fn solve4(mut m: [[f64; 5]; 4]) -> Option<[f64; 4]> {
     for col in 0..4 {
         let pivot = (col..4).max_by(|&i, &j| m[i][col].abs().total_cmp(&m[j][col].abs()))?;
-        if !(m[pivot][col].abs() > 1e-12) {
+        if m[pivot][col].is_nan() || m[pivot][col].abs() <= 1e-12 {
             return None;
         }
         m.swap(col, pivot);
         for row in col + 1..4 {
             let f = m[row][col] / m[col][col];
-            for k in col..5 {
-                m[row][k] -= f * m[col][k];
+            let above = m[col];
+            for (value, pivot) in m[row].iter_mut().zip(above).skip(col) {
+                *value -= f * pivot;
             }
         }
     }

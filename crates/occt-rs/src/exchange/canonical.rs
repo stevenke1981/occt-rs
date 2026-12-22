@@ -157,7 +157,7 @@ fn recognise_curve(edge: &Edge) -> Option<(Arc<dyn Curve3d>, ParamRange)> {
     let (u, v) = (b - a, c - a);
     let w = u.cross(v);
     let w2 = w.dot(w);
-    if !(w2 > 1e-12 * u.dot(u) * v.dot(v)) {
+    if w2.is_nan() || w2 <= 1e-12 * u.dot(u) * v.dot(v) {
         return None;
     }
     let centre = a + (w.cross(u) * v.dot(v) + v.cross(w) * u.dot(u)) * (0.5 / w2);

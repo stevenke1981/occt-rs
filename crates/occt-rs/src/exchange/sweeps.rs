@@ -87,7 +87,7 @@ fn extrusion(store: &BRepStore, face: &Face) -> KernelResult<Option<BSplineSurfa
             .iter()
             .all(|&f| (surface.d1(u, domain.v.lerp(f)).1 - direction).norm() <= 1e-12)
     });
-    if !straight || !(square > 0.0) {
+    if !straight || square.is_nan() || square <= 0.0 {
         return Ok(None);
     }
     let middle = domain.u.lerp(0.5);
@@ -108,7 +108,7 @@ fn extrusion(store: &BRepStore, face: &Face) -> KernelResult<Option<BSplineSurfa
         .collect();
     let low = heights.iter().copied().fold(f64::INFINITY, f64::min);
     let high = heights.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    if !(high - low > 1e-9) {
+    if (high - low).is_nan() || high - low <= 1e-9 {
         return Ok(None);
     }
     // The profile's own ends are not heights measured from `start`; pad well.
@@ -143,7 +143,7 @@ fn circle(a: Point3, b: Point3, c: Point3) -> Option<(Point3, Vec3)> {
     let (u, v) = (b - a, c - a);
     let w = u.cross(v);
     let square = w.dot(w);
-    if !(square > 1e-12 * u.dot(u) * v.dot(v)) {
+    if square.is_nan() || square <= 1e-12 * u.dot(u) * v.dot(v) {
         return None;
     }
     let centre = a + (w.cross(u) * v.dot(v) + v.cross(w) * u.dot(u)) * (0.5 / square);
@@ -201,8 +201,8 @@ fn revolution(store: &BRepStore, face: &Face) -> KernelResult<Option<BSplineSurf
     };
     // A full turn as four rational quadratic arcs.
     let data = found.data;
-    let mut grid = vec![Vec::with_capacity(data.control_points.len()); 9];
-    let mut weights = vec![Vec::with_capacity(data.weights.len()); 9];
+    let mut grid = vec![Vec::new(); 9];
+    let mut weights = vec![Vec::new(); 9];
     for (&pole, &weight) in data.control_points.iter().zip(&data.weights) {
         let (height, r) = split(pole);
         let base = centre + axis * height;

@@ -33,7 +33,7 @@ struct Item {
 
 fn item(store: &mut BRepStore, id: SolidId) -> KernelResult<Item> {
     let properties = measure(store, id)?;
-    if !(properties.volume > 0.0) {
+    if properties.volume.is_nan() || properties.volume <= 0.0 {
         return Err(KernelError::InvalidTopology {
             detail: "a solid has no positive volume".into(),
         });
