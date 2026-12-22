@@ -21,7 +21,7 @@ const MAX_DEGREE: usize = 25;
 
 /// A bounded curve with exact geometry, running from `start()` to `end()`.
 #[derive(Debug, Clone)]
-pub(super) enum Geo {
+pub(crate) enum Geo {
     Line {
         a: Point3,
         b: Point3,

@@ -26,10 +26,7 @@ pub(super) struct Nurbs {
 }
 
 impl Nurbs {
-    pub fn new(surface: &dyn Surface, data: NurbsSurfaceData) -> KernelResult<Self> {
-        let domain = surface.domain();
-        let lo = [domain.u.start, domain.v.start];
-        let hi = [domain.u.end, domain.v.end];
+    pub fn new(data: NurbsSurfaceData) -> KernelResult<Self> {
         let mut points = data.control_grid.iter().flatten();
         let first = *points
             .next()
@@ -47,6 +44,10 @@ impl Nurbs {
             data.control_grid.clone(),
             data.weights.clone(),
         )?);
+        // The data's own parameters: the source surface may count differently.
+        let domain = surface.domain();
+        let lo = [domain.u.start, domain.v.start];
+        let hi = [domain.u.end, domain.v.end];
         let at = |i: usize, k: usize| lo[k] + (hi[k] - lo[k]) * i as f64 / 16.0;
         let gap = 1e-8 * size.max(1.0);
         let closed = [
@@ -203,22 +204,27 @@ impl Nurbs {
                 return found;
             }
         }
-        let mut best = [(f64::INFINITY, [0.0; 2]); 4];
-        for &(q, s) in &self.seeds {
-            let d = s.distance_squared(p);
-            if d < best[3].0 {
-                best[3] = (d, q);
-                best.sort_by(|a, b| a.0.total_cmp(&b.0));
-            }
-        }
+        let mut ranked: Vec<(f64, [f64; 2])> = self
+            .seeds
+            .iter()
+            .map(|&(q, s)| (s.distance_squared(p), q))
+            .collect();
+        ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // Neighbouring seeds fall into the same valley, so start from seeds
+        // that are apart in the parameters.
+        let apart = |a: [f64; 2], b: [f64; 2]| {
+            (0..2).any(|k| (a[k] - b[k]).abs() > 0.12 * (self.hi[k] - self.lo[k]))
+        };
         let mut out = ([0.0; 2], f64::INFINITY);
-        for (d, q) in best {
-            if d.is_finite() {
+        let mut tried: Vec<[f64; 2]> = Vec::new();
+        for (_, q) in ranked {
+            if tried.iter().all(|&t| apart(t, q)) {
+                tried.push(q);
                 let found = self.descend(p, q);
                 if found.1 < out.1 {
                     out = found;
                 }
-                if out.1 < 1e-12 {
+                if out.1 < 1e-9 || tried.len() == 8 {
                     break;
                 }
             }

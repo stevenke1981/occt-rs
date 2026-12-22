@@ -66,10 +66,7 @@ impl Surf {
                         "face surface is neither analytic nor a NURBS surface",
                     ));
                 };
-                (
-                    Ax3::STANDARD,
-                    Kind::Nurbs(Arc::new(Nurbs::new(surface, data)?)),
-                )
+                (Ax3::STANDARD, Kind::Nurbs(Arc::new(Nurbs::new(data)?)))
             }
         };
         let hand = frame.x_dir.cross(frame.y_dir).dot(frame.z_dir.as_vec());

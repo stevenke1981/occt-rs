@@ -100,7 +100,15 @@ fn wire_loop(
         if oe.orientation == Orientation::Reversed {
             points.reverse();
         }
-        let mut uv: Vec<[f64; 2]> = points.iter().map(|&p| surf.invert(p)).collect();
+        // Each sample continues from the one before it.
+        let mut uv: Vec<[f64; 2]> = Vec::with_capacity(points.len());
+        for &p in &points {
+            let q = match uv.last() {
+                Some(&near) => surf.invert_near(p, near),
+                None => surf.invert(p),
+            };
+            uv.push(q);
+        }
         let n = uv.len();
         for i in 0..n {
             if surf.singular(points[i]) {

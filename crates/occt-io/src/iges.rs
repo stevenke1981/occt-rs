@@ -4,9 +4,9 @@
 //! The curve and surface lists below are the low level interface for types
 //! 100, 110, 126 and 128.
 
-mod curve;
+pub(crate) mod curve;
 mod export;
-mod nurbs;
+pub(crate) mod nurbs;
 mod parse;
 mod revolution;
 mod shapes;
