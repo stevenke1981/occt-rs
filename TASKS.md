@@ -291,3 +291,12 @@ Rust 1.95.0 release，基準與本次版本各預熱一次後，交替執行 7 �
 | OCP 交叉驗證 | [verify_ocp_interop.py](scripts/verify_ocp_interop.py) 的 `properties()` 改用 adaptive `BRepGProp.VolumeProperties_s`／`SurfaceProperties_s(..., 1e-9)`，避開固定積分在 trimmed cylinder 交線上的 `1e-4` 偏差；完整腳本 exit `0`，全數案例 PASS。 | PASS |
 | 工作區 | `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` 全數通過；README 更新曲面交線與曲線化能力。 | PASS |
 
+## Wave 22
+
+基準 `ce69227`。Windows x86-64 MSVC、Intel Core i7-11800H、rustc 1.95.0。
+
+| 目標 | 觀察與證據 | 狀態 |
+| --- | --- | --- |
+| 方盒與凸出圓柱凸台精確聯集 | 新增 [boss.rs](crates/occt-bo/src/exact/round/boss.rs) 並接入 [round.rs](crates/occt-bo/src/exact/round.rs)：支援軸對齊方盒與徑向完全位於盒內、軸向凸出頂面和／或底面的圓柱 `Fuse`（雙向操作數皆可），維持解析 `Plane`、`Cylinder`、共用接縫邊與水密外殼。 | PASS |
+| 測試與 OCP 交叉驗證 | [wave22_boss.rs](crates/occt-rs/tests/wave22_boss.rs) 驗證單面／雙面凸台與雙向操作數、拓撲封閉、STEP 保留 `CYLINDRICAL_SURFACE` 並通過往返水密與體積檢查，以及凸出圓柱的 `Cut`／`Common` 保持精確。新增案例至 [verify_ocp_interop.py](scripts/verify_ocp_interop.py)（`box-fuse-top`、`box-fuse-bottom`、`box-fuse-both`、`top-fuse-box`），完整腳本 exit `0`。 | PASS |
+| 工作區 | `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` 全數通過；README 更新精確布林能力。 | PASS |

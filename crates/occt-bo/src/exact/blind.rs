@@ -29,7 +29,7 @@ pub(super) fn linear_edge(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn plane_face(
+pub(super) fn plane_face(
     store: &mut BRepStore,
     origin: Point3,
     x_dir: Dir3,

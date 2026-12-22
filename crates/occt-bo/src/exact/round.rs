@@ -10,6 +10,7 @@ use occt_topo::{
 };
 use std::f64::consts::TAU;
 
+mod boss;
 mod eccentric;
 mod layered;
 
@@ -172,6 +173,23 @@ pub(super) fn apply(
             return super::notch::apply(s, bb, c.frame(c.lo), c.r, c.hi - c.lo, op, eps).map(Some);
         }
         return Err(unsupported("cylinder reaches a lateral box face"));
+    }
+    if op == BooleanOp::Fuse && (c.lo < bb.min.z - eps || c.hi > bb.max.z + eps) {
+        let top_cap = (c.hi > bb.max.z + eps).then_some(c.hi);
+        let bottom_cap = (c.lo < bb.min.z - eps).then_some(c.lo);
+        let boss = boss::build_boss_box(
+            s,
+            bb,
+            boss::BossCenter {
+                x: c.x,
+                y: c.y,
+                r: c.r,
+            },
+            top_cap,
+            bottom_cap,
+            eps,
+        )?;
+        return Ok(Some(vec![boss]));
     }
     let ids = match op {
         BooleanOp::Common => vec![c.segment(s, lo, hi)?],
