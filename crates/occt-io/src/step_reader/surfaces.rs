@@ -7,12 +7,11 @@ use occt_core::{
     Curve3d, KernelResult, ParamRange, RawNurbsSurface, Surface, SurfaceDescriptor, TrimDomain,
     UvRange,
 };
-use occt_math::Point3;
 
 use super::args::{Args, unsupported};
 use super::curves::MAX_NESTING;
 use super::{StepEntity, StepLoader};
-use crate::imported::descriptor_domain;
+use crate::imported::{descriptor_domain, spline_domain};
 use crate::step_units::{component, invalid};
 use crate::swept::{ExtrusionSurface, OffsetSurface, RevolutionSurface};
 
@@ -33,28 +32,6 @@ fn profile_range(from: f64, to: f64) -> KernelResult<ParamRange> {
 
 fn closes(curve: &dyn Curve3d, range: ParamRange) -> bool {
     curve.point(range.start).distance(curve.point(range.end)) <= 1e-6
-}
-
-fn spline_domain(surface: &dyn Surface) -> TrimDomain {
-    let natural = surface.domain();
-    let (u, v) = (natural.u, natural.v);
-    let samples = |r: ParamRange| (0..=8).map(move |i| r.lerp(f64::from(i) / 8.0));
-    let joined = |a: Point3, b: Point3| a.distance(b) <= 1e-6;
-    let u_closed = samples(v).all(|b| joined(surface.point(u.start, b), surface.point(u.end, b)));
-    let v_closed = samples(u).all(|a| joined(surface.point(a, v.start), surface.point(a, v.end)));
-    let pole = |at: f64| {
-        let first = surface.point(u.start, at);
-        samples(u)
-            .all(|a| joined(surface.point(a, at), first))
-            .then_some(at)
-    };
-    TrimDomain {
-        natural,
-        u_period: u_closed.then(|| u.length()),
-        v_period: v_closed.then(|| v.length()),
-        lower_pole: pole(v.start),
-        upper_pole: pole(v.end),
-    }
 }
 
 impl StepLoader<'_> {
