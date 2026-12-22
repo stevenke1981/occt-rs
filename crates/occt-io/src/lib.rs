@@ -8,6 +8,7 @@ pub mod gltf;
 pub mod iges;
 pub mod iges_wire;
 pub mod obj;
+pub mod occt_brep;
 pub mod ply;
 pub mod step;
 pub mod step_asm;
@@ -30,6 +31,7 @@ pub use iges::{
 };
 pub use iges_wire::write_iges_solid_wireframe;
 pub use obj::{read_obj, write_obj};
+pub use occt_brep::{BrepImport, read_brep, read_brep_solids};
 pub use ply::{read_ply, write_ply_ascii, write_ply_binary};
 pub use step::{
     StepDocument, StepEntity, StepProtocol, extract_cartesian_points, parse_step,
