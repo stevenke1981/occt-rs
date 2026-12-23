@@ -321,6 +321,33 @@ def stray_faces(shape, truth):
     return stray
 
 
+# Disagreements settled by scripts/oracle_rays.py, which computes volume and
+# area from the operands alone and shares no code with either engine: the
+# (seed, step) and its independent volume and area. Ours matches these to a few
+# parts per million and Open CASCADE does not.
+PROVEN = {
+    # OCCT drops a real 0.03 solid (all its points are inside the set).
+    (237, 2): (473.169450, 485.967783),
+    # OCCT's area of a trimmed extrusion face is 4e-5 low.
+    (246, 2): (305.806921, 336.814422),
+    (246, 3): (448.707016, 491.892211),
+    # OCCT's volume of a cylinder, ball and box result is off.
+    (519, 3): (93.685352, 162.877885),
+    (519, 5): (6.543817, 28.588800),
+}
+
+
+def proven(seed, step, volume, area, problems):
+    """True if the only dispute is with Open CASCADE's numbers and ours agrees
+    with the independent ones."""
+    if (seed, step) not in PROVEN:
+        return False
+    if not all(p.startswith(("volume", "solids")) for p in problems.split("; ")):
+        return False
+    v, a = PROVEN[seed, step]
+    return abs(volume - v) < 2e-5 * v and abs(area - a) < 3e-5 * a
+
+
 def adjudicate(job):
     """True if the disagreement at one step is Open CASCADE's error: every face
     of ours is on the true boundary, and either a face of theirs is not or point
@@ -557,7 +584,12 @@ def main():
             if count and file is None and f"{seed}-{step}" in checked:
                 oracle_bad.append((seed, step, "OCCT timed out reading our STEP"))
             if problems:
-                disputed.append((seed, step, exchange, "; ".join(problems), volume, v))
+                joined = "; ".join(problems)
+                if proven(seed, step, volume, area, joined):
+                    counts["OCCT wrong"] += 1
+                    theirs_wrong.append((seed, step, joined))
+                else:
+                    disputed.append((seed, step, exchange, joined, volume, v))
             else:
                 counts["match"] += 1
             if count and mesh < 0:
