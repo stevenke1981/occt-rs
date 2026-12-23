@@ -84,8 +84,51 @@ fn totals(set: &ShapeSet, parts: Range<usize>) -> KernelResult<[(usize, f64); 2]
     Ok(total)
 }
 
-fn same(expected: (usize, f64), found: (usize, f64)) -> bool {
-    found.0 == expected.0 && (found.1 - expected.1).abs() <= 1e-6 * expected.1.abs().max(1.0)
+fn same(expected: (usize, f64), found: (usize, f64), slack: f64) -> bool {
+    found.0 == expected.0
+        && (found.1 - expected.1).abs() <= 1e-6 * expected.1.abs().max(1.0) + slack
+}
+
+/// How far the volume and area of parts whose edges lie off their faces are
+/// uncertain: every edge may move by its tolerance, which the file does not
+/// carry. Zero for edges as exact as the kernel makes them.
+fn boundary_slack(set: &ShapeSet, parts: Range<usize>) -> KernelResult<[f64; 2]> {
+    let store = &set.store;
+    let mut strips = 0.0;
+    let mut reach: f64 = 0.0;
+    let mut origin = None;
+    for part in &set.parts[parts] {
+        let shells = match part.body {
+            Body::Solid(id) => {
+                let solid = store.solid(id)?;
+                let mut all = vec![solid.outer_shell];
+                all.extend(&solid.inner_shells);
+                all
+            }
+            Body::Shell(id) => vec![id],
+        };
+        for shell in shells {
+            for face in &store.shell(shell)?.faces {
+                let face = store.face(face.id)?;
+                for &wire in std::iter::once(&face.outer_wire).chain(&face.inner_wires) {
+                    for oriented in &store.wire(wire)?.edges {
+                        let edge = store.edge(oriented.id)?;
+                        let start = store.vertex(edge.start)?.point;
+                        reach = reach.max(origin.get_or_insert(start).distance(start));
+                        let Some(curve) = edge.curve.as_ref().filter(|_| edge.tolerance > 1e-6)
+                        else {
+                            continue;
+                        };
+                        let at = |i: u32| curve.point(edge.range.lerp(f64::from(i) / 32.0));
+                        let length: f64 = (0..32).map(|i| at(i).distance(at(i + 1))).sum();
+                        strips += edge.tolerance * length;
+                    }
+                }
+            }
+        }
+    }
+    // Each strip bounds a cone towards the origin of at most this height.
+    Ok([strips * reach / 3.0, strips])
 }
 
 /// Number and total length of wires, by Gauss quadrature on each edge.
@@ -179,22 +222,23 @@ pub fn write_shapes(
     if text.len() > MAX_OUTPUT_BYTES {
         return Err(unsupported("the result is larger than 256 MiB"));
     }
+    let slack = boundary_slack(set, parts.clone())?;
     let expected = totals(set, parts)?;
     let reread = load_bytes(text.as_bytes(), None)?;
     let found = totals(&reread, 0..reread.parts.len())?;
     // IGES and BREP readers may sew shells together differently.
-    let shells = format != Format::Step || same(expected[1], found[1]);
+    let shells = format != Format::Step || same(expected[1], found[1], slack[1]);
     let drawn = wire_totals(&set.store, &wires)?;
     if !wires.is_empty() {
         let read = wire_totals(&reread.store, &reread.wires)?;
-        if !same(drawn, read) {
+        if !same(drawn, read, 0.0) {
             return Err(KernelError::IoFormatError {
                 format: "exchange",
                 detail: format!("the written wires do not read back: {drawn:?} became {read:?}"),
             });
         }
     }
-    if !same(expected[0], found[0]) || !shells {
+    if !same(expected[0], found[0], slack[0]) || !shells {
         return Err(KernelError::IoFormatError {
             format: "exchange",
             detail: format!(

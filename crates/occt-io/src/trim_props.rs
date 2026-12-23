@@ -199,7 +199,13 @@ fn segment_integral(
         ];
         let (uv, rate) = match *segment {
             Segment::Pole { .. } => (guess, [uv1[0] - uv0[0], uv1[1] - uv0[1]]),
-            Segment::Edge { edge, from, to, .. } => {
+            Segment::Edge {
+                edge,
+                from,
+                to,
+                pulls,
+                ..
+            } => {
                 let curve = store
                     .edge(edge)?
                     .curve
@@ -208,13 +214,17 @@ fn segment_integral(
                 let params = &samples[&edge];
                 let span = params[to] - params[from];
                 let t = params[from] + span * s;
-                let found = invert(field.surface, curve.point(t), Some(guess))?;
+                let found = invert(
+                    field.surface,
+                    curve.point(t) + pulls[0] * (1.0 - s) + pulls[1] * s,
+                    Some(guess),
+                )?;
                 let uv = [
                     near(found[0], guess[0], field.period[0]),
                     near(found[1], guess[1], field.period[1]),
                 ];
                 let (du, dv) = field.surface.d1(uv[0], uv[1]);
-                let c = curve.d1(t) * span;
+                let c = curve.d1(t) * span + (pulls[1] - pulls[0]);
                 let (e, f, g) = (du.dot(du), du.dot(dv), dv.dot(dv));
                 let (a, b) = (du.dot(c), dv.dot(c));
                 let det = e * g - f * f;
@@ -240,6 +250,26 @@ fn segment_integral(
     let whole = gauss(&integrand, 0.0, 1.0)?;
     let mut splits = MAX_SPLITS;
     adaptive(&integrand, (0.0, 1.0), whole, 0, &mut splits)
+}
+
+/// Straight pieces closing the gaps between consecutive edges, which edges
+/// joined within a tolerance leave in the parameter plane.
+fn gap_segments(found: &Loop, period: [Option<f64>; 2]) -> Vec<Segment> {
+    let mut out = Vec::new();
+    let mut close = |uv0: Uv, uv1: Uv| {
+        if (0..2).any(|k| (uv1[k] - uv0[k]).abs() > 1e-9) {
+            out.push(Segment::Pole { uv0, uv1 });
+        }
+    };
+    for pair in found.segments.windows(2) {
+        close(pair[0].ends().1, pair[1].ends().0);
+    }
+    if let (Some(first), Some(last)) = (found.segments.first(), found.segments.last()) {
+        let start = first.ends().0;
+        let turned = |k: usize| start[k] + f64::from(found.winding[k]) * period[k].unwrap_or(0.0);
+        close(last.ends().1, [turned(0), turned(1)]);
+    }
+    out
 }
 
 fn gauss(f: &dyn Fn(f64) -> KernelResult<Terms>, a: f64, b: f64) -> KernelResult<Terms> {
@@ -334,9 +364,12 @@ fn face_integral(store: &BRepStore, face: FaceId, origin: Point3) -> KernelResul
     }
     let gauge = gauge(&loops, &trim)?;
     let mut sum = [0.0; TERMS];
-    for segment in loops.iter().flat_map(|l| &l.segments) {
-        let part = segment_integral(store, &field, &samples, segment, gauge)?;
-        add_scaled(&mut sum, part, 1.0);
+    for found in &loops {
+        let gaps = gap_segments(found, field.period);
+        for segment in found.segments.iter().chain(&gaps) {
+            let part = segment_integral(store, &field, &samples, segment, gauge)?;
+            add_scaled(&mut sum, part, 1.0);
+        }
     }
     if closed {
         // On a closed surface the loops define the region modulo the whole surface.

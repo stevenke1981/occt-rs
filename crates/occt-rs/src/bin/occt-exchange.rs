@@ -17,7 +17,8 @@ const DEADLINE: Duration = Duration::from_secs(120);
 const USAGE: &str = "occt-exchange info FILE [--mesh] [--tolerance MM]
 occt-exchange convert INPUT OUTPUT [--protocol ap203|ap214|ap242]
 occt-exchange section|cut|add|intersect A B NEW.step [--protocol ap203|ap214|ap242]
-occt-exchange sew NEW_OUTPUT INPUT... [--tolerance MM]";
+occt-exchange sew NEW_OUTPUT INPUT... [--tolerance MM]
+occt-exchange repair INPUT NEW_OUTPUT [--tolerance MM] [--protocol ap203|ap214|ap242]";
 
 struct Options {
     words: Vec<String>,
@@ -343,8 +344,56 @@ fn run(options: &Options) -> Option<KernelResult<Json>> {
             ]);
             Ok(fields(out))
         }),
+        ["repair", input, output] => destination(output).and_then(|path| {
+            let mut set = exchange::load_path(Path::new(input), MAX_INPUT_BYTES)?;
+            let report = exchange::repair(&mut set, options.tolerance.unwrap_or(1e-3))?;
+            let mut out = save(&mut set, &path, options)?;
+            out.extend(repair_json(&report));
+            Ok(fields(out))
+        }),
         _ => return None,
     })
+}
+
+fn repair_json(report: &exchange::RepairReport) -> Vec<(&'static str, Json)> {
+    let boundaries = report
+        .free_boundaries
+        .iter()
+        .map(|b| {
+            Json::Obj(vec![
+                ("edges", Json::count(b.edges)),
+                ("closed", Json::Bool(b.closed)),
+                ("length", Json::Num(b.length)),
+                ("bbox", bbox(Some(b.bbox))),
+            ])
+        })
+        .collect();
+    let counts = [
+        ("weldedVertices", report.welded_vertices),
+        ("mergedEdges", report.merged_edges),
+        ("splitEdges", report.split_edges),
+        ("flippedFaces", report.flipped_faces),
+        ("reversedLoops", report.reversed_loops),
+        ("addedSeams", report.added_seams),
+        ("removedSmallEdges", report.removed_small_edges),
+        ("removedSmallFaces", report.removed_small_faces),
+        ("removedSliverFaces", report.removed_sliver_faces),
+        ("removedDuplicateFaces", report.removed_duplicate_faces),
+        ("solidBodies", report.solids),
+        ("openShells", report.open_shells),
+        ("nestedShells", report.nested_shells),
+    ];
+    let mut out: Vec<(&'static str, Json)> = counts
+        .into_iter()
+        .map(|(key, value)| (key, Json::count(value)))
+        .collect();
+    out.extend([
+        ("maxMovement", Json::Num(report.max_movement)),
+        ("maxSurfaceGap", Json::Num(report.max_surface_gap)),
+        ("closed", Json::Bool(report.closed)),
+        ("freeBoundaries", Json::Arr(boundaries)),
+    ]);
+    out
 }
 
 fn kind(error: &KernelError) -> &'static str {

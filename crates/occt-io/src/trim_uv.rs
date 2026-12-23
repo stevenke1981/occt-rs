@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use occt_core::{KernelError, KernelResult, Surface, SurfaceDescriptor, TrimDomain};
-use occt_math::Point3;
+use occt_math::{Point3, Vec3};
 use occt_topo::{BRepStore, EdgeId, Face, Orientation, WireId};
 
 use crate::imported::{ImportedSurface, descriptor_domain};
@@ -23,6 +23,9 @@ pub(crate) enum Segment {
         to: usize,
         uv0: Uv,
         uv1: Uv,
+        /// What moves the two ends onto the pole a slightly displaced edge
+        /// misses; zero elsewhere. Blended linearly along the segment.
+        pulls: [Vec3; 2],
     },
     /// Passage along a collapsed boundary, where all `u` give one point.
     Pole { uv0: Uv, uv1: Uv },
@@ -89,13 +92,16 @@ pub(crate) fn near(value: f64, reference: f64, period: Option<f64>) -> f64 {
     period.map_or(value, |p| value + p * ((reference - value) / p).round())
 }
 
+/// Distance within which a point is on a pole.
+const POLE_REACH: f64 = 1e-6;
+
 /// The collapsed boundary `p` lies on, as its `v` value and whether it is the upper one.
-fn pole_at(surface: &dyn Surface, trim: &TrimDomain, p: Point3) -> Option<(f64, bool)> {
+fn pole_at(surface: &dyn Surface, trim: &TrimDomain, p: Point3, reach: f64) -> Option<(f64, bool)> {
     [(trim.lower_pole, false), (trim.upper_pole, true)]
         .into_iter()
         .find_map(|(pole, upper)| {
             let v = pole?;
-            (surface.point(trim.natural.u.start, v).distance(p) <= 1e-6).then_some((v, upper))
+            (surface.point(trim.natural.u.start, v).distance(p) <= reach).then_some((v, upper))
         })
 }
 
@@ -119,6 +125,36 @@ fn pole_travel(from: f64, to: f64, upper: bool, period: Option<f64>) -> f64 {
     }
 }
 
+/// How near to a pole the end of an edge of this face means the pole itself.
+/// The edges of repaired or tolerant faces lie off their surface, so they miss
+/// its poles by as much, where `u` turns within that distance.
+fn pole_reach(
+    store: &BRepStore,
+    face: &Face,
+    surface: &dyn Surface,
+    trim: &TrimDomain,
+    samples: &Samples,
+) -> KernelResult<f64> {
+    let mut miss: f64 = 0.0;
+    if trim.lower_pole.is_none() && trim.upper_pole.is_none() {
+        return Ok(POLE_REACH);
+    }
+    for wire in std::iter::once(face.outer_wire).chain(face.inner_wires.iter().copied()) {
+        for oriented in &store.wire(wire)?.edges {
+            let edge = store.edge(oriented.id)?;
+            let (Some(curve), Some(params)) = (&edge.curve, samples.get(&oriented.id)) else {
+                continue;
+            };
+            for &t in params {
+                let p = curve.point(t);
+                let uv = invert(surface, p, None)?;
+                miss = miss.max(surface.point(uv[0], uv[1]).distance(p));
+            }
+        }
+    }
+    Ok((4.0 * miss).clamp(POLE_REACH, 0.1))
+}
+
 struct Run {
     segments: Vec<Segment>,
     first_pole: Option<(f64, bool)>,
@@ -132,6 +168,7 @@ fn append_edge(
     trim: &TrimDomain,
     samples: &Samples,
     (edge_id, orientation): (EdgeId, Orientation),
+    reach: f64,
 ) -> KernelResult<()> {
     let edge = store.edge(edge_id)?;
     let curve = edge
@@ -148,8 +185,20 @@ fn append_edge(
     }
     let points: Vec<Point3> = order.iter().map(|&k| curve.point(params[k])).collect();
     let n = points.len();
-    let poles: Vec<Option<(f64, bool)>> =
-        (0..n).map(|i| pole_at(surface, trim, points[i])).collect();
+    let poles: Vec<Option<(f64, bool)>> = (0..n)
+        .map(|i| {
+            let reach = if i == 0 || i == n - 1 {
+                reach
+            } else {
+                POLE_REACH
+            };
+            pole_at(surface, trim, points[i], reach)
+        })
+        .collect();
+    let pull = |i: usize| match poles[i] {
+        Some((v, _)) => surface.point(trim.natural.u.start, v) - points[i],
+        _ => Vec3::ZERO,
+    };
 
     // Unwrap from the middle outwards so seam samples follow their neighbours.
     let mut uv = vec![[f64::NAN; 2]; n];
@@ -208,6 +257,7 @@ fn append_edge(
             to: order[i + 1],
             uv0: uv[i],
             uv1: uv[i + 1],
+            pulls: [pull(i), pull(i + 1)],
         });
     }
     run.last = Some(uv[n - 1]);
@@ -220,6 +270,7 @@ fn wire_loop(
     trim: &TrimDomain,
     wire: WireId,
     samples: &Samples,
+    reach: f64,
 ) -> KernelResult<Option<Loop>> {
     let mut run = Run {
         segments: Vec::new(),
@@ -229,7 +280,7 @@ fn wire_loop(
     for oriented in &store.wire(wire)?.edges {
         if !store.edge(oriented.id)?.is_degenerated {
             let edge = (oriented.id, oriented.orientation);
-            append_edge(&mut run, store, surface, trim, samples, edge)?;
+            append_edge(&mut run, store, surface, trim, samples, edge, reach)?;
         }
     }
     let (Some(first), Some(mut last)) = (run.segments.first().map(|s| s.ends().0), run.last) else {
@@ -265,9 +316,10 @@ pub(crate) fn face_loops(
     trim: &TrimDomain,
     samples: &Samples,
 ) -> KernelResult<Vec<Loop>> {
+    let reach = pole_reach(store, face, surface, trim, samples)?;
     let mut loops = Vec::new();
     for wire in std::iter::once(face.outer_wire).chain(face.inner_wires.iter().copied()) {
-        if let Some(found) = wire_loop(store, surface, trim, wire, samples)? {
+        if let Some(found) = wire_loop(store, surface, trim, wire, samples, reach)? {
             loops.push(found);
         }
     }

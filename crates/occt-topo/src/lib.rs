@@ -13,6 +13,7 @@ mod face_uv;
 pub mod fix;
 pub mod heal;
 pub mod pattern;
+mod repair_faces;
 pub mod sewing;
 pub mod store;
 pub mod tolerance;

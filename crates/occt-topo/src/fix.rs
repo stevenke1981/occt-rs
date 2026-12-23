@@ -10,6 +10,7 @@ use occt_math::{BBox3, Point3, Tolerance, Vec3};
 use crate::boundary::{FreeBoundary, ShellDiagnostics, boundaries_of, shell_diagnostics};
 use crate::curve_match::Segment;
 use crate::face_uv::FaceUv;
+use crate::repair_faces::{Outline, add_seams, orient_loops, overlaps, surface_gap};
 use crate::sewing::{SewOptions, Stitched, orient_faces, stitch};
 use crate::store::BRepStore;
 use crate::types::{
@@ -30,6 +31,10 @@ pub struct FixOptions {
     pub remove_sliver_faces: bool,
     /// Drop faces covering the same region as an earlier one.
     pub remove_duplicate_faces: bool,
+    /// Turn wires that run the wrong way about their surface normal.
+    pub fix_loops: bool,
+    /// Join the two rings of a cylinder or cone band by a seam edge.
+    pub add_seams: bool,
 }
 
 impl Default for FixOptions {
@@ -41,6 +46,8 @@ impl Default for FixOptions {
             remove_small_edges: true,
             remove_sliver_faces: true,
             remove_duplicate_faces: true,
+            fix_loops: true,
+            add_seams: true,
         }
     }
 }
@@ -81,11 +88,26 @@ pub struct FixResult {
     pub removed_duplicate_faces: usize,
     /// Largest distance closed by sewing.
     pub max_gap: f64,
+    /// Faces dropped because every edge was within the tolerance.
+    pub removed_small_faces: usize,
+    pub reversed_loops: usize,
+    pub added_seams: usize,
+    /// Largest distance of any point of a face boundary, given or repaired,
+    /// from the other. Never more than the tolerance.
+    pub max_movement: f64,
+    /// Largest distance of a repaired boundary from its surface.
+    pub max_surface_gap: f64,
+    /// Faces sharing area with each other, which no repair here resolves.
+    pub overlapping_faces: Vec<(FaceId, FaceId)>,
+    /// `(repaired, given)` for every face kept.
+    pub face_origins: Vec<(FaceId, FaceId)>,
 }
 
 #[derive(Default)]
 struct Prepared {
     faces: Vec<FaceId>,
+    /// The given face of each entry of `faces`.
+    origins: Vec<FaceId>,
     reordered_wires: usize,
     removed_small_edges: usize,
 }
@@ -215,6 +237,7 @@ fn prepare(
         if outer_gone {
             continue;
         }
+        out.origins.push(face_id);
         out.faces.push(if changed {
             let outer_wire = wires.remove(0);
             store.add_face(Face {
@@ -452,11 +475,16 @@ fn assemble(
         },
     )?;
     let tol = options.tolerance.confusion.max(1e-9);
+    let sewn = stitched.faces.clone();
     let removed = if options.remove_duplicate_faces {
         remove_duplicates(store, &mut stitched.faces, tol)?
     } else {
         0
     };
+    let left: HashSet<FaceId> = stitched.faces.iter().copied().collect();
+    stitched.positions = (0..sewn.len())
+        .filter(|&i| left.contains(&sewn[i]))
+        .collect();
     let (oriented, _) = orient_faces(store, &stitched.faces)?;
     let diagnostics = shell_diagnostics(store, &oriented)?;
     Ok((stitched, removed, diagnostics))
@@ -483,14 +511,17 @@ pub fn fix_shape(
         });
     }
     let mut kept = Vec::with_capacity(prepared.faces.len());
-    for &face in &prepared.faces {
+    let mut kept_origins = Vec::with_capacity(prepared.faces.len());
+    for (&face, &origin) in prepared.faces.iter().zip(&prepared.origins) {
         if !options.remove_sliver_faces || !is_sliver(store, face, tol)? {
             kept.push(face);
+            kept_origins.push(origin);
         }
     }
     let mut slivers = prepared.faces.len() - kept.len();
     if kept.is_empty() {
         kept.clone_from(&prepared.faces);
+        kept_origins.clone_from(&prepared.origins);
         slivers = 0;
     }
     let mut assembled = assemble(store, &kept, options)?;
@@ -499,10 +530,47 @@ pub fn fix_shape(
         let with_slivers = assemble(store, &prepared.faces, options)?;
         if with_slivers.2.free_edges < assembled.2.free_edges {
             assembled = with_slivers;
+            kept_origins.clone_from(&prepared.origins);
             slivers = 0;
         }
     }
-    let (stitched, removed_duplicate_faces, _) = assembled;
+    let (mut stitched, removed_duplicate_faces, _) = assembled;
+    // Sewing keeps the order of its input; duplicates were dropped from it.
+    let origins: Vec<FaceId> = stitched
+        .positions
+        .iter()
+        .map(|&i| kept_origins[i])
+        .collect();
+    let mut reversed_loops = 0;
+    if options.fix_loops {
+        for face in &mut stitched.faces {
+            let (found, turned) = orient_loops(store, *face, tol)?;
+            *face = found;
+            reversed_loops += turned;
+        }
+    }
+    let seams = if options.add_seams {
+        add_seams(store, &mut stitched.faces, tol)?
+    } else {
+        Vec::new()
+    };
+
+    let added: HashSet<EdgeId> = seams.iter().copied().collect();
+    let given = Outline::new(store, face_ids, &HashSet::new())?;
+    let repaired = Outline::new(store, &stitched.faces, &added)?;
+    let max_movement = given
+        .farthest_from(store, &repaired)?
+        .max(repaired.farthest_from(store, &given)?);
+    let max_surface_gap = surface_gap(store, &stitched.faces, tol)?;
+    let limit = tol * (1.0 + 1e-6) + 1e-9;
+    if max_movement > limit || max_surface_gap > limit {
+        return Err(KernelError::InvalidTopology {
+            detail: format!(
+                "the repair needs more than the tolerance {tol} mm: boundaries move \
+                 {max_movement:.3e} mm and lie {max_surface_gap:.3e} mm off their surfaces"
+            ),
+        });
+    }
 
     let mut result = FixResult {
         welded_vertices: stitched.welded_vertices,
@@ -513,6 +581,13 @@ pub fn fix_shape(
         removed_sliver_faces: slivers,
         removed_duplicate_faces,
         max_gap: stitched.max_gap,
+        removed_small_faces: face_ids.len() - prepared.faces.len(),
+        reversed_loops,
+        added_seams: seams.len(),
+        max_movement,
+        max_surface_gap,
+        overlapping_faces: overlaps(store, &stitched.faces, tol)?,
+        face_origins: stitched.faces.iter().copied().zip(origins).collect(),
         is_closed: true,
         ..FixResult::default()
     };
@@ -520,7 +595,12 @@ pub fn fix_shape(
     let mut outward = Vec::new();
     let mut shells = Vec::new();
     for group in components(store, &stitched.faces)? {
-        let (mut oriented, flipped) = orient_faces(store, &group)?;
+        let (mut oriented, mut flipped) = orient_faces(store, &group)?;
+        // Keep the side most faces already agree on.
+        if flipped * 2 > oriented.len() {
+            oriented.iter_mut().for_each(|of| *of = of.flipped());
+            flipped = oriented.len() - flipped;
+        }
         let diagnostics = shell_diagnostics(store, &oriented)?;
         let closed = diagnostics.is_closed_manifold();
         result.flipped_faces += flipped;

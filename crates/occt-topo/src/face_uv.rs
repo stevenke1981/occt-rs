@@ -30,6 +30,18 @@ fn add(sum: &mut Values, value: Values, weight: f64) {
     }
 }
 
+/// How one wire of a face runs, as seen against the surface normal.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LoopShape {
+    /// Positive counter-clockwise; meaningless for loops going round a period.
+    pub(crate) area: f64,
+    /// Whole `u` periods covered, positive counter-clockwise when the region
+    /// lies towards larger `v`.
+    pub(crate) winding: i32,
+    /// Mean `v` of the loop.
+    pub(crate) level: f64,
+}
+
 /// One boundary loop unwrapped in parameter space.
 struct Loop {
     points: Vec<(f64, f64)>,
@@ -166,6 +178,20 @@ fn invert(
         }
     }
     best
+}
+
+/// Distance of `p` from the untrimmed surface, searched from `hint`, which is
+/// moved to the foot point found.
+pub(crate) fn surface_distance(
+    surface: &dyn Surface,
+    p: Point3,
+    hint: &mut Option<(f64, f64)>,
+    tol: f64,
+) -> f64 {
+    let planar = matches!(surface.descriptor(), Some(SurfaceDescriptor::Plane { .. }));
+    let (u, v, distance) = invert(surface, p, *hint, periods(surface), planar, tol);
+    *hint = Some((u, v));
+    distance
 }
 
 fn nearest_turn(value: f64, reference: f64, period: f64) -> f64 {
@@ -463,6 +489,61 @@ impl<'a> FaceUv<'a> {
             flux: flux * side,
             vector_area: Vec3::new(x, y, z) * side,
         }
+    }
+
+    /// The wires in order, outer first.
+    pub(crate) fn loop_shapes(&self) -> Vec<LoopShape> {
+        let side = self.handedness();
+        self.loops
+            .iter()
+            .map(|boundary| {
+                let points = &boundary.points;
+                let area: f64 = (0..points.len())
+                    .map(|i| {
+                        let (a, b) = (points[i], points[(i + 1) % points.len()]);
+                        (a.0 - points[0].0 + b.0 - points[0].0) * (b.1 - a.1) * 0.5
+                    })
+                    .sum();
+                LoopShape {
+                    area: area * side,
+                    winding: boundary.winding * side as i32,
+                    level: points.iter().map(|p| p.1).sum::<f64>() / points.len().max(1) as f64,
+                }
+            })
+            .collect()
+    }
+
+    /// Points strictly inside the region, at most `n * n` of them.
+    pub(crate) fn interior_points(&self, n: usize) -> Vec<Point3> {
+        let domain = self.surface.domain();
+        let whole = self.covers_domain(self.uv_area());
+        let all = || self.loops.iter().flat_map(|l| &l.points);
+        let (low, high) = if whole {
+            (
+                (domain.u.start, domain.v.start),
+                (domain.u.end, domain.v.end),
+            )
+        } else {
+            (
+                all().fold((f64::INFINITY, f64::INFINITY), |m, p| {
+                    (m.0.min(p.0), m.1.min(p.1))
+                }),
+                all().fold((f64::NEG_INFINITY, f64::NEG_INFINITY), |m, p| {
+                    (m.0.max(p.0), m.1.max(p.1))
+                }),
+            )
+        };
+        let mut out = Vec::new();
+        for i in 0..n {
+            for j in 0..n {
+                let u = low.0 + (high.0 - low.0) * (i as f64 + 0.481) / n as f64;
+                let v = low.1 + (high.1 - low.1) * (j as f64 + 0.517) / n as f64;
+                if whole || self.contains_uv(u, v) {
+                    out.push(self.surface.point(u, v));
+                }
+            }
+        }
+        out
     }
 
     /// `-1` where the surface's normal opposes `du x dv`, as on a plane with a
