@@ -2,6 +2,7 @@
 //! and items outside any product.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use occt_core::KernelResult;
 use occt_math::Trsf;
@@ -27,6 +28,23 @@ pub(super) struct Placed {
     /// Placement entities of the occurrence, which scope styles.
     pub context: Option<(u64, u64)>,
     pub mapped: Option<u64>,
+    /// Occurrences from the root down to the product of the item; empty
+    /// outside an assembly.
+    pub path: Rc<Vec<Node>>,
+}
+
+/// One occurrence on the way to an item.
+#[derive(Clone)]
+pub(super) struct Node {
+    /// Distinct for every placed occurrence of the file.
+    pub id: u64,
+    pub name: String,
+    pub product: String,
+    /// The product definition, shared by all its occurrences.
+    pub definition: u64,
+    /// Placement in the parent.
+    pub placement: Trsf,
+    pub context: Option<(u64, u64)>,
 }
 
 pub(super) fn is_surface_item(e: &StepEntity) -> bool {
@@ -76,7 +94,11 @@ fn is_unsupported_solid(e: &StepEntity) -> bool {
 }
 
 fn is_geometry(e: &StepEntity) -> bool {
-    super::is_solid(e) || is_surface_item(e) || is_csg_item(e) || is_unsupported_solid(e)
+    super::is_solid(e)
+        || is_surface_item(e)
+        || is_csg_item(e)
+        || is_unsupported_solid(e)
+        || super::wire::is_wire_item(e)
 }
 
 /// Representations joined by plain relationships share one set of items.
@@ -102,6 +124,7 @@ struct Scene<'s, 'a> {
     out: Vec<Placed>,
     seen: HashSet<u64>,
     budget: usize,
+    occurrences: u64,
 }
 
 #[derive(Clone, Default)]
@@ -110,9 +133,39 @@ struct Occurrence {
     product: Option<u64>,
     context: Option<(u64, u64)>,
     mapped: Option<u64>,
+    path: Rc<Vec<Node>>,
 }
 
 impl Scene<'_, '_> {
+    /// `at` extended by an occurrence of `product`.
+    fn below(
+        &mut self,
+        tree: &Tree,
+        at: &Occurrence,
+        name: String,
+        product: u64,
+        placement: Trsf,
+        context: Option<(u64, u64)>,
+    ) -> Occurrence {
+        self.occurrences += 1;
+        let mut path = at.path.as_ref().clone();
+        path.push(Node {
+            id: self.occurrences,
+            name: name.clone(),
+            product: tree.graph.products[&product].name.clone(),
+            definition: product,
+            placement,
+            context,
+        });
+        Occurrence {
+            name: Some(name),
+            product: Some(product),
+            context,
+            mapped: None,
+            path: Rc::new(path),
+        }
+    }
+
     fn spend(&mut self) -> KernelResult<()> {
         self.budget = self
             .budget
@@ -154,6 +207,7 @@ impl Scene<'_, '_> {
                     product: at.product,
                     context: at.context,
                     mapped: at.mapped,
+                    path: at.path.clone(),
                 });
             } else if e.entity_type == "MAPPED_ITEM" {
                 let args = Args::of(e);
@@ -217,6 +271,7 @@ fn representation_groups<'s, 'a>(
         out: Vec::new(),
         seen: HashSet::new(),
         budget: BUDGET,
+        occurrences: 0,
     })
 }
 
@@ -256,12 +311,14 @@ impl Scene<'_, '_> {
             } else {
                 child.name.clone()
             };
-            let at = Occurrence {
-                name: Some(name),
-                product: Some(child.product),
-                context: Some(child.context),
-                mapped: None,
-            };
+            let at = self.below(
+                tree,
+                at,
+                name,
+                child.product,
+                child.placement,
+                Some(child.context),
+            );
             let placed = transform.compose(&child.placement);
             self.product(tree, child.product, placed, &at, path, seen)?;
         }
@@ -318,11 +375,9 @@ impl Scene<'_, '_> {
         let tree = Tree { graph, children };
         let mut seen = HashSet::new();
         for &id in tree.graph.order.iter().filter(|id| !nested.contains(id)) {
-            let at = Occurrence {
-                name: Some(tree.graph.products[&id].name.clone()),
-                product: Some(id),
-                ..Occurrence::default()
-            };
+            let name = tree.graph.products[&id].name.clone();
+            let top = Occurrence::default();
+            let at = self.below(&tree, &top, name, id, Trsf::IDENTITY, None);
             self.product(&tree, id, Trsf::IDENTITY, &at, &mut Vec::new(), &mut seen)?;
         }
         if seen.len() != tree.graph.products.len() || seen.is_empty() {
@@ -403,6 +458,7 @@ impl Scene<'_, '_> {
                     product: None,
                     context: None,
                     mapped: None,
+                    path: Rc::default(),
                 });
             }
         }

@@ -226,7 +226,11 @@ impl StepEmitter {
         Ok(vp)
     }
 
-    fn edge_curve(&mut self, store: &BRepStore, eid: EdgeId) -> KernelResult<Option<u64>> {
+    pub(crate) fn edge_curve(
+        &mut self,
+        store: &BRepStore,
+        eid: EdgeId,
+    ) -> KernelResult<Option<u64>> {
         let edge = store.edge(eid)?;
         if edge.is_degenerated {
             return Ok(None);

@@ -240,12 +240,19 @@ impl Curve {
                 records.add(110, 0, reals([a.x, a.y, a.z, b.x, b.y, b.z]), status, 0)
             }
             Self::Conic {
-                frame,
+                mut frame,
                 rx,
                 ry,
-                t0,
-                t1,
+                mut t0,
+                mut t1,
             } => {
+                // Open CASCADE starts a whole ellipse on the +x axis of its
+                // definition space, whatever start point is given.
+                if t1 - t0 >= TAU - 1e-12 && t0.cos() < 0.0 && t0.sin().abs() <= 1e-9 {
+                    frame.x_dir = -frame.x_dir;
+                    frame.y_dir = -frame.y_dir;
+                    (t0, t1) = (t0 - TAU / 2.0, t1 - TAU / 2.0);
+                }
                 let matrix =
                     records.matrix(frame.origin, frame.x_dir.as_vec(), frame.y_dir.as_vec());
                 let at = |t: f64| (rx * t.cos(), ry * t.sin());

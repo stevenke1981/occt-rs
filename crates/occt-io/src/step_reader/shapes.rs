@@ -5,13 +5,14 @@ use std::collections::{BTreeMap, HashMap};
 
 use occt_core::{KernelResult, TriangleMesh};
 use occt_math::{Point3, Trsf};
-use occt_topo::{BRepStore, ColorRgb, FaceId, ShellId, Solid, SolidId, transform_solid};
+use occt_topo::{BRepStore, ColorRgb, FaceId, ShellId, Solid, SolidId, WireId, transform_solid};
 
 use super::args::{Args, parse_ref_list, unsupported};
 use super::attrs::{StepMaterial, StyleIndex, product_materials, unquote};
 use super::csg::StepCsg;
 use super::meta::{StepValidation, Target, entity_label, unit_names, validation_properties};
 use super::scene::{Placed, is_csg_item, is_surface_item, placed_items};
+use super::wire::{is_wire_item, moved_wire};
 use super::{StepDocument, StepEntity, StepLoader, is_solid, lexer, no_solids};
 use crate::step_units::invalid;
 
@@ -29,6 +30,21 @@ pub struct StepCsgSolid {
     pub recipe: StepCsg,
 }
 
+/// One product occurrence above a body of an assembly file.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StepOccurrence {
+    /// Distinct for every placed occurrence of one file.
+    pub id: u64,
+    pub name: String,
+    pub product: String,
+    /// Equal for all occurrences of one product.
+    pub definition: u64,
+    /// Placement in the parent occurrence.
+    pub placement: Trsf,
+    /// Colour this occurrence gives the body, over the body's own.
+    pub color: Option<ColorRgb>,
+}
+
 /// What a file says about one solid, shell, mesh or CSG solid.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct StepInfo {
@@ -39,6 +55,10 @@ pub struct StepInfo {
     pub placement: Trsf,
     /// Declared validation properties, placed like the geometry.
     pub validation: Option<StepValidation>,
+    /// The colour of the item itself, without any occurrence colour.
+    pub own_color: Option<ColorRgb>,
+    /// The assembly occurrences from the root down to the body's product.
+    pub path: Vec<StepOccurrence>,
 }
 
 /// Indices into the lists of [`StepShapes`] assigned to a presentation layer.
@@ -59,12 +79,21 @@ pub struct StepShapes {
     /// AP242 tessellated geometry, which is not exact.
     pub meshes: Vec<StepMesh>,
     pub csg: Vec<StepCsgSolid>,
+    /// Wires of curve sets and wireframe models.
+    pub wires: Vec<WireId>,
+    pub wire_info: Vec<StepInfo>,
     /// Parallel to `solids`, `shells`, `meshes` and `csg`.
     pub solid_info: Vec<StepInfo>,
     pub shell_info: Vec<StepInfo>,
     pub mesh_info: Vec<StepInfo>,
     pub csg_info: Vec<StepInfo>,
     pub face_colors: HashMap<FaceId, ColorRgb>,
+    /// `solids` and `shells` before placement, shared between occurrences.
+    /// Their faces are in the order of the placed ones.
+    pub solid_definitions: Vec<SolidId>,
+    pub shell_definitions: Vec<ShellId>,
+    /// Colours of definition faces themselves, without occurrence colours.
+    pub definition_face_colors: HashMap<FaceId, ColorRgb>,
     pub layers: BTreeMap<String, StepLayer>,
     /// Length and plane angle units named by the file.
     pub length_units: Vec<String>,
@@ -152,6 +181,7 @@ enum Loaded {
     Shells(Vec<(ShellId, u64, Faces)>),
     Mesh(StepMesh),
     Csg(StepCsg),
+    Wires(Vec<WireId>),
 }
 
 struct Builder<'a, 's> {
@@ -165,6 +195,8 @@ struct Builder<'a, 's> {
     shell_items: HashMap<u64, Vec<usize>>,
     mesh_items: HashMap<u64, Vec<usize>>,
     face_items: HashMap<u64, Vec<FaceId>>,
+    /// The first curve set that could not be read.
+    wire_error: Option<occt_core::KernelError>,
 }
 
 impl Builder<'_, '_> {
@@ -213,6 +245,19 @@ impl Builder<'_, '_> {
         } else if is_csg_item(e) {
             self.loader.use_units(units);
             Loaded::Csg(self.loader.csg(e.id, self.store, 0)?)
+        } else if is_wire_item(e) {
+            self.loader.use_units(units);
+            // Supplemental curves must not lose the bodies of the file.
+            match self.loader.wire_item(e, self.store) {
+                Ok(wires) => Loaded::Wires(wires),
+                Err(error) => {
+                    self.shapes
+                        .warnings
+                        .push(format!("curves of #{}: {error}", e.id));
+                    self.wire_error.get_or_insert(error);
+                    Loaded::Wires(Vec::new())
+                }
+            }
         } else {
             return Err(unsupported("solid", e));
         };
@@ -229,16 +274,34 @@ impl Builder<'_, '_> {
                 own
             }
         });
-        let color = placed
+        let mapped = placed
             .mapped
-            .and_then(|m| self.styles.items.get(&m).copied())
-            .or_else(|| self.styles.color_for(e.id, placed.context));
+            .and_then(|m| self.styles.items.get(&m).copied());
+        let own_color = self.styles.items.get(&e.id).copied();
+        let path: Vec<StepOccurrence> = placed
+            .path
+            .iter()
+            .map(|node| StepOccurrence {
+                id: node.id,
+                name: node.name.clone(),
+                product: node.product.clone(),
+                definition: node.definition,
+                placement: node.placement,
+                color: self.styles.occurrence_color(e.id, node.context),
+            })
+            .collect();
+        // The nearest occurrence colour, then the item's, then an outer one.
+        let color = mapped
+            .or_else(|| self.styles.color_for(e.id, placed.context))
+            .or_else(|| path.iter().rev().find_map(|node| node.color));
         StepInfo {
             name,
             color,
             materials: Vec::new(),
             placement: placed.transform,
             validation: None,
+            own_color: mapped.or(own_color),
+            path,
         }
     }
 
@@ -262,6 +325,15 @@ impl Builder<'_, '_> {
         }
     }
 
+    /// Records the colours of definition faces, which every occurrence shares.
+    fn color_definition(&mut self, faces: &[(FaceId, u64)]) {
+        for &(face, step) in faces {
+            if let Some(&color) = self.styles.items.get(&step) {
+                self.shapes.definition_face_colors.insert(face, color);
+            }
+        }
+    }
+
     /// Adds one occurrence; returns where it went.
     fn emit(&mut self, placed: &Placed, product_name: &str) -> KernelResult<()> {
         self.load(placed)?;
@@ -279,6 +351,8 @@ impl Builder<'_, '_> {
                     to.extend(self.store.shell(*shell)?.faces.iter().map(|f| f.id));
                 }
                 self.color_faces(placed, faces, &to);
+                self.color_definition(faces);
+                self.shapes.solid_definitions.push(*id);
                 let index = self.shapes.solids.len();
                 self.solid_items.entry(placed.item).or_default().push(index);
                 self.shapes.solids.push(solid);
@@ -301,10 +375,15 @@ impl Builder<'_, '_> {
                         .map(|f| f.id)
                         .collect();
                     self.color_faces(placed, faces, &to);
+                    self.color_definition(faces);
+                    self.shapes.shell_definitions.push(*id);
                     let mut info = info.clone();
                     info.color = info
                         .color
                         .or_else(|| self.styles.color_for(*step_shell, placed.context));
+                    info.own_color = info
+                        .own_color
+                        .or_else(|| self.styles.items.get(step_shell).copied());
                     let index = self.shapes.shells.len();
                     self.shell_items.entry(placed.item).or_default().push(index);
                     self.shapes.shells.push(shell);
@@ -335,6 +414,17 @@ impl Builder<'_, '_> {
                 };
                 self.shapes.csg.push(StepCsgSolid { recipe });
                 self.shapes.csg_info.push(info);
+            }
+            Loaded::Wires(wires) => {
+                for &wire in wires {
+                    let wire = if placed.transform == Trsf::IDENTITY {
+                        wire
+                    } else {
+                        moved_wire(self.store, wire, placed.transform)?
+                    };
+                    self.shapes.wires.push(wire);
+                    self.shapes.wire_info.push(info.clone());
+                }
             }
         }
         self.cache.insert(placed.item, loaded);
@@ -425,7 +515,7 @@ impl Builder<'_, '_> {
                 Some(Loaded::Shells(s)) => (&mut self.shapes.shell_info, &mut shell, s.len()),
                 Some(Loaded::Mesh(_)) => (&mut self.shapes.mesh_info, &mut mesh, 1),
                 Some(Loaded::Csg(_)) => (&mut self.shapes.csg_info, &mut csg, 1),
-                None => continue,
+                Some(Loaded::Wires(_)) | None => continue,
             };
             for info in list.iter_mut().skip(*next).take(count) {
                 info.materials.clone_from(&found);
@@ -472,6 +562,7 @@ impl StepDocument {
             shell_items: HashMap::new(),
             mesh_items: HashMap::new(),
             face_items: HashMap::new(),
+            wire_error: None,
         };
         for p in &placed {
             let name = p
@@ -485,12 +576,13 @@ impl StepDocument {
             builder.shapes.warnings.push(format!("layers: {error}"));
         }
         let shapes = builder.shapes;
-        if shapes.solids.is_empty()
+        if shapes.wires.is_empty()
+            && shapes.solids.is_empty()
             && shapes.shells.is_empty()
             && shapes.meshes.is_empty()
             && shapes.csg.is_empty()
         {
-            return Err(no_solids(self));
+            return Err(builder.wire_error.unwrap_or_else(|| no_solids(self)));
         }
         Ok(shapes)
     }

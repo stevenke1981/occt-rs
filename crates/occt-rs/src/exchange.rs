@@ -14,9 +14,11 @@ pub mod json;
 mod load;
 mod measure;
 mod region;
+mod repair;
 mod report;
 mod section;
 mod sew;
+mod structure;
 mod sweeps;
 mod write;
 mod write_curves;
@@ -25,9 +27,11 @@ pub use bbox::{body_bbox, set_bbox};
 pub use boolean::{Combined, combine};
 pub use facemesh::{DisplayMesh, FaceMesh, MAX_TRIANGLES, MAX_VERTICES, display_mesh};
 pub use load::{MAX_INPUT_BYTES, detect_format, load_bytes, load_path, unsupported};
+pub use repair::{Boundary, RepairReport, repair};
 pub use report::{BodyReport, PropertyCheck, Report, deep_report, report};
 pub use section::{Section, SectionCurve, SectionGeometry, section};
 pub use sew::{SewReport, sew};
+pub use structure::Source;
 pub use write::{MAX_OUTPUT_BYTES, write_new_file, write_shapes};
 pub use write_curves::write_step_curves;
 
@@ -59,7 +63,7 @@ impl Format {
 }
 
 /// Topology of one top-level item.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Body {
     Solid(SolidId),
     /// A surface model or sewn sheet that bounds no solid.
@@ -93,6 +97,10 @@ pub struct ShapeSet {
     /// Materials, layers and declared properties by part index.
     pub details: HashMap<usize, PartDetails>,
     pub face_colors: HashMap<FaceId, ColorRgb>,
+    /// Colours of product geometry itself, without occurrence colours.
+    pub definition_face_colors: HashMap<FaceId, ColorRgb>,
+    /// Layers of single faces.
+    pub face_layers: HashMap<FaceId, Vec<String>>,
     /// Attributes of the source that could not be read.
     pub warnings: Vec<String>,
 }
@@ -114,6 +122,8 @@ pub struct PartDetails {
     pub layers: Vec<String>,
     /// Validation properties declared by the file, in millimetres.
     pub validation: Option<StepValidation>,
+    /// The arrangement of a STEP part in its file.
+    pub source: Option<Source>,
 }
 
 impl ShapeSet {

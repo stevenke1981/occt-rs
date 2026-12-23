@@ -15,7 +15,9 @@ pub mod ply;
 pub mod step;
 pub mod step_asm;
 pub mod step_brep;
+mod step_model;
 pub mod step_nurbs;
+pub use step_model::{StepBody, StepModel, StepProduct, StepUse, write_step_model};
 mod step_product;
 pub mod step_reader;
 mod step_shapes_write;
@@ -42,6 +44,7 @@ pub use gltf::{write_gltf, write_gltf_assembly};
 pub use iges::{
     IgesCurve, IgesShapes, IgesWriteMode, read_iges_curves, read_iges_shapes, read_iges_surfaces,
     write_iges_curves, write_iges_document, write_iges_shapes, write_iges_surfaces,
+    write_iges_wireframe,
 };
 pub use iges_wire::write_iges_solid_wireframe;
 pub use obj::{read_obj, write_obj};
@@ -68,9 +71,9 @@ pub use step_nurbs::{
 };
 pub use step_reader::{
     LayerItems, StepAssemblyAttributes, StepBooleanOp, StepCsg, StepCsgSolid, StepInfo, StepLayer,
-    StepMaterial, StepMesh, StepProfile, StepShapes, StepValidation, StepValidationCheck,
-    read_step_assembly, read_step_assembly_with_attributes, read_step_shapes, read_step_solid,
-    read_step_solids,
+    StepMaterial, StepMesh, StepOccurrence, StepProfile, StepShapes, StepValidation,
+    StepValidationCheck, read_step_assembly, read_step_assembly_with_attributes, read_step_shapes,
+    read_step_solid, read_step_solids,
 };
 pub use step_trim::{
     SewnNurbsSolid, StepNurbsFace, sew_trimmed_nurbs_solid, write_step_trimmed_nurbs,

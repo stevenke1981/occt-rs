@@ -11,7 +11,9 @@ use occt_core::{
 };
 use occt_math::Point3;
 
-use crate::step::{StepEntity, StepProtocol, escape_step_string, parse_step, write_step_header};
+use crate::step::{
+    StepEntity, StepProtocol, escape_step_string, parse_step, write_product, write_step_header,
+};
 use crate::step_reader::{parse_f64_list, parse_ref_list, parse_vec3_tuple, split_top_level_args};
 
 /// Formats a `NurbsCurveData` as a STEP entity statement body using `emit_point` for control points.
@@ -146,6 +148,16 @@ pub fn write_step_nurbs_curve_with_protocol(
     }
     let body = format_nurbs_curve_entity(data, &cp_ids);
     let _ = writeln!(out, "#{next_id} = {body};");
+    let set = next_id + 1;
+    let _ = writeln!(out, "#{set} = GEOMETRIC_CURVE_SET('curves',(#{next_id}));");
+    write_product(
+        &mut out,
+        set + 1,
+        &product_name(name),
+        "GEOMETRICALLY_BOUNDED_WIREFRAME_SHAPE_REPRESENTATION",
+        &format!("#{set}"),
+        protocol,
+    );
     let _ = writeln!(out, "ENDSEC;\nEND-ISO-10303-21;");
     Ok(out)
 }
@@ -180,6 +192,16 @@ pub fn write_step_nurbs_surface_with_protocol(
     }
     let body = format_nurbs_surface_entity(data, &grid_ids);
     let _ = writeln!(out, "#{next_id} = {body};");
+    let set = next_id + 1;
+    let _ = writeln!(out, "#{set} = GEOMETRIC_SET('surfaces',(#{next_id}));");
+    write_product(
+        &mut out,
+        set + 1,
+        &product_name(name),
+        "GEOMETRICALLY_BOUNDED_SURFACE_SHAPE_REPRESENTATION",
+        &format!("#{set}"),
+        protocol,
+    );
     let _ = writeln!(out, "ENDSEC;\nEND-ISO-10303-21;");
     Ok(out)
 }
@@ -386,12 +408,16 @@ pub(crate) fn try_parse_nurbs_surface(
     }))
 }
 
-fn step_header(name: &str, protocol: StepProtocol) -> String {
-    let escaped = escape_step_string(if name.trim().is_empty() {
+fn product_name(name: &str) -> String {
+    escape_step_string(if name.trim().is_empty() {
         "occt_rs_nurbs"
     } else {
         name.trim()
-    });
+    })
+}
+
+fn step_header(name: &str, protocol: StepProtocol) -> String {
+    let escaped = product_name(name);
     let mut out = String::new();
     write_step_header(&mut out, &escaped, "occt-rs NURBS STEP export", protocol);
     out

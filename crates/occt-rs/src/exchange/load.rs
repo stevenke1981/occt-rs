@@ -6,9 +6,10 @@ use std::path::Path;
 
 use occt_core::{KernelError, KernelResult};
 use occt_io::{StepInfo, StepLayer};
-use occt_math::Trsf;
-use occt_topo::BRepStore;
+use occt_math::{Point3, Trsf, Vec3};
+use occt_topo::{BRepStore, Solid, transform_solid};
 
+use super::structure::{Source, carry_faces, replace_body};
 use super::{Body, Format, MeshBody, Part, PartDetails, ShapeSet, brep, canonical, csg};
 
 /// Largest accepted input file, as in the Forma worker.
@@ -71,11 +72,75 @@ pub fn load_path(path: &Path, limit: u64) -> KernelResult<ShapeSet> {
     load_bytes(&read_limited(path, limit)?, Some(path))
 }
 
+/// The definition body of a part, in the coordinates of its product. A mapped
+/// item adds a transform of its own, applied to the shared geometry.
+fn definition(
+    store: &mut BRepStore,
+    local: Body,
+    placed: Body,
+    info: &StepInfo,
+    mapped: &mut HashMap<(Body, [u64; 12]), Body>,
+) -> KernelResult<Body> {
+    if info.path.is_empty() {
+        return Ok(placed);
+    }
+    let tree = info
+        .path
+        .iter()
+        .fold(Trsf::IDENTITY, |t, o| t.compose(&o.placement));
+    let Some(inverse) = tree.try_inverse() else {
+        return Ok(placed);
+    };
+    let own = inverse.compose(&info.placement);
+    let columns = [
+        own.apply_vec(Vec3::X),
+        own.apply_vec(Vec3::Y),
+        own.apply_vec(Vec3::Z),
+        own.apply_point(Point3::ORIGIN) - Point3::ORIGIN,
+    ];
+    let unit = [Vec3::X, Vec3::Y, Vec3::Z, Vec3::ZERO];
+    if columns
+        .iter()
+        .zip(unit)
+        .all(|(&a, b)| (a - b).norm() <= 1e-9)
+    {
+        return Ok(local);
+    }
+    let bits = std::array::from_fn(|i| {
+        let v = columns[i / 3];
+        // Rounded so that occurrences of one product share the copy.
+        (([v.x, v.y, v.z][i % 3] * 1e9).round() + 0.0).to_bits()
+    });
+    if let Some(&body) = mapped.get(&(local, bits)) {
+        return Ok(body);
+    }
+    let body = match local {
+        Body::Solid(id) => Body::Solid(transform_solid(store, id, &own)?),
+        Body::Shell(id) => {
+            let holder = store.add_solid(Solid::new(id, Vec::new()));
+            let moved = transform_solid(store, holder, &own)?;
+            Body::Shell(store.solid(moved)?.outer_shell)
+        }
+    };
+    mapped.insert((local, bits), body);
+    Ok(body)
+}
+
 fn load_step(text: &str, set: &mut ShapeSet) -> KernelResult<()> {
     let shapes = occt_io::read_step_shapes(text, &mut set.store)?;
     set.source_units.clone_from(&shapes.length_units);
     set.warnings.extend(shapes.warnings.iter().cloned());
     set.face_colors.extend(&shapes.face_colors);
+    set.definition_face_colors
+        .extend(&shapes.definition_face_colors);
+    for (name, layer) in &shapes.layers {
+        for &face in &layer.faces {
+            set.face_layers.entry(face).or_default().push(name.clone());
+        }
+    }
+    // Occurrence ids are made distinct between files loaded into one set.
+    let file = (set.parts.len() as u64 + 1) << 32;
+    let mut mapped = HashMap::new();
     let layers = |pick: fn(&StepLayer) -> &Vec<usize>, index: usize| -> Vec<String> {
         shapes
             .layers
@@ -84,20 +149,46 @@ fn load_step(text: &str, set: &mut ShapeSet) -> KernelResult<()> {
             .map(|(name, _)| name.clone())
             .collect()
     };
-    for (index, (&id, info)) in shapes.solids.iter().zip(&shapes.solid_info).enumerate() {
-        let names = layers(|l| &l.solids, index);
-        push_described(set, Body::Solid(id), info, names);
-    }
-    for (index, (&id, info)) in shapes.shells.iter().zip(&shapes.shell_info).enumerate() {
-        let names = layers(|l| &l.shells, index);
-        push_described(set, Body::Shell(id), info, names);
+    let solids = shapes.solids.iter().map(|&id| Body::Solid(id));
+    let locals = shapes.solid_definitions.iter().map(|&id| Body::Solid(id));
+    let shells = shapes.shells.iter().map(|&id| Body::Shell(id));
+    let shell_locals = shapes.shell_definitions.iter().map(|&id| Body::Shell(id));
+    let described = solids
+        .zip(locals)
+        .zip(&shapes.solid_info)
+        .enumerate()
+        .map(|(index, item)| (item, layers(|l| &l.solids, index)))
+        .chain(
+            shells
+                .zip(shell_locals)
+                .zip(&shapes.shell_info)
+                .enumerate()
+                .map(|(index, item)| (item, layers(|l| &l.shells, index))),
+        );
+    for (((body, local), info), names) in described {
+        let definition = definition(&mut set.store, local, body, info, &mut mapped)?;
+        carry_definition(set, local, definition)?;
+        let mut path = info.path.clone();
+        for occurrence in &mut path {
+            occurrence.id |= file;
+            occurrence.definition |= file;
+        }
+        let source = Source {
+            path,
+            placed: body,
+            definition,
+            color: info.color,
+            own_color: info.own_color,
+        };
+        push_described(set, body, info, names, Some(source));
     }
     for (solid, info) in shapes.csg.iter().zip(&shapes.csg_info) {
         for id in csg::build(&mut set.store, &solid.recipe)? {
             // The declared values describe the file's solid, placed already.
-            push_described(set, Body::Solid(id), info, Vec::new());
+            push_described(set, Body::Solid(id), info, Vec::new(), None);
         }
     }
+    set.wires.extend_from_slice(&shapes.wires);
     for (mesh, info) in shapes.meshes.iter().zip(&shapes.mesh_info) {
         set.meshes.push(MeshBody {
             name: info.name.clone(),
@@ -109,11 +200,26 @@ fn load_step(text: &str, set: &mut ShapeSet) -> KernelResult<()> {
     Ok(())
 }
 
-fn push_described(set: &mut ShapeSet, body: Body, info: &StepInfo, layers: Vec<String>) {
+/// Colours of a copied definition body.
+fn carry_definition(set: &mut ShapeSet, local: Body, definition: Body) -> KernelResult<()> {
+    if local != definition {
+        carry_faces(set, local, definition)?;
+    }
+    Ok(())
+}
+
+fn push_described(
+    set: &mut ShapeSet,
+    body: Body,
+    info: &StepInfo,
+    layers: Vec<String>,
+    source: Option<Source>,
+) {
     let details = PartDetails {
         materials: info.materials.clone(),
         layers,
         validation: info.validation,
+        source,
     };
     if details != PartDetails::default() {
         set.details.insert(set.parts.len(), details);
@@ -147,6 +253,8 @@ pub fn load_bytes(data: &[u8], path: Option<&Path>) -> KernelResult<ShapeSet> {
         meshes: Vec::new(),
         details: HashMap::new(),
         face_colors: HashMap::new(),
+        definition_face_colors: HashMap::new(),
+        face_layers: HashMap::new(),
         warnings: Vec::new(),
     };
     set.append_bytes(data, path)?;
@@ -195,9 +303,39 @@ impl ShapeSet {
         if (self.parts.len(), self.meshes.len(), self.wires.len()) == (first, meshes, wires) {
             return Err(unsupported("the file holds no solid, shell, face or curve"));
         }
-        for part in &mut self.parts[first..] {
-            if let Body::Solid(id) = part.body {
-                part.body = Body::Solid(canonical::close_sphere(&mut self.store, id)?);
+        let mut closed = HashMap::new();
+        for index in first..self.parts.len() {
+            let Body::Solid(id) = self.parts[index].body else {
+                continue;
+            };
+            let new = Body::Solid(canonical::close_sphere(&mut self.store, id)?);
+            replace_body(self, index, new)?;
+            let Some(&Body::Solid(local)) = self
+                .details
+                .get(&index)
+                .and_then(|d| d.source.as_ref())
+                .map(|s| &s.definition)
+            else {
+                continue;
+            };
+            let new = match closed.get(&local) {
+                Some(&new) => new,
+                None => {
+                    let new = if local == id {
+                        match self.parts[index].body {
+                            Body::Solid(solid) => solid,
+                            Body::Shell(_) => local,
+                        }
+                    } else {
+                        canonical::close_sphere(&mut self.store, local)?
+                    };
+                    carry_faces(self, Body::Solid(local), Body::Solid(new))?;
+                    closed.insert(local, new);
+                    new
+                }
+            };
+            if let Some(source) = self.details.get_mut(&index).and_then(|d| d.source.as_mut()) {
+                source.definition = Body::Solid(new);
             }
         }
         Ok(first..self.parts.len())

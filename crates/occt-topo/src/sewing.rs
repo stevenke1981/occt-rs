@@ -5,8 +5,10 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
-use occt_core::{Curve3d, KernelError, KernelResult, ParamRange, Surface};
-use occt_math::{Point3, Tolerance};
+use occt_core::{
+    Curve3d, CurveDescriptor, DescriptorCurve, KernelError, KernelResult, ParamRange, Surface,
+};
+use occt_math::{Dir3, Point3, Tolerance};
 
 use crate::boundary::shell_diagnostics;
 use crate::curve_match::{Segment, deviation};
@@ -59,6 +61,8 @@ pub struct SewResult {
 /// Faces rebuilt over shared edges, before orientation.
 pub(crate) struct Stitched {
     pub(crate) faces: Vec<FaceId>,
+    /// Index in the input of each face that remains.
+    pub(crate) positions: Vec<usize>,
     pub(crate) welded_vertices: usize,
     pub(crate) merged_edges: usize,
     pub(crate) split_edges: usize,
@@ -276,6 +280,28 @@ fn sub_range(range: ParamRange, fractions: [f64; 2]) -> ParamRange {
     }
 }
 
+/// The line through the welded ends of a straight piece that misses them.
+/// Only its ends move, so no point moves farther than they do.
+fn straightened(source: &Source, piece: &Piece, ends: [Point3; 2]) -> Option<DescriptorCurve> {
+    let curve = source.curve.as_ref()?;
+    if !matches!(curve.descriptor(), Some(CurveDescriptor::Line { .. })) {
+        return None;
+    }
+    let [start, end] = ends;
+    let miss = piece
+        .segment
+        .point(0.0)
+        .distance(start)
+        .max(piece.segment.point(1.0).distance(end));
+    if miss <= 1e-9 {
+        return None;
+    }
+    let dir = Dir3::try_from_vec(end - start)?;
+    let range = ParamRange::try_new(0.0, start.distance(end)).ok()?;
+    let line = CurveDescriptor::Line { origin: start, dir };
+    Some(DescriptorCurve::new(line, range))
+}
+
 /// How a piece maps onto its shared edge.
 #[derive(Clone, Copy)]
 struct Match {
@@ -460,11 +486,23 @@ pub(crate) fn stitch(
             continue;
         }
         let source = &sources[piece.source];
+        let ends = [welder.point(piece.start), welder.point(piece.end)];
+        let (curve, range): (Option<Arc<dyn Curve3d>>, ParamRange) =
+            match straightened(source, piece, ends) {
+                Some(line) => {
+                    let range = line.range;
+                    (Some(Arc::new(line)), range)
+                }
+                None => (
+                    source.curve.clone(),
+                    sub_range(source.range, piece.fractions),
+                ),
+            };
         let id = store.add_edge(Edge {
             start: piece.start,
             end: piece.end,
-            curve: source.curve.clone(),
-            range: sub_range(source.range, piece.fractions),
+            curve,
+            range,
             tolerance: tolerances[index],
             is_degenerated: source.is_degenerated,
         });
@@ -504,6 +542,7 @@ pub(crate) fn stitch(
     }
 
     Ok(Stitched {
+        positions: (0..new_faces.len()).collect(),
         faces: new_faces,
         welded_vertices: welder.welded,
         merged_edges,

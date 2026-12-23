@@ -17,7 +17,7 @@ mod write;
 
 use std::fmt::Write as _;
 
-pub use export::{IgesWriteMode, write_iges_shapes};
+pub use export::{IgesWriteMode, write_iges_shapes, write_iges_wireframe};
 pub use shapes::{IgesShapes, read_iges_shapes};
 
 use occt_core::{
