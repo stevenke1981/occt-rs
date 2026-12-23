@@ -1,8 +1,9 @@
 //! Shared rational NURBS data contracts and evaluators (used by `occt-geom` and `occt-io`).
 
+use std::f64::consts::{FRAC_PI_2, TAU};
 use std::ops::Index;
 
-use occt_math::{Point3, Vec3};
+use occt_math::{Ax1, Point3, Trsf, Vec3};
 
 use crate::{Curve3d, KernelError, KernelResult, ParamRange, Surface, UvRange};
 
@@ -66,6 +67,100 @@ impl NurbsSurfaceData {
     pub fn knots_v_with_multiplicities(&self) -> (Vec<f64>, Vec<usize>) {
         encode_knot_multiplicities(&self.knots_v)
     }
+}
+
+/// Tensor product of a profile curve with the segment `C(u) + v * direction`
+/// for `v` in `v_range` (linear extrusion of NURBS data).
+#[must_use]
+pub fn extruded_nurbs_surface_data(
+    profile: &NurbsCurveData,
+    direction: Vec3,
+    v_range: ParamRange,
+) -> Option<NurbsSurfaceData> {
+    if profile.control_points.is_empty()
+        || profile.weights.len() != profile.control_points.len()
+        || profile.knots.len() != profile.control_points.len() + profile.degree + 1
+        || !v_range.start.is_finite()
+        || !v_range.end.is_finite()
+        || v_range.length() <= 0.0
+    {
+        return None;
+    }
+    Some(NurbsSurfaceData {
+        degree_u: profile.degree,
+        degree_v: 1,
+        knots_u: profile.knots.clone(),
+        knots_v: vec![v_range.start, v_range.start, v_range.end, v_range.end],
+        control_grid: profile
+            .control_points
+            .iter()
+            .map(|p| vec![*p + direction * v_range.start, *p + direction * v_range.end])
+            .collect(),
+        weights: profile.weights.iter().map(|w| vec![*w, *w]).collect(),
+    })
+}
+
+/// Tensor product of a profile curve with its circular orbits about `axis`
+/// for azimuths in `u_range` (surface of revolution of NURBS data). Each
+/// orbit is split into rational quadratic arcs of at most a quarter turn.
+#[must_use]
+pub fn revolved_nurbs_surface_data(
+    profile: &NurbsCurveData,
+    axis: Ax1,
+    u_range: ParamRange,
+) -> Option<NurbsSurfaceData> {
+    let sweep = u_range.length();
+    if profile.control_points.is_empty()
+        || profile.weights.len() != profile.control_points.len()
+        || profile.knots.len() != profile.control_points.len() + profile.degree + 1
+        || !sweep.is_finite()
+        || sweep <= 1e-12
+        || sweep > TAU + 1e-9
+    {
+        return None;
+    }
+    let segments = ((sweep / FRAC_PI_2).ceil() as usize).clamp(1, 4);
+    let step = sweep / segments as f64;
+    let weight = (0.5 * step).cos();
+    let at = |k: usize| u_range.lerp(k as f64 / segments as f64);
+    let mut orbits: Vec<Vec<Point3>> = Vec::with_capacity(profile.control_points.len());
+    let mut orbit_weights: Vec<Vec<f64>> = Vec::with_capacity(profile.control_points.len());
+    for (&p, &wp) in profile.control_points.iter().zip(&profile.weights) {
+        let axial = axis.origin + axis.direction * ((p - axis.origin).dot(axis.direction.as_vec()));
+        let rot = |theta: f64| Trsf::rotation(axis, theta).apply_point(p);
+        let mut pts = Vec::with_capacity(2 * segments + 1);
+        let mut wts = Vec::with_capacity(2 * segments + 1);
+        pts.push(rot(at(0)));
+        wts.push(wp);
+        for k in 0..segments {
+            let mid = rot(0.5 * (at(k) + at(k + 1)));
+            pts.push(axial + (mid - axial) * (1.0 / weight));
+            wts.push(wp * weight);
+            pts.push(rot(at(k + 1)));
+            wts.push(wp);
+        }
+        orbits.push(pts);
+        orbit_weights.push(wts);
+    }
+    let mut knots_u = Vec::with_capacity(2 * segments + 4);
+    knots_u.extend(std::iter::repeat_n(u_range.start, 3));
+    for k in 1..segments {
+        knots_u.push(at(k));
+        knots_u.push(at(k));
+    }
+    knots_u.extend(std::iter::repeat_n(u_range.end, 3));
+    Some(NurbsSurfaceData {
+        degree_u: 2,
+        degree_v: profile.degree,
+        knots_u,
+        knots_v: profile.knots.clone(),
+        control_grid: (0..2 * segments + 1)
+            .map(|i| orbits.iter().map(|o| o[i]).collect())
+            .collect(),
+        weights: (0..2 * segments + 1)
+            .map(|i| orbit_weights.iter().map(|w| w[i]).collect())
+            .collect(),
+    })
 }
 
 /// Run-length encodes a non-decreasing knot vector into `(unique_knots, multiplicities)`.
@@ -614,6 +709,70 @@ mod tests {
                 check(&[&point[0]]);
                 check(&[&tangent[0], &tangent[1]]);
                 check(&[&curvature[0], &curvature[1], &curvature[2]]);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod swept_data_tests {
+    use super::*;
+    use crate::CurveDescriptor;
+    use occt_math::{Ax3, Dir3};
+    use std::f64::consts::TAU;
+
+    fn close(a: Point3, b: Point3) -> bool {
+        (a - b).norm() < 1e-9
+    }
+
+    // Samples land on segment endpoints/midpoints, where the rational
+    // quadratic parameter and the conic angle agree exactly.
+    #[test]
+    fn extruded_ellipse_data_matches_analytic_surface() {
+        let desc = CurveDescriptor::Ellipse {
+            frame: Ax3::STANDARD,
+            major_radius: 6.0,
+            minor_radius: 3.0,
+        };
+        let full = ParamRange::try_new(0.0, TAU).expect("range");
+        let profile = desc.nurbs_curve_data(full).expect("ellipse data");
+        let v_range = ParamRange::try_new(0.0, 10.0).expect("range");
+        let data = extruded_nurbs_surface_data(&profile, Vec3::new(0.0, 0.0, 1.0), v_range)
+            .expect("extrusion data");
+        let surface = RawNurbsSurface::try_new(data).expect("surface");
+        for i in 0..=8 {
+            let u = TAU * i as f64 / 8.0;
+            for j in 0..=2 {
+                let v = 10.0 * j as f64 / 2.0;
+                let expected = desc.point(u) + Vec3::new(0.0, 0.0, v);
+                assert!(close(surface.point(u, v), expected), "u={u} v={v}");
+            }
+        }
+    }
+
+    #[test]
+    fn revolved_ellipse_data_matches_analytic_surface() {
+        let frame =
+            Ax3::try_from_origin_z_x(Point3::new(8.0, 0.0, 0.0), Dir3::Y, Dir3::X).expect("frame");
+        let desc = CurveDescriptor::Ellipse {
+            frame,
+            major_radius: 2.0,
+            minor_radius: 1.0,
+        };
+        let full = ParamRange::try_new(0.0, TAU).expect("range");
+        let profile = desc.nurbs_curve_data(full).expect("ellipse data");
+        let axis = Ax1 {
+            origin: Point3::ORIGIN,
+            direction: Dir3::Z,
+        };
+        let data = revolved_nurbs_surface_data(&profile, axis, full).expect("revolve data");
+        let surface = RawNurbsSurface::try_new(data).expect("surface");
+        for i in 0..=8 {
+            let u = TAU * i as f64 / 8.0;
+            for j in 0..=4 {
+                let v = TAU * j as f64 / 4.0;
+                let expected = Trsf::rotation(axis, u).apply_point(desc.point(v));
+                assert!(close(surface.point(u, v), expected), "u={u} v={v}");
             }
         }
     }

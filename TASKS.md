@@ -354,3 +354,29 @@ Rust 1.95.0 release，基準與本次版本各預熱一次後，交替執行 7 �
 | 2D/3D 同步 B-spline 擬合 | [intersection_curve.rs](crates/occt-geom/src/intersection_curve.rs) 新增 `SurfacePcurveFit`、`SurfaceIntersectionFullFit`、`fit_intersection_pcurve` 與 `fit_intersection_branch_with_pcurves`，並以 chord-length 參數評估 UV 誤差與曲面 3D 回投誤差（`max_surface_deviation`）。 | PASS |
 | 回歸測試 | 新增 [wave27_intersection_pcurves.rs](crates/occt-rs/tests/wave27_intersection_pcurves.rs) 3 項測試，驗證圓柱－球面雙閉環（無週期跳躍、兩條 p-curve 與 3D 曲線一致、誤差 `< 1e-3`）、B-spline 穹頂－平面交線雙 p-curve 擬合及無效輸入拒絕。同步更新 `wave21_intersection_curve.rs`。 | PASS |
 | 工作區 | `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` 全數通過。 | PASS |
+
+## Wave 28
+
+基準 `cd8d600`。Windows x86-64 MSVC、Intel Core i7-11800H、rustc 1.99.0、Python 3.12 與 cadquery-ocp 7.9.3.1（OCP 僅作外部比對）。
+
+| 目標 | 觀察與證據 | 狀態 |
+| --- | --- | --- |
+| 異面軸不等半徑圓柱 | [tee.rs](crates/occt-bo/src/exact/tee.rs) 延伸至 skew axes（`R > r + \|offset\|`）：`SaddleFrame::eval` 以 `y = offset_n + r cosθ`、`phi_bounds` 以兩端 `asin`、`small_center` 移至小軸最近點；端面間隙界限經推導對 skew 仍成立；`\|offset\| + r >= R` 回退 general engine。[wave28_skew_tee.rs](crates/occt-rs/tests/wave28_skew_tee.rs) 3 項通過（解析積分體積、水密、`B_SPLINE_CURVE_WITH_KNOTS` STEP 往返、正負 offset 對稱、超出兩迴圈範圍時正確或明確拒絕）。 | PASS |
+| OCP 交叉驗證 | [verify_ocp_interop.py](scripts/verify_ocp_interop.py) 新增 `big_z`/`small_x_skew` 四案例，exit `0`（common `38.293769`，與 OCCT 一致）。 | PASS |
+| 工作區 | `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` 全數通過。 | PASS |
+
+## Wave 29
+
+同 Wave 28 環境（rustc 1.99.0、OCP 7.9.3.1）。
+
+| 目標 | 觀察與證據 | 狀態 |
+| --- | --- | --- |
+| 解析曲線 NURBS 資料 | [descriptors.rs](crates/occt-core/src/descriptors.rs) 新增 `CurveDescriptor::nurbs_curve_data`（Line 為 degree 1、Circle/Ellipse 為每段 ≤90° 的 rational quadratic），`DescriptorCurve` 與 geom `Line3d`/`Circle3d`/`Ellipse3d` 覆寫；[nurbs_data.rs](crates/occt-core/src/nurbs_data.rs) 新增 `extruded_nurbs_surface_data` / `revolved_nurbs_surface_data` tensor helpers 並匯出。 | PASS |
+| Swept 曲面載入 | geom `SurfaceOfLinearExtrusion`/`SurfaceOfRevolution` 與 io `ExtrusionSurface`/`RevolutionSurface` 實作 `nurbs_surface_data`（profile 資料須涵蓋曲面參數域），general engine 的 `Surf::from_surface` 不再拒絕 STEP 匯入的 ellipse 拉伸／旋轉面。`swept_data_tests` 2 項驗證 tensor 資料逐點等於解析曲面。 | PASS |
+| Ellipse 布林 vs OCCT | 新增 [oracle_ellipse_boolean.py](scripts/oracle_ellipse_boolean.py) 6/6 PASS（prism cut `410.094254` vs OCCT `410.094180`、revolution common `33.703783` 一致）；[wave29_ellipse_boolean.rs](crates/occt-rs/tests/wave29_ellipse_boolean.rs) prism 通過，revolution 標 `#[ignore]`（debug 建置 general-engine NURBS tracing 需數分鐘，release 由 oracle 覆蓋）。對照表同步更新。 | PASS |
+| 工作區 | `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` 全數通過。 | PASS |
+
+### 後續事項
+
+- [ ] Parabola/hyperbola profile 的 extrusion/revolution STEP 匯入面仍無 NURBS 資料（維持明確拒絕）
+- [ ] general engine NURBS tracing 在 debug 建置過慢（revolution 案例數分鐘），release 為秒級

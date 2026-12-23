@@ -14,7 +14,8 @@ pub use descriptors::{
 };
 pub use nurbs_data::{
     NurbsCurveData, NurbsSurfaceData, RawNurbsCurve3d, RawNurbsSurface, decode_knot_multiplicities,
-    encode_knot_multiplicities, eval_basis_ders, find_knot_span, validate_nurbs_knots,
+    encode_knot_multiplicities, eval_basis_ders, extruded_nurbs_surface_data, find_knot_span,
+    revolved_nurbs_surface_data, validate_nurbs_knots,
 };
 pub use trim_domain::TrimDomain;
 

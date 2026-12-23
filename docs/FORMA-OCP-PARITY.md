@@ -82,7 +82,7 @@ Evidence:
 | NURBS, including analytic surfaces written as NURBS | matches OCCT (oracle) |
 | Spline extrusion, spline revolution, spline loft | matches OCCT (oracle). A revolved spline cut takes about 5 s |
 | Swept pipe (circle along a spline) | matches OCCT volume within 2e-9 (the areas OCCT integrates differ by up to 5e-5 on the spline face; fine meshes of both agree to 1e-6), but each operation takes 46-56 s (probe) |
-| Ellipse extrusion or revolution | refused (probe). `round/stress` commit `7dbaa68` adds the missing NURBS data |
+| Ellipse extrusion or revolution | matches OCCT (oracle `scripts/oracle_ellipse_boolean.py` 6/6, volumes within 1e-3; test `wave29_ellipse_boolean.rs`). STEP-imported swept faces carry exact rational B-spline data into the general engine. Debug-build revolution tracing is slow; the release exchange binary takes seconds |
 | Two overlapping solids inside one operand | refused |
 
 ## What still needs OCP

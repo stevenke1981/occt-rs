@@ -79,11 +79,14 @@ fn assert_roof(store: &BRepStore, id: SolidId, lo: f64, hi: f64, y0: f64, y1: f6
         .unwrap_or_else(|e| panic!("{e}"))
         .into_iter()
         .filter(|&id| {
-            store
-                .edge(id)
-                .ok()
-                .and_then(|e| e.curve.as_ref()?.nurbs_curve_data())
-                .is_some()
+            // Spline seams are the edges with NURBS data but no analytic
+            // descriptor (lines/circles/ellipses now carry exact NURBS data
+            // too, so presence of data alone no longer identifies splines).
+            store.edge(id).is_ok_and(|e| {
+                e.curve
+                    .as_ref()
+                    .is_some_and(|c| c.descriptor().is_none() && c.nurbs_curve_data().is_some())
+            })
         })
         .count();
     assert_eq!(curves, 4);

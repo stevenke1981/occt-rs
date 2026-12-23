@@ -1,10 +1,11 @@
 //! Analytic geometry descriptors and generic affine-transformed curve/surface wrappers.
 
+use std::f64::consts::{FRAC_PI_2, TAU};
 use std::sync::Arc;
 
 use occt_math::{Ax3, Dir3, Point3, Tolerance, Trsf, Vec3};
 
-use crate::{Curve3d, ParamRange, Surface, TrimDomain, UvRange};
+use crate::{Curve3d, NurbsCurveData, ParamRange, Surface, TrimDomain, UvRange};
 
 /// Analytic representation metadata for 3D curves (`STEP` export & specialized solvers).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -114,6 +115,82 @@ impl CurveDescriptor {
             }
         }
     }
+
+    /// Exact rational B-spline data over `range`: degree 1 for a line and
+    /// rational quadratic segments of at most a quarter turn for conics.
+    /// Returns `None` outside a finite range of at most one full turn.
+    #[must_use]
+    pub fn nurbs_curve_data(self, range: ParamRange) -> Option<NurbsCurveData> {
+        match self {
+            Self::Line { origin, dir } => {
+                if range.length() <= 0.0 || !range.start.is_finite() || !range.end.is_finite() {
+                    return None;
+                }
+                Some(NurbsCurveData {
+                    degree: 1,
+                    knots: vec![range.start, range.start, range.end, range.end],
+                    control_points: vec![origin + dir * range.start, origin + dir * range.end],
+                    weights: vec![1.0, 1.0],
+                })
+            }
+            Self::Circle { frame, radius } => conic_nurbs_curve_data(frame, radius, radius, range),
+            Self::Ellipse {
+                frame,
+                major_radius,
+                minor_radius,
+            } => conic_nurbs_curve_data(frame, major_radius, minor_radius, range),
+        }
+    }
+}
+
+fn conic_nurbs_curve_data(
+    frame: Ax3,
+    major: f64,
+    minor: f64,
+    range: ParamRange,
+) -> Option<NurbsCurveData> {
+    let sweep = range.length();
+    if !major.is_finite()
+        || !minor.is_finite()
+        || major <= 0.0
+        || minor <= 0.0
+        || !sweep.is_finite()
+        || sweep <= 1e-12
+        || sweep > TAU + 1e-9
+    {
+        return None;
+    }
+    let segments = ((sweep / FRAC_PI_2).ceil() as usize).clamp(1, 4);
+    let step = sweep / segments as f64;
+    let weight = (0.5 * step).cos();
+    let point = |theta: f64, scale: f64| {
+        let (s, c) = theta.sin_cos();
+        frame.to_world_point(major * c * scale, minor * s * scale, 0.0)
+    };
+    let at = |k: usize| range.lerp(k as f64 / segments as f64);
+    let mut control_points = Vec::with_capacity(2 * segments + 1);
+    let mut weights = Vec::with_capacity(2 * segments + 1);
+    let mut knots = Vec::with_capacity(2 * segments + 4);
+    knots.extend(std::iter::repeat_n(range.start, 3));
+    control_points.push(point(at(0), 1.0));
+    weights.push(1.0);
+    for k in 0..segments {
+        control_points.push(point(0.5 * (at(k) + at(k + 1)), 1.0 / weight));
+        weights.push(weight);
+        control_points.push(point(at(k + 1), 1.0));
+        weights.push(1.0);
+        if k + 1 < segments {
+            knots.push(at(k + 1));
+            knots.push(at(k + 1));
+        }
+    }
+    knots.extend(std::iter::repeat_n(range.end, 3));
+    Some(NurbsCurveData {
+        degree: 2,
+        knots,
+        control_points,
+        weights,
+    })
 }
 
 /// Evaluatable `Curve3d` backed directly by a [`CurveDescriptor`] and [`ParamRange`].
@@ -149,6 +226,10 @@ impl Curve3d for DescriptorCurve {
 
     fn descriptor(&self) -> Option<CurveDescriptor> {
         Some(self.descriptor)
+    }
+
+    fn nurbs_curve_data(&self) -> Option<NurbsCurveData> {
+        self.descriptor.nurbs_curve_data(self.range)
     }
 }
 

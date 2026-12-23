@@ -4,8 +4,11 @@
 
 use std::sync::Arc;
 
-use occt_core::{Curve3d, ParamRange, Surface, UvRange};
-use occt_math::{Dir3, Point3, Vec3};
+use occt_core::{
+    Curve3d, NurbsSurfaceData, ParamRange, Surface, UvRange, extruded_nurbs_surface_data,
+    revolved_nurbs_surface_data,
+};
+use occt_math::{Ax1, Dir3, Point3, Vec3};
 
 /// Maps `t` into `[start, start + period)` while leaving values already inside the
 /// closed period untouched.
@@ -216,6 +219,21 @@ impl Surface for RevolutionSurface {
     fn is_v_periodic(&self) -> bool {
         self.closed_profile
     }
+
+    fn nurbs_surface_data(&self) -> Option<NurbsSurfaceData> {
+        let profile = self.profile.nurbs_curve_data()?;
+        let pd = self.profile.domain();
+        let tol = 1e-9 * (1.0 + pd.length());
+        if pd.start > self.domain.start + tol || pd.end < self.domain.end - tol {
+            return None;
+        }
+        let axis = Ax1 {
+            origin: self.origin,
+            direction: self.axis,
+        };
+        let u_range = ParamRange::try_new(0.0, std::f64::consts::TAU).ok()?;
+        revolved_nurbs_surface_data(&profile, axis, u_range)
+    }
 }
 
 /// `SURFACE_OF_LINEAR_EXTRUSION`: `S(u, v) = C(u) + v * direction`.
@@ -249,6 +267,16 @@ impl Surface for ExtrusionSurface {
     }
     fn is_u_periodic(&self) -> bool {
         self.closed_profile
+    }
+
+    fn nurbs_surface_data(&self) -> Option<NurbsSurfaceData> {
+        let profile = self.profile.nurbs_curve_data()?;
+        let pd = self.profile.domain();
+        let tol = 1e-9 * (1.0 + pd.length());
+        if pd.start > self.domain.u.start + tol || pd.end < self.domain.u.end - tol {
+            return None;
+        }
+        extruded_nurbs_surface_data(&profile, self.direction, self.domain.v)
     }
 }
 

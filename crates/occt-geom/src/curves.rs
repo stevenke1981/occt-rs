@@ -2,7 +2,7 @@
 
 use std::f64::consts::TAU;
 
-use occt_core::{Curve3d, CurveDescriptor, KernelError, KernelResult, ParamRange};
+use occt_core::{Curve3d, CurveDescriptor, KernelError, KernelResult, NurbsCurveData, ParamRange};
 use occt_math::{Ax3, Dir3, Point3, Tolerance, Vec3};
 
 use crate::frame_vec;
@@ -80,6 +80,10 @@ impl Curve3d for Line3d {
             dir: self.dir,
         })
     }
+
+    fn nurbs_curve_data(&self) -> Option<NurbsCurveData> {
+        self.descriptor()?.nurbs_curve_data(self.range)
+    }
 }
 
 /// 3D circle in the XY plane of `frame`.
@@ -146,6 +150,10 @@ impl Curve3d for Circle3d {
             frame: self.frame,
             radius: self.radius,
         })
+    }
+
+    fn nurbs_curve_data(&self) -> Option<NurbsCurveData> {
+        self.descriptor()?.nurbs_curve_data(self.range)
     }
 }
 
@@ -247,6 +255,10 @@ impl Curve3d for Ellipse3d {
             major_radius: self.major_radius,
             minor_radius: self.minor_radius,
         })
+    }
+
+    fn nurbs_curve_data(&self) -> Option<NurbsCurveData> {
+        self.descriptor()?.nurbs_curve_data(self.range)
     }
 }
 

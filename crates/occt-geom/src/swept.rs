@@ -3,7 +3,10 @@
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
-use occt_core::{Curve3d, KernelError, KernelResult, ParamRange, Surface, UvRange};
+use occt_core::{
+    Curve3d, KernelError, KernelResult, NurbsSurfaceData, ParamRange, Surface, UvRange,
+    extruded_nurbs_surface_data, revolved_nurbs_surface_data,
+};
 use occt_math::{Ax1, Dir3, Point3, Trsf, Vec3};
 
 /// Linear extrusion of a profile curve along a unit direction: `S(u, v) = C(u) + v * dir`.
@@ -54,6 +57,11 @@ impl Surface for SurfaceOfLinearExtrusion {
 
     fn is_u_periodic(&self) -> bool {
         self.profile.is_closed()
+    }
+
+    fn nurbs_surface_data(&self) -> Option<NurbsSurfaceData> {
+        let profile = self.profile.nurbs_curve_data()?;
+        extruded_nurbs_surface_data(&profile, self.direction.as_vec(), self.v_range)
     }
 }
 
@@ -120,5 +128,10 @@ impl Surface for SurfaceOfRevolution {
 
     fn is_v_periodic(&self) -> bool {
         self.profile.is_closed()
+    }
+
+    fn nurbs_surface_data(&self) -> Option<NurbsSurfaceData> {
+        let profile = self.profile.nurbs_curve_data()?;
+        revolved_nurbs_surface_data(&profile, self.axis, self.u_range)
     }
 }
