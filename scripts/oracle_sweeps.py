@@ -121,8 +121,13 @@ def face(profile):
     return BRepBuilderAPI_MakeFace(profile, True).Face()
 
 
+def revolve_about(direction, profile, angle):
+    axis = gp_Ax1(pnt(ORIGIN), gp_Dir(*direction))
+    return BRepPrimAPI_MakeRevol(face(profile), axis, angle, True).Shape()
+
+
 def revolve(profile, angle):
-    return BRepPrimAPI_MakeRevol(face(profile), gp_Ax1(pnt(ORIGIN), Z), angle, True).Shape()
+    return revolve_about((0, 0, 1), profile, angle)
 
 
 def prism(profile, vector):
@@ -261,6 +266,7 @@ CASES = {
     "revolve_circle_quarter": (lambda: revolve(circle((3, 0, 0), 1, (0, 1, 0)), math.pi / 2), 1e-6, True),
     "revolve_triangle_on_axis": (lambda: revolve(polygon([(0, 0, 0), (2, 0, 0), (0, 0, 3)]), 2.0), 1e-6, True),
     "revolve_line_arc_spline": (lambda: revolve(vase(), 3.5), 1e-6, True),
+    "revolve_offset_circle": (lambda: revolve_about((0, 1, 0), circle((3, 0, 2), 1), 2.0), 1e-6, True),
     "prism_circle_oblique": (lambda: prism(circle(ORIGIN, 1), (2, 1, 3)), 1e-6, True),
     "prism_line_arc_spline": (lambda: prism(vase(), (0.5, 2, 0.25)), 1e-6, True),
     "pipe_corners_rectangle": (lambda: pipe(polygon(RECTANGLE), corner_rail()), 1e-6, True),

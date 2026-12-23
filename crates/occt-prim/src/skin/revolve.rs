@@ -12,11 +12,13 @@ use occt_topo::BRepStore;
 use super::bezier::{Piecewise, point_of, pole};
 use super::grid::{EdgeSpec, Grid, Patch};
 use super::loft::natural_normal;
-use super::profile::{Profile, ProfileEdge, frame_zx};
+use super::profile::{Profile, ProfileEdge, frame_zx, newell};
 use super::{SweptSolid, TOL, invalid, unsupported};
 
-/// Revolution of a planar profile whose plane holds the axis. The profile may
-/// touch the axis along whole straight edges or at vertices.
+/// Revolution of a planar profile whose plane holds the axis or runs parallel
+/// to it, on one side of the plane through the axis perpendicular to it. A
+/// profile holding the axis may touch it along whole straight edges or at
+/// vertices.
 #[derive(Debug, Clone)]
 pub struct MakeRevolved {
     profile: Profile,
@@ -86,51 +88,74 @@ pub(super) struct Turn {
 /// Coordinates of a profile relative to the axis.
 struct Meridian {
     axis: Ax1,
+    /// Direction in the profile plane, across the axis, towards the profile.
     radial: Dir3,
+    /// The profile plane misses the axis.
+    offset: bool,
 }
 
 impl Meridian {
     fn new(edges: &[ProfileEdge], axis: Ax1) -> KernelResult<Self> {
         let z = axis.direction.as_vec();
-        let across = |p: Point3| {
-            let d = p - axis.origin;
-            d + z * -d.dot(z)
-        };
         let points: Vec<Point3> = edges
             .iter()
             .flat_map(|e| {
                 let n = e.samples();
-                (0..=n).map(move |i| e.point(i as f64 / n as f64))
+                (0..n).map(move |i| e.point(i as f64 / n as f64))
             })
             .collect();
-        let far = points
+        let first = *points.first().ok_or_else(|| invalid("empty profile"))?;
+        let normal = Dir3::try_from_vec(newell(&points))
+            .ok_or_else(|| invalid("the profile encloses no area"))?;
+        let size = points
             .iter()
-            .map(|&p| across(p))
-            .max_by(|a, b| a.norm().total_cmp(&b.norm()))
-            .ok_or_else(|| invalid("empty profile"))?;
-        let radial = Dir3::try_from_vec(far).ok_or_else(|| invalid("profile lies on the axis"))?;
-        let normal = z.cross(radial.as_vec());
-        let size = far.norm().max(1.0);
-        for &p in &points {
-            if (p - axis.origin).dot(normal).abs() > 1e-7 * size {
-                return Err(unsupported(
-                    "a revolved profile must be planar with the axis in its plane",
-                ));
-            }
-            if (p - axis.origin).dot(radial.as_vec()) < -TOL {
-                return Err(invalid("the profile crosses the revolution axis"));
-            }
+            .map(|p| p.distance(axis.origin))
+            .fold(1.0_f64, f64::max);
+        if normal.as_vec().dot(z).abs() > 1e-7
+            || points
+                .iter()
+                .any(|&p| (p - first).dot(normal.as_vec()).abs() > 1e-7 * size)
+        {
+            return Err(unsupported(
+                "a revolved profile must be planar and parallel to the axis",
+            ));
         }
-        Ok(Self { axis, radial })
+        let across = Dir3::try_from_vec(normal.cross(axis.direction))
+            .ok_or_else(|| invalid("degenerate profile plane"))?;
+        let side = points
+            .iter()
+            .map(|&p| (p - axis.origin).dot(across.as_vec()))
+            .max_by(|a, b| a.abs().total_cmp(&b.abs()))
+            .unwrap_or(0.0);
+        let radial = if side < 0.0 { -across } else { across };
+        if points
+            .iter()
+            .any(|&p| (p - axis.origin).dot(radial.as_vec()) < -1e-7 * size)
+        {
+            return Err(invalid("the profile crosses the revolution axis"));
+        }
+        let offset = (first - axis.origin).dot(normal.as_vec()).abs() > 1e-7 * size;
+        Ok(Self {
+            axis,
+            radial,
+            offset,
+        })
     }
 
     /// `(radius, height)` of a point.
     fn local(&self, p: Point3) -> (f64, f64) {
         let d = p - self.axis.origin;
-        (
-            d.dot(self.radial.as_vec()),
-            d.dot(self.axis.direction.as_vec()),
-        )
+        let along = d.dot(self.axis.direction.as_vec());
+        ((d - self.axis.direction * along).norm(), along)
+    }
+
+    /// Frame on the axis whose X axis points at `p`.
+    fn frame_towards(&self, p: Point3) -> KernelResult<Ax3> {
+        let (_, height) = self.local(p);
+        let center = self.axis.origin + self.axis.direction * height;
+        let x =
+            Dir3::try_from_vec(p - center).ok_or_else(|| invalid("a point lies on the axis"))?;
+        frame_zx(center, self.axis.direction, x)
     }
 
     fn frame(&self, height: f64) -> KernelResult<Ax3> {
@@ -159,13 +184,18 @@ fn surface_of(
                     meridian.frame(h0)?,
                     UvRange::new(range, range),
                 )))
-            } else if (r1 - r0).abs() <= TOL {
+            } else if (r1 - r0).abs() <= TOL
+                && (*end - *start).cross(axis_of(meridian)).norm() <= TOL
+            {
                 let v = ParamRange::try_new(0.0, (h1 - h0).abs())?;
+                let low = if h0 < h1 { *start } else { *end };
                 Some(Arc::new(Cylinder::new(
-                    meridian.frame(h0.min(h1))?,
+                    meridian.frame_towards(low)?,
                     r0,
                     UvRange::new(turn, v),
                 )?))
+            } else if meridian.offset {
+                None
             } else {
                 let (lo, hi) = if h1 > h0 {
                     ((r0.max(0.0), h0), (r1.max(0.0), h1))
@@ -182,6 +212,7 @@ fn surface_of(
                 )?))
             }
         }
+        ProfileEdge::Arc { .. } if meridian.offset => None,
         ProfileEdge::Arc { frame, radius, .. } => {
             let (rc, hc) = meridian.local(frame.origin);
             if rc.abs() <= TOL {
@@ -205,6 +236,10 @@ fn surface_of(
         }
         ProfileEdge::Spline(_) => None,
     })
+}
+
+fn axis_of(meridian: &Meridian) -> Vec3 {
+    meridian.axis.direction.as_vec()
 }
 
 /// Exact rational surface of revolution with `u` as the angle.
@@ -255,11 +290,11 @@ pub(super) fn revolve(edges: &[ProfileEdge], axis: Ax1, angle: f64) -> KernelRes
     let mut patches = Vec::with_capacity(edges.len());
     for edge in edges {
         let start = edge.start();
-        let (radius, height) = meridian.local(start);
+        let (radius, _) = meridian.local(start);
         rails.push(if radius <= TOL {
             None
         } else {
-            let circle = Circle3d::new(meridian.frame(height)?, radius, range)?;
+            let circle = Circle3d::new(meridian.frame_towards(start)?, radius, range)?;
             Some(EdgeSpec::new(Arc::new(circle), range))
         });
         let samples = edge.samples();

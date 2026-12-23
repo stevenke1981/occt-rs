@@ -131,6 +131,42 @@ fn full_turns_take_part_in_booleans() -> KernelResult<()> {
     Ok(())
 }
 
+/// Forma 3D's revolve turns a section drawn at any height about an axis in
+/// the XY plane, so the section plane may miss the axis.
+#[test]
+fn revolution_of_an_offset_section() -> KernelResult<()> {
+    let axis = Ax1 {
+        origin: p(0.0, 0.0, 0.0),
+        direction: Dir3::Y,
+    };
+    let square = || {
+        Profile::polygon(&[
+            p(1.0, 0.0, 2.0),
+            p(3.0, 0.0, 2.0),
+            p(3.0, 1.0, 2.0),
+            p(1.0, 1.0, 2.0),
+        ])
+    };
+    for angle in [FRAC_PI_2, TAU] {
+        let mut store = BRepStore::new();
+        let out = MakeRevolved::new(square()?, axis, angle).build(&mut store)?;
+        let report = validate_solid(&store, out.solid)?;
+        assert!(report.is_closed_manifold);
+        let props = solid_properties(&store, out.solid)?;
+        // Pappus: each point sweeps a circle of its own radius.
+        let volume = angle * 4.0;
+        assert!((props.volume - volume).abs() < 1e-9 * volume, "{props:?}");
+    }
+    let crossing = Profile::polygon(&[p(-1.0, 0.0, 2.0), p(3.0, 0.0, 2.0), p(3.0, 1.0, 2.0)])?;
+    let mut store = BRepStore::new();
+    assert!(
+        MakeRevolved::new(crossing, axis, 1.0)
+            .build(&mut store)
+            .is_err()
+    );
+    Ok(())
+}
+
 #[test]
 fn mitred_round_pipes() -> KernelResult<()> {
     let found = measure(|s| {

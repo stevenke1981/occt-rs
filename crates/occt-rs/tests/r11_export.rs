@@ -252,6 +252,14 @@ const SWEEPS: &[(&str, Build)] = &[
         revolved(s, profile, 2.0)
     }),
     ("revolve_line_arc_spline", |s| revolved(s, vase()?, 3.5)),
+    ("revolve_offset_circle", |s| {
+        let profile = Profile::circle(p(3.0, 0.0, 2.0), Dir3::Z, 1.0)?;
+        let axis = Ax1 {
+            origin: Point3::ORIGIN,
+            direction: Dir3::Y,
+        };
+        MakeRevolved::new(profile, axis, 2.0).build(s)
+    }),
     ("prism_circle_oblique", |s| {
         MakeExtrusion::new(circle(0.0, 1.0)?, Vec3::new(2.0, 1.0, 3.0)).build(s)
     }),
