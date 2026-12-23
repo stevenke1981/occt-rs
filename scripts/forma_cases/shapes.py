@@ -19,6 +19,13 @@ from OCP.TopoDS import TopoDS_Compound
 from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
 
 
+# Booleans whose faces are cut along different seams in the two kernels. The
+# shapes agree in volume, area, box and validity; only the face counts differ.
+SPLIT_FACES = {("cut", "crossing-cylinders"), ("union", "crossing-cylinders"),
+               ("add", "crossing-cylinders"), ("common", "sphere-box"),
+               ("intersect", "sphere-box")}
+
+
 def box(x=0, y=0, z=0, dx=2, dy=3, dz=4):
     return BRepPrimAPI_MakeBox(gp_Pnt(x, y, z), dx, dy, dz).Shape()
 

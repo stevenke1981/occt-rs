@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -76,6 +77,7 @@ def main():
     parser.add_argument("--forma-bin", help="occt-forma executable")
     parser.add_argument("--only", default="", help="case name prefix")
     parser.add_argument("--timeout", type=float, default=600)
+    parser.add_argument("--jobs", type=int, default=6, help="cases run at the same time")
     parser.add_argument("--verbose", action="store_true")
     parser.add_argument("--report", help="write a JSON summary here")
     options = parser.parse_args()
@@ -98,10 +100,16 @@ def main():
     cases = [case for module in MODULES for case in module.cases()
              if case.name.startswith(options.only)]
     rows, failed = [], []
-    for case in cases:
+
+    def answers(case):
         directory = base / "cases" / case.name.replace("/", "_")
-        ocp = run_worker([sys.executable], case, directory / "ocp", options.timeout)
-        ours = run_worker([binary], case, directory / "ours", options.timeout)
+        return (run_worker([sys.executable], case, directory / "ocp", options.timeout),
+                run_worker([binary], case, directory / "ours", options.timeout))
+
+    # The workers are separate processes; the comparison stays on this thread.
+    with ThreadPoolExecutor(options.jobs) as pool:
+        answered = list(pool.map(answers, cases))
+    for case, (ocp, ours) in zip(cases, answered):
         status, notes = compare(case, ocp, ours)
         rows.append({"case": case.name, "status": status, "notes": notes,
                      "ocp_s": round(ocp.seconds, 3), "ours_s": round(ours.seconds, 3)})

@@ -10,11 +10,12 @@
 
 mod display;
 mod exchange_ops;
+mod features;
+mod gaps;
+mod intersection;
 pub mod json;
 mod missing;
-#[allow(dead_code)]
 mod nurbs;
-#[allow(dead_code)]
 mod shape;
 
 use std::path::Path;
@@ -100,8 +101,10 @@ fn write_file(path: &Path, data: &[u8]) -> Result<(), Refusal> {
 /// Carries out one request of the operation named `op`.
 fn dispatch(cfg: &Value, dir: &Path) -> Result<(), Refusal> {
     match cfg.field("op")?.str()? {
-        op @ ("shell" | "shell-step" | "shell-audit" | "intersection" | "solid-gaps"
-        | "precision") => Err(Refusal::unsupported(op)),
+        op @ ("shell" | "shell-step" | "shell-audit") => Err(Refusal::unsupported(op)),
+        "intersection" => intersection::intersect(cfg, dir),
+        "solid-gaps" => gaps::gaps(cfg, dir),
+        "precision" => features::precision(cfg, dir),
         "export" => exchange_ops::encode(cfg, dir),
         "sew" => exchange_ops::sew(cfg, dir),
         // As in the Python worker, anything else reads a file.

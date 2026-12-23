@@ -76,11 +76,11 @@ fn clamp(poles: &mut Vec<Pole>, knots: &mut Vec<f64>, degree: usize) {
 }
 
 /// The checks Open CASCADE makes on a knot vector written with repetitions.
-fn check_axis(knots: &[f64], degree: usize, poles: usize) -> Result<(), Refusal> {
+fn check_axis(knots: &[f64], degree: usize, poles: usize, most: usize) -> Result<(), Refusal> {
     require(
         (1..=25).contains(&degree)
             && poles > degree
-            && poles <= 256
+            && poles <= most
             && knots.len() == poles + degree + 1
             && knots.iter().all(|k| k.is_finite())
             && knots.windows(2).all(|w| w[0] <= w[1])
@@ -271,8 +271,8 @@ fn net_surface(data: &Value) -> Result<Surface, Refusal> {
     }
     let columns = grid.first().map_or(0, Vec::len);
     require(grid.iter().all(|r| r.len() == columns), "曲面控制網無效")?;
-    check_axis(&knots[0], degree[0], grid.len())?;
-    check_axis(&knots[1], degree[1], columns)?;
+    check_axis(&knots[0], degree[0], grid.len(), 256)?;
+    check_axis(&knots[1], degree[1], columns, 256)?;
     Ok(Surface {
         degree,
         knots,
@@ -346,7 +346,7 @@ impl Spline {
             };
             poles.push(weighted(point, w)?);
         }
-        check_axis(&knots, degree, poles.len())?;
+        check_axis(&knots, degree, poles.len(), 512)?;
         clamp(&mut poles, &mut knots, degree);
         let (points, weights) = poles.into_iter().map(split_pole).unzip();
         Ok(Self {
