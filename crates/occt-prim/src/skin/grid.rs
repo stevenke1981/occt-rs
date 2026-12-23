@@ -81,17 +81,23 @@ impl Builder<'_> {
         })
     }
 
+    /// A face bounded by `loops`, the outer one first.
     fn face(
         &mut self,
         surface: Arc<dyn Surface>,
-        edges: Vec<Oriented<Edge>>,
+        loops: Vec<Vec<Oriented<Edge>>>,
         forward: bool,
     ) -> Oriented<Face> {
-        let outer_wire = self.store.add_wire(Wire::new(edges, true));
+        let mut wires: Vec<_> = loops
+            .into_iter()
+            .map(|edges| self.store.add_wire(Wire::new(edges, true)))
+            .collect();
+        let outer_wire = wires.remove(0);
+        let inner_wires = wires;
         Oriented::forward(self.store.add_face(Face {
             surface,
             outer_wire,
-            inner_wires: Vec::new(),
+            inner_wires,
             orientation: if forward {
                 Orientation::Forward
             } else {
@@ -100,6 +106,16 @@ impl Builder<'_> {
             tolerance: TOL,
         }))
     }
+}
+
+/// Approximate length, to tell the outer of two concentric circles.
+fn length(spec: &EdgeSpec) -> f64 {
+    (0..16)
+        .map(|i| {
+            spec.point(f64::from(i) / 16.0)
+                .distance(spec.point(f64::from(i + 1) / 16.0))
+        })
+        .sum()
 }
 
 struct Cap {
@@ -238,21 +254,45 @@ impl Grid {
                     Some(occt_core::SurfaceDescriptor::Plane { .. })
                 );
                 let after = rails[(i + 1) % n];
-                let mut wire = vec![Oriented::forward(sections[j][i])];
-                if !(plane && after.1) {
-                    wire.push(Oriented::forward(after.0));
-                }
-                wire.push(Oriented::reversed(sections[next][i]));
-                if !(plane && rails[i].1) {
-                    wire.push(Oriented::reversed(rails[i].0));
-                }
+                let mut loops = if plane && self.periodic && segments == 1 {
+                    // No seam edge on a plane: each circle is its own wire,
+                    // the longer one outside.
+                    let mut circles: Vec<(f64, Oriented<Edge>)> = [(i + 1, true), (i, false)]
+                        .into_iter()
+                        .filter_map(|(k, ahead)| {
+                            let k = k % n;
+                            let spec = self.rails[j][k].as_ref()?;
+                            let edge = rails[k].0;
+                            let edge = if ahead {
+                                Oriented::forward(edge)
+                            } else {
+                                Oriented::reversed(edge)
+                            };
+                            Some((length(spec), edge))
+                        })
+                        .collect();
+                    circles.sort_by(|a, b| b.0.total_cmp(&a.0));
+                    circles.into_iter().map(|(_, edge)| vec![edge]).collect()
+                } else {
+                    let mut wire = vec![Oriented::forward(sections[j][i])];
+                    if !(plane && after.1) {
+                        wire.push(Oriented::forward(after.0));
+                    }
+                    wire.push(Oriented::reversed(sections[next][i]));
+                    if !(plane && rails[i].1) {
+                        wire.push(Oriented::reversed(rails[i].0));
+                    }
+                    vec![wire]
+                };
                 if !patch.same {
-                    wire.reverse();
-                    for edge in &mut wire {
-                        *edge = edge.flipped();
+                    for wire in &mut loops {
+                        wire.reverse();
+                        for edge in wire.iter_mut() {
+                            *edge = edge.flipped();
+                        }
                     }
                 }
-                faces.push(b.face(patch.surface, wire, patch.same != flip));
+                faces.push(b.face(patch.surface, loops, patch.same != flip));
             }
         }
         for (k, cap) in caps.into_iter().enumerate() {
@@ -266,7 +306,7 @@ impl Grid {
                     .map(|i| Oriented::forward(sections[stations - 1][i]))
                     .collect()
             };
-            faces.push(b.face(Arc::new(cap.plane), wire, !flip));
+            faces.push(b.face(Arc::new(cap.plane), vec![wire], !flip));
         }
         let shell = b.store.add_shell(Shell::new(faces, true));
         let solid = b.store.add_solid(Solid::new(shell, Vec::new()));

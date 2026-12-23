@@ -108,6 +108,30 @@ fn partial_revolutions() -> KernelResult<()> {
 }
 
 #[test]
+fn full_turns_take_part_in_booleans() -> KernelResult<()> {
+    // A full circle rail: the flat sides are annuli without a seam edge.
+    let rail = Rail::Path {
+        start: p(0.0, 0.0, 0.0),
+        segments: vec![RailSegment::Arc {
+            center: p(0.0, 5.0, 0.0),
+            axis: Dir3::Z,
+            angle: TAU,
+        }],
+    };
+    let square = Profile::polygon(&[
+        p(0.0, -1.0, -1.0),
+        p(0.0, 1.0, -1.0),
+        p(0.0, 1.0, 1.0),
+        p(0.0, -1.0, 1.0),
+    ])?;
+    let mut store = BRepStore::new();
+    let ring = MakePipeShell::new(square, rail).build(&mut store)?;
+    let (volume, area, faces) = fast(&store, &ring)?;
+    close((volume, area, faces), 40.0 * PI, 80.0 * PI, 4);
+    Ok(())
+}
+
+#[test]
 fn mitred_round_pipes() -> KernelResult<()> {
     let found = measure(|s| {
         let rail = Rail::polyline(&[
