@@ -24,11 +24,13 @@ pub use bbox::{body_bbox, set_bbox};
 pub use boolean::{Combined, combine};
 pub use facemesh::{DisplayMesh, FaceMesh, MAX_TRIANGLES, MAX_VERTICES, display_mesh};
 pub use load::{MAX_INPUT_BYTES, detect_format, load_bytes, load_path, unsupported};
-pub use report::{BodyReport, Report, report};
+pub use report::{BodyReport, Report, deep_report, report};
 pub use section::{Section, SectionCurve, SectionGeometry, section};
 pub use sew::{SewReport, sew};
 pub use write::{MAX_OUTPUT_BYTES, write_new_file, write_shapes};
 pub use write_curves::write_step_curves;
+
+pub(crate) use sweeps::as_spline as swept_spline;
 
 use occt_topo::{BRepStore, ColorRgb, ShellId, SolidId};
 

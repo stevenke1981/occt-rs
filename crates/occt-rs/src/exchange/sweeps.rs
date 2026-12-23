@@ -232,7 +232,7 @@ fn revolution(store: &BRepStore, face: &Face) -> KernelResult<Option<BSplineSurf
 }
 
 /// The B-spline surface equal to the swept spline under `face`, if it is one.
-pub(super) fn as_spline(store: &BRepStore, face: &Face) -> KernelResult<Option<BSplineSurface>> {
+pub(crate) fn as_spline(store: &BRepStore, face: &Face) -> KernelResult<Option<BSplineSurface>> {
     let surface: &dyn Surface = face.surface.as_ref();
     if surface.descriptor().is_some() || surface.nurbs_surface_data().is_some() {
         return Ok(None);

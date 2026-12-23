@@ -15,6 +15,7 @@ pub use occt_mesh as mesh;
 pub use occt_prim as prim;
 pub use occt_topo as topo;
 
+pub mod analysis;
 pub mod draft;
 pub mod exchange;
 pub use draft::{analyze_solid_draft, face_draft_angle};
