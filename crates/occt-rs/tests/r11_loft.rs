@@ -2,6 +2,7 @@
 
 use std::f64::consts::PI;
 
+use occt_rs::bo::exact_solid_measure;
 use occt_rs::core::KernelResult;
 use occt_rs::io::solid_properties;
 use occt_rs::math::{Dir3, Point3};
@@ -73,5 +74,23 @@ fn smooth_circles_match_occt() -> KernelResult<()> {
         false,
     )?;
     close(found, 45.921_344_854_7, 74.253_066_549_9, 3);
+    Ok(())
+}
+
+/// The Boolean engine integrates this loft's faces adaptively; a fixed rule
+/// was 3.6e-4 low in area.
+#[test]
+fn both_measures_agree_on_a_five_section_loft() -> KernelResult<()> {
+    let sizes = [(0.0, 2.0), (1.0, 3.0), (2.0, 4.0), (5.0, 1.0), (7.0, 2.0)];
+    let sections = sizes
+        .iter()
+        .map(|&(z, side)| square(z, side))
+        .collect::<KernelResult<_>>()?;
+    let mut store = BRepStore::new();
+    let out = MakeThruSections::new(sections).build(&mut store)?;
+    let props = solid_properties(&store, out.solid)?;
+    let [volume, area] = exact_solid_measure(&store, out.solid)?;
+    assert!((volume - props.volume).abs() < 1e-7 * volume, "{volume}");
+    assert!((area - props.area).abs() < 1e-7 * area, "{area}");
     Ok(())
 }
