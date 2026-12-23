@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use occt_core::{KernelError, KernelResult};
 use occt_math::{Ax3, Tolerance, Trsf};
-use occt_topo::{BRepStore, ColorRgb, FaceId, Oriented, Shell};
+use occt_topo::{BRepStore, ColorRgb, FaceId, Oriented, Shell, WireId};
 
 use crate::step::{StepProtocol, escape_step_string};
 use crate::step_brep::{Product, StepContext, StepEmitter, finish};
@@ -54,6 +54,8 @@ pub struct StepModel {
     pub roots: Vec<usize>,
     pub face_colors: HashMap<FaceId, ColorRgb>,
     pub face_layers: BTreeMap<String, Vec<FaceId>>,
+    /// Free wires, written together as one `EDGE_BASED_WIREFRAME_MODEL`.
+    pub wires: Vec<WireId>,
 }
 
 fn invalid(detail: impl Into<String>) -> KernelError {
@@ -97,7 +99,7 @@ fn order(model: &StepModel) -> KernelResult<Vec<usize>> {
     for &root in &model.roots {
         visit(model, root, &mut state, &mut out, 0)?;
     }
-    if out.is_empty() {
+    if out.is_empty() && model.wires.is_empty() {
         return Err(invalid("at least one product is required"));
     }
     Ok(out)
@@ -480,6 +482,41 @@ impl Writer<'_> {
         Ok(())
     }
 
+    /// The product holding the free wires, one connected edge set each.
+    fn wireframe(&mut self) -> KernelResult<()> {
+        if self.model.wires.is_empty() {
+            return Ok(());
+        }
+        let mut sets = Vec::with_capacity(self.model.wires.len());
+        for &wire in &self.model.wires {
+            let mut edges = Vec::new();
+            for oriented in &self.store.wire(wire)?.edges {
+                if let Some(edge) = self.out.edge_curve(self.store, oriented.id)? {
+                    edges.push(format!("#{edge}"));
+                }
+            }
+            if edges.is_empty() {
+                return Err(invalid("a wire has no edge with a curve"));
+            }
+            let set = self
+                .out
+                .emit(&format!("CONNECTED_EDGE_SET('',({}))", edges.join(",")));
+            sets.push(format!("#{set}"));
+        }
+        let wireframe = self.out.emit(&format!(
+            "EDGE_BASED_WIREFRAME_MODEL('wireframe',({}))",
+            sets.join(",")
+        ));
+        self.out.product_with_representation(
+            self.ctx,
+            "wireframe",
+            &format!("#{},#{wireframe}", self.origin),
+            "EDGE_BASED_WIREFRAME_SHAPE_REPRESENTATION",
+            true,
+        );
+        Ok(())
+    }
+
     fn finish(mut self, name: &str) -> KernelResult<String> {
         for (layer, faces) in &self.model.face_layers {
             for &face in faces {
@@ -542,5 +579,6 @@ pub fn write_step_model(
     for index in order {
         writer.product(index)?;
     }
+    writer.wireframe()?;
     writer.finish(&name)
 }

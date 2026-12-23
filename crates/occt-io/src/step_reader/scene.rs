@@ -94,7 +94,11 @@ fn is_unsupported_solid(e: &StepEntity) -> bool {
 }
 
 fn is_geometry(e: &StepEntity) -> bool {
-    super::is_solid(e) || is_surface_item(e) || is_csg_item(e) || is_unsupported_solid(e)
+    super::is_solid(e)
+        || is_surface_item(e)
+        || is_csg_item(e)
+        || is_unsupported_solid(e)
+        || super::wire::is_wire_item(e)
 }
 
 /// Representations joined by plain relationships share one set of items.

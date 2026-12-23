@@ -44,6 +44,7 @@ pub use gltf::{write_gltf, write_gltf_assembly};
 pub use iges::{
     IgesCurve, IgesShapes, IgesWriteMode, read_iges_curves, read_iges_shapes, read_iges_surfaces,
     write_iges_curves, write_iges_document, write_iges_shapes, write_iges_surfaces,
+    write_iges_wireframe,
 };
 pub use iges_wire::write_iges_solid_wireframe;
 pub use obj::{read_obj, write_obj};

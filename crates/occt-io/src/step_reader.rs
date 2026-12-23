@@ -30,6 +30,7 @@ mod splines;
 mod surfaces;
 mod tess;
 mod tree;
+mod wire;
 use args::{Args, entity_name, expected_err};
 pub(crate) use args::{
     parse_f64, parse_f64_list, parse_ref, parse_ref_list, parse_vec3_tuple, split_top_level_args,

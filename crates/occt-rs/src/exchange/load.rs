@@ -188,6 +188,7 @@ fn load_step(text: &str, set: &mut ShapeSet) -> KernelResult<()> {
             push_described(set, Body::Solid(id), info, Vec::new(), None);
         }
     }
+    set.wires.extend_from_slice(&shapes.wires);
     for (mesh, info) in shapes.meshes.iter().zip(&shapes.mesh_info) {
         set.meshes.push(MeshBody {
             name: info.name.clone(),

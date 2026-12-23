@@ -8,7 +8,7 @@ use occt_io::{
     StepBody, StepItem, StepModel, StepOccurrence, StepProduct, StepUse, StepValidation,
 };
 use occt_math::{Point3, Trsf};
-use occt_topo::{ColorRgb, FaceId};
+use occt_topo::{ColorRgb, FaceId, WireId};
 
 use super::facemesh::body_faces;
 use super::{Body, ShapeSet, canonical};
@@ -248,7 +248,11 @@ fn localised(values: StepValidation, placement: Trsf) -> Option<StepValidation> 
 }
 
 /// The STEP model of `parts`, with the structure and attributes they came with.
-pub(super) fn model(set: &mut ShapeSet, parts: std::ops::Range<usize>) -> KernelResult<StepModel> {
+pub(super) fn model(
+    set: &mut ShapeSet,
+    parts: std::ops::Range<usize>,
+    wires: Vec<WireId>,
+) -> KernelResult<StepModel> {
     let mut tree = Tree::default();
     let mut face_colors = HashMap::new();
     let mut face_layers: BTreeMap<String, Vec<FaceId>> = BTreeMap::new();
@@ -338,6 +342,7 @@ pub(super) fn model(set: &mut ShapeSet, parts: std::ops::Range<usize>) -> Kernel
         model: StepModel {
             face_colors,
             face_layers,
+            wires,
             ..StepModel::default()
         },
         known: HashMap::new(),

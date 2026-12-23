@@ -7,7 +7,7 @@ use std::path::Path;
 
 use occt_core::{KernelError, KernelResult};
 use occt_io::{IgesWriteMode, StepLengthUnit, StepProtocol};
-use occt_topo::{BRepStore, ShellId, SolidId};
+use occt_topo::{BRepStore, ShellId, SolidId, WireId};
 
 use super::load::{load_bytes, unsupported};
 use super::measure::measure;
@@ -20,9 +20,10 @@ pub const MAX_OUTPUT_BYTES: usize = 256 * 1024 * 1024;
 fn step_text(
     set: &mut ShapeSet,
     parts: Range<usize>,
+    wires: Vec<WireId>,
     protocol: StepProtocol,
 ) -> KernelResult<String> {
-    let model = structure::model(set, parts)?;
+    let model = structure::model(set, parts, wires)?;
     let unit = StepLengthUnit::Millimetre;
     occt_io::write_step_model(&set.store, &model, unit, protocol)
 }
@@ -87,16 +88,51 @@ fn same(expected: (usize, f64), found: (usize, f64)) -> bool {
     found.0 == expected.0 && (found.1 - expected.1).abs() <= 1e-6 * expected.1.abs().max(1.0)
 }
 
+/// Number and total length of wires, by Gauss quadrature on each edge.
+fn wire_totals(store: &BRepStore, wires: &[WireId]) -> KernelResult<(usize, f64)> {
+    const NODES: [(f64, f64); 4] = [
+        (-0.861_136_311_594_052_6, 0.347_854_845_137_453_85),
+        (-0.339_981_043_584_856_3, 0.652_145_154_862_546_2),
+        (0.339_981_043_584_856_3, 0.652_145_154_862_546_2),
+        (0.861_136_311_594_052_6, 0.347_854_845_137_453_85),
+    ];
+    const PIECES: u32 = 64;
+    let mut length = 0.0;
+    for &wire in wires {
+        for oriented in &store.wire(wire)?.edges {
+            let edge = store.edge(oriented.id)?;
+            let Some(curve) = &edge.curve else {
+                continue;
+            };
+            let step = edge.range.length() / f64::from(PIECES);
+            for i in 0..PIECES {
+                let middle = edge.range.start + step * (f64::from(i) + 0.5);
+                for (x, w) in NODES {
+                    length += 0.5 * step * w * curve.d1(middle + 0.5 * step * x).norm();
+                }
+            }
+        }
+    }
+    Ok((wires.len(), length))
+}
+
 /// Text of `parts` in `format`. The text is loaded again and rejected if the
 /// number of solids or their volume changed, or for STEP the number of shells
-/// or their area.
+/// or their area. Writing every part also writes the free wires of the set,
+/// which STEP and IGES can hold; a set of wires only has the empty range.
 pub fn write_shapes(
     set: &mut ShapeSet,
     parts: Range<usize>,
     format: Format,
     protocol: StepProtocol,
 ) -> KernelResult<String> {
-    if parts.is_empty() || parts.end > set.parts.len() {
+    let whole = parts.start == 0 && parts.end == set.parts.len();
+    let wires = if whole && format != Format::Brep {
+        set.wires.clone()
+    } else {
+        Vec::new()
+    };
+    if parts.end > set.parts.len() || parts.is_empty() && wires.is_empty() {
         return Err(unsupported("nothing to write"));
     }
     for index in parts.clone() {
@@ -107,7 +143,7 @@ pub fn write_shapes(
         }
     }
     let text = match format {
-        Format::Step => step_text(set, parts.clone(), protocol)?,
+        Format::Step => step_text(set, parts.clone(), wires.clone(), protocol)?,
         Format::Iges => {
             let mut solids = Vec::new();
             let mut shells = Vec::new();
@@ -126,7 +162,7 @@ pub fn write_shapes(
                     mode = IgesWriteMode::TrimmedSurfaces;
                 }
             }
-            occt_io::write_iges_shapes(&set.store, &solids, &shells, mode)?
+            occt_io::write_iges_wireframe(&set.store, &solids, &shells, &wires, mode)?
         }
         Format::Brep => {
             let mut solids = Vec::new();
@@ -148,6 +184,16 @@ pub fn write_shapes(
     let found = totals(&reread, 0..reread.parts.len())?;
     // IGES and BREP readers may sew shells together differently.
     let shells = format != Format::Step || same(expected[1], found[1]);
+    let drawn = wire_totals(&set.store, &wires)?;
+    if !wires.is_empty() {
+        let read = wire_totals(&reread.store, &reread.wires)?;
+        if !same(drawn, read) {
+            return Err(KernelError::IoFormatError {
+                format: "exchange",
+                detail: format!("the written wires do not read back: {drawn:?} became {read:?}"),
+            });
+        }
+    }
     if !same(expected[0], found[0]) || !shells {
         return Err(KernelError::IoFormatError {
             format: "exchange",

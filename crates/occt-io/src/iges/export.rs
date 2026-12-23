@@ -483,7 +483,50 @@ pub fn write_iges_shapes(
     shells: &[ShellId],
     mode: IgesWriteMode,
 ) -> KernelResult<String> {
-    if solids.is_empty() && shells.is_empty() {
+    write_iges_wireframe(store, solids, shells, &[], mode)
+}
+
+/// One free wire: its edge curve, or a type 102 composite of them in order.
+fn write_wire(store: &BRepStore, id: WireId, records: &mut Records) -> KernelResult<()> {
+    let mut curves = Vec::new();
+    for oriented in &store.wire(id)?.edges {
+        let edge = store.edge(oriented.id)?;
+        if edge.is_degenerated {
+            continue;
+        }
+        let start = store.vertex(edge.start)?.point;
+        let end = store.vertex(edge.end)?.point;
+        let curve = Curve::of(edge, start, end)?;
+        curves.push(match oriented.orientation {
+            Orientation::Forward => curve,
+            _ => curve.reversed(),
+        });
+    }
+    match curves.as_slice() {
+        [] => return Err(unsupported("a wire without edge curves")),
+        [only] => {
+            only.write(records, ROOT);
+        }
+        many => {
+            let pointers: Vec<usize> = many.iter().map(|c| c.write(records, CHILD)).collect();
+            let params = std::iter::once(pointers.len())
+                .chain(pointers)
+                .map(|p| p.to_string());
+            records.add(102, 0, params, ROOT, 0);
+        }
+    }
+    Ok(())
+}
+
+/// Solids, shells and free wires in one IGES file.
+pub fn write_iges_wireframe(
+    store: &BRepStore,
+    solids: &[SolidId],
+    shells: &[ShellId],
+    wires: &[WireId],
+    mode: IgesWriteMode,
+) -> KernelResult<String> {
+    if solids.is_empty() && shells.is_empty() && wires.is_empty() {
         return Err(unsupported("nothing to write"));
     }
     let mut records = Records::default();
@@ -505,6 +548,9 @@ pub fn write_iges_shapes(
             }
             IgesWriteMode::TrimmedSurfaces => write_trimmed(store, shell, &mut records)?,
         }
+    }
+    for &wire in wires {
+        write_wire(store, wire, &mut records)?;
     }
     Ok(records.finish())
 }

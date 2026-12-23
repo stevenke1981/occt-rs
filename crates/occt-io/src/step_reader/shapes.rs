@@ -5,13 +5,14 @@ use std::collections::{BTreeMap, HashMap};
 
 use occt_core::{KernelResult, TriangleMesh};
 use occt_math::{Point3, Trsf};
-use occt_topo::{BRepStore, ColorRgb, FaceId, ShellId, Solid, SolidId, transform_solid};
+use occt_topo::{BRepStore, ColorRgb, FaceId, ShellId, Solid, SolidId, WireId, transform_solid};
 
 use super::args::{Args, parse_ref_list, unsupported};
 use super::attrs::{StepMaterial, StyleIndex, product_materials, unquote};
 use super::csg::StepCsg;
 use super::meta::{StepValidation, Target, entity_label, unit_names, validation_properties};
 use super::scene::{Placed, is_csg_item, is_surface_item, placed_items};
+use super::wire::{is_wire_item, moved_wire};
 use super::{StepDocument, StepEntity, StepLoader, is_solid, lexer, no_solids};
 use crate::step_units::invalid;
 
@@ -78,6 +79,9 @@ pub struct StepShapes {
     /// AP242 tessellated geometry, which is not exact.
     pub meshes: Vec<StepMesh>,
     pub csg: Vec<StepCsgSolid>,
+    /// Wires of curve sets and wireframe models.
+    pub wires: Vec<WireId>,
+    pub wire_info: Vec<StepInfo>,
     /// Parallel to `solids`, `shells`, `meshes` and `csg`.
     pub solid_info: Vec<StepInfo>,
     pub shell_info: Vec<StepInfo>,
@@ -177,6 +181,7 @@ enum Loaded {
     Shells(Vec<(ShellId, u64, Faces)>),
     Mesh(StepMesh),
     Csg(StepCsg),
+    Wires(Vec<WireId>),
 }
 
 struct Builder<'a, 's> {
@@ -190,6 +195,8 @@ struct Builder<'a, 's> {
     shell_items: HashMap<u64, Vec<usize>>,
     mesh_items: HashMap<u64, Vec<usize>>,
     face_items: HashMap<u64, Vec<FaceId>>,
+    /// The first curve set that could not be read.
+    wire_error: Option<occt_core::KernelError>,
 }
 
 impl Builder<'_, '_> {
@@ -238,6 +245,19 @@ impl Builder<'_, '_> {
         } else if is_csg_item(e) {
             self.loader.use_units(units);
             Loaded::Csg(self.loader.csg(e.id, self.store, 0)?)
+        } else if is_wire_item(e) {
+            self.loader.use_units(units);
+            // Supplemental curves must not lose the bodies of the file.
+            match self.loader.wire_item(e, self.store) {
+                Ok(wires) => Loaded::Wires(wires),
+                Err(error) => {
+                    self.shapes
+                        .warnings
+                        .push(format!("curves of #{}: {error}", e.id));
+                    self.wire_error.get_or_insert(error);
+                    Loaded::Wires(Vec::new())
+                }
+            }
         } else {
             return Err(unsupported("solid", e));
         };
@@ -395,6 +415,17 @@ impl Builder<'_, '_> {
                 self.shapes.csg.push(StepCsgSolid { recipe });
                 self.shapes.csg_info.push(info);
             }
+            Loaded::Wires(wires) => {
+                for &wire in wires {
+                    let wire = if placed.transform == Trsf::IDENTITY {
+                        wire
+                    } else {
+                        moved_wire(self.store, wire, placed.transform)?
+                    };
+                    self.shapes.wires.push(wire);
+                    self.shapes.wire_info.push(info.clone());
+                }
+            }
         }
         self.cache.insert(placed.item, loaded);
         Ok(())
@@ -484,7 +515,7 @@ impl Builder<'_, '_> {
                 Some(Loaded::Shells(s)) => (&mut self.shapes.shell_info, &mut shell, s.len()),
                 Some(Loaded::Mesh(_)) => (&mut self.shapes.mesh_info, &mut mesh, 1),
                 Some(Loaded::Csg(_)) => (&mut self.shapes.csg_info, &mut csg, 1),
-                None => continue,
+                Some(Loaded::Wires(_)) | None => continue,
             };
             for info in list.iter_mut().skip(*next).take(count) {
                 info.materials.clone_from(&found);
@@ -531,6 +562,7 @@ impl StepDocument {
             shell_items: HashMap::new(),
             mesh_items: HashMap::new(),
             face_items: HashMap::new(),
+            wire_error: None,
         };
         for p in &placed {
             let name = p
@@ -544,12 +576,13 @@ impl StepDocument {
             builder.shapes.warnings.push(format!("layers: {error}"));
         }
         let shapes = builder.shapes;
-        if shapes.solids.is_empty()
+        if shapes.wires.is_empty()
+            && shapes.solids.is_empty()
             && shapes.shells.is_empty()
             && shapes.meshes.is_empty()
             && shapes.csg.is_empty()
         {
-            return Err(no_solids(self));
+            return Err(builder.wire_error.unwrap_or_else(|| no_solids(self)));
         }
         Ok(shapes)
     }
