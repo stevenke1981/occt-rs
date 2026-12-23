@@ -5,7 +5,10 @@ use std::fmt::Write as _;
 use std::str::FromStr;
 
 use occt_core::{KernelError, KernelResult, TriangleMesh};
-use occt_math::Point3;
+use occt_math::{Dir3, Point3};
+
+use crate::step_brep::StepEmitter;
+use crate::step_units::StepLengthUnit;
 
 /// ISO 10303 application protocol selected for STEP exchange.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -167,6 +170,24 @@ pub(crate) fn write_step_header(
     let _ = writeln!(out, "DATA;");
 }
 
+/// Appends the product structure naming one representation, which lists
+/// `items` in a millimetre context. Entities are numbered from `next_id`.
+pub(crate) fn write_product(
+    out: &mut String,
+    next_id: u64,
+    escaped_name: &str,
+    kind: &str,
+    items: &str,
+    protocol: StepProtocol,
+) {
+    let mut emitter = StepEmitter::with_protocol(StepLengthUnit::Millimetre, protocol);
+    emitter.resume("", next_id);
+    let ctx = emitter.context();
+    emitter.product_with_representation(ctx, escaped_name, items, kind, true);
+    emitter.product_management();
+    out.push_str(&emitter.data);
+}
+
 /// Emits a valid ISO-10303-21 STEP AP214 (`AUTOMOTIVE_DESIGN`) faceted B-Rep file from a `TriangleMesh`.
 pub fn write_step_from_mesh(mesh: &TriangleMesh, model_name: &str) -> KernelResult<String> {
     write_step_from_mesh_with_protocol(mesh, model_name, StepProtocol::DEFAULT)
@@ -193,7 +214,7 @@ pub fn write_step_from_mesh_with_protocol(
         next_id += 1;
         let _ = writeln!(
             out,
-            "#{pid} = CARTESIAN_POINT('',({:.8},{:.8},{:.8}));",
+            "#{pid} = CARTESIAN_POINT('',({:.16E},{:.16E},{:.16E}));",
             p.x, p.y, p.z
         );
         point_ids.push(pid);
@@ -219,9 +240,42 @@ pub fn write_step_from_mesh_with_protocol(
         next_id += 1;
         let _ = writeln!(out, "#{bound_id} = FACE_OUTER_BOUND('',#{loop_id},.T.);");
 
-        let face_id = next_id;
-        next_id += 1;
-        let _ = writeln!(out, "#{face_id} = FACE('',(#{bound_id}));");
+        // Readers build a face from its plane; a triangle without area has
+        // none and is written bare.
+        let corner = |i: u32| mesh.positions.get(i as usize).copied().unwrap_or_default();
+        let along = corner(b) - corner(a);
+        let frame =
+            Dir3::try_from_vec(along.cross(corner(c) - corner(a))).zip(Dir3::try_from_vec(along));
+        let face_id = if let Some((normal, x_dir)) = frame {
+            for (offset, d) in [(0, normal.as_vec()), (1, x_dir.as_vec())] {
+                let _ = writeln!(
+                    out,
+                    "#{} = DIRECTION('',({:.16E},{:.16E},{:.16E}));",
+                    next_id + offset,
+                    d.x,
+                    d.y,
+                    d.z
+                );
+            }
+            let (axis, plane, face) = (next_id + 2, next_id + 3, next_id + 4);
+            let _ = writeln!(
+                out,
+                "#{axis} = AXIS2_PLACEMENT_3D('',#{pa},#{next_id},#{});",
+                next_id + 1
+            );
+            let _ = writeln!(out, "#{plane} = PLANE('',#{axis});");
+            let _ = writeln!(
+                out,
+                "#{face} = FACE_SURFACE('',(#{bound_id}),#{plane},.T.);"
+            );
+            next_id += 5;
+            face
+        } else {
+            let face = next_id;
+            next_id += 1;
+            let _ = writeln!(out, "#{face} = FACE('',(#{bound_id}));");
+            face
+        };
         face_ids.push(face_id);
     }
 
@@ -236,6 +290,14 @@ pub fn write_step_from_mesh_with_protocol(
 
     let brep_id = next_id;
     let _ = writeln!(out, "#{brep_id} = FACETED_BREP('{name}',#{shell_id});");
+    write_product(
+        &mut out,
+        brep_id + 1,
+        &name,
+        "FACETED_BREP_SHAPE_REPRESENTATION",
+        &format!("#{brep_id}"),
+        protocol,
+    );
     let _ = writeln!(out, "ENDSEC;");
     let _ = writeln!(out, "END-ISO-10303-21;");
     Ok(out)
