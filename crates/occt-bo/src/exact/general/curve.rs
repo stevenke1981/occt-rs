@@ -146,8 +146,15 @@ pub(super) fn restrict(curve: &Arc<dyn Curve3d>, a: f64, b: f64) -> KernelResult
             *t = k;
         }
         let t = *t;
-        while knots.iter().filter(|&&k| k == t).count() < p && t > domain.start && t < domain.end {
-            let k = knots.partition_point(|&x| x <= t) - 1;
+        // Periodic-form splines are not clamped, so the domain ends need
+        // knots as well.
+        while knots.iter().filter(|&&k| k == t).count() < p && t >= domain.start && t <= domain.end
+        {
+            let k = if t < domain.end {
+                knots.partition_point(|&x| x <= t) - 1
+            } else {
+                knots.partition_point(|&x| x < t) - 1
+            };
             let mut next = poles.clone();
             next.insert(k, poles[k]);
             for i in (k - p + 1)..=k {
@@ -161,16 +168,8 @@ pub(super) fn restrict(curve: &Arc<dyn Curve3d>, a: f64, b: f64) -> KernelResult
         }
     }
     let [a, b] = cut;
-    let first = if a <= domain.start {
-        0
-    } else {
-        knots.partition_point(|&k| k < a) - 1
-    };
-    let last = if b >= domain.end {
-        poles.len() - 1
-    } else {
-        knots.partition_point(|&k| k < b) - 1
-    };
+    let first = knots.partition_point(|&k| k <= a).saturating_sub(p + 1);
+    let last = (knots.partition_point(|&k| k < b) - 1).min(poles.len() - 1);
     if last < first + p {
         return Err(unsupported("cannot restrict a spline edge"));
     }

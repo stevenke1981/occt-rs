@@ -5,8 +5,8 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use occt_core::{
-    Curve3d, CurveDescriptor, KernelResult, NurbsCurveData, NurbsSurfaceData, Surface,
-    SurfaceDescriptor, encode_knot_multiplicities,
+    Curve3d, CurveDescriptor, KernelResult, NurbsCurveData, NurbsSurfaceData, RawNurbsSurface,
+    Surface, SurfaceDescriptor, encode_knot_multiplicities,
 };
 use occt_math::{Ax3, Dir3, Vec3};
 use occt_topo::{
@@ -235,6 +235,12 @@ fn classify_surface(surface: &Arc<dyn Surface>) -> KernelResult<(Target, String)
     }
     if let Some(data) = surface.nurbs_surface_data() {
         return Ok((Target::free(Arc::clone(surface)), spline_surface(&data)?));
+    }
+    // A swept surface counts its parameters differently from its spline form,
+    // and the p-curves have to follow what is written.
+    if let Some(data) = surface.spline_form() {
+        let written: Arc<dyn Surface> = Arc::new(RawNurbsSurface::try_new(data.clone())?);
+        return Ok((Target::free(written), spline_surface(&data)?));
     }
     let plane = detect_plane(surface.as_ref()).ok_or_else(|| {
         unsupported(format!(

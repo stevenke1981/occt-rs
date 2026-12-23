@@ -59,7 +59,7 @@ impl Surface for SurfaceOfLinearExtrusion {
         self.profile.is_closed()
     }
 
-    fn nurbs_surface_data(&self) -> Option<NurbsSurfaceData> {
+    fn spline_form(&self) -> Option<NurbsSurfaceData> {
         let profile = self.profile.nurbs_curve_data()?;
         extruded_nurbs_surface_data(&profile, self.direction.as_vec(), self.v_range)
     }
@@ -130,7 +130,7 @@ impl Surface for SurfaceOfRevolution {
         self.profile.is_closed()
     }
 
-    fn nurbs_surface_data(&self) -> Option<NurbsSurfaceData> {
+    fn spline_form(&self) -> Option<NurbsSurfaceData> {
         let profile = self.profile.nurbs_curve_data()?;
         revolved_nurbs_surface_data(&profile, self.axis, self.u_range)
     }

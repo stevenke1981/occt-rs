@@ -38,6 +38,7 @@ pub(crate) struct StepEmitter {
     vertices: HashMap<VertexId, u64>,
     edges: HashMap<EdgeId, u64>,
     pcurves: HashMap<EdgeId, Vec<u64>>,
+    seams: HashMap<EdgeId, [u64; 2]>,
     pub(crate) faces: HashMap<FaceId, u64>,
 }
 
@@ -52,6 +53,7 @@ impl StepEmitter {
             vertices: HashMap::new(),
             edges: HashMap::new(),
             pcurves: HashMap::new(),
+            seams: HashMap::new(),
             faces: HashMap::new(),
         }
     }
@@ -290,6 +292,14 @@ impl StepEmitter {
                 }
             }
         };
+        if let Some([first, second]) = self.seams.remove(&eid) {
+            let seam = self.emit(&format!(
+                "SEAM_CURVE('',#{geom_id},(#{first},#{second}),.CURVE_3D.)"
+            ));
+            let ec = self.emit(&format!("EDGE_CURVE('',#{v_start},#{v_end},#{seam},.T.)"));
+            self.edges.insert(eid, ec);
+            return Ok(Some(ec));
+        }
         let geom_id = match self.pcurves.remove(&eid) {
             Some(pcurves) if !pcurves.is_empty() => {
                 let refs: Vec<String> = pcurves.iter().map(|id| format!("#{id}")).collect();
@@ -398,7 +408,8 @@ impl StepEmitter {
         shell: &Shell,
         turned: bool,
     ) -> KernelResult<u64> {
-        let cylinders = self.ellipse_pcurves(store, shell)?;
+        let mut surfaces = self.ellipse_pcurves(store, shell)?;
+        self.sphere_seams(store, shell, &mut surfaces)?;
         let mut face_refs = Vec::with_capacity(shell.faces.len());
         for of in &shell.faces {
             let face = store.face(of.id)?;
@@ -420,11 +431,11 @@ impl StepEmitter {
                     self.emit(&format!("FACE_BOUND('',#{inner_loop},{same_sense})"))
                 ));
             }
-            let surf_id = if let Some(&id) = cylinders.get(&of.id) {
+            let surf_id = if let Some(&id) = surfaces.get(&of.id) {
                 id
             } else if let Some(desc) = face.surface.descriptor() {
                 self.surface(desc)?
-            } else if let Some(nurbs) = face.surface.nurbs_surface_data() {
+            } else if let Some(nurbs) = face.surface.spline_form() {
                 let grid_ids: Vec<Vec<u64>> = nurbs
                     .control_grid
                     .iter()

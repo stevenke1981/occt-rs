@@ -219,7 +219,7 @@ pub fn exact_solid_measure(store: &BRepStore, solid: SolidId) -> KernelResult<[f
     let center = pool.verts.points.first().copied().unwrap_or(Point3::ORIGIN);
     let mut total = [0.0; 2];
     for face in &faces {
-        let [v, a] = face.measure(&pool, center);
+        let [v, a] = face.measure(&pool, center, true);
         total[0] += v;
         total[1] += a;
     }

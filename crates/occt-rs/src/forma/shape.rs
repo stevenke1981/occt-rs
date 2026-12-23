@@ -31,6 +31,8 @@ pub(super) fn empty() -> ShapeSet {
         meshes: Vec::new(),
         details: HashMap::new(),
         face_colors: HashMap::new(),
+        definition_face_colors: HashMap::new(),
+        face_layers: HashMap::new(),
         warnings: Vec::new(),
     }
 }

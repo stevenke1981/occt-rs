@@ -307,10 +307,9 @@ fn run(cases: &[(&str, Build)]) -> KernelResult<()> {
         write_iges_shapes(&store, &[out.solid], &[], IgesWriteMode::BrepSolid)?;
         write_brep_solids(&store, &[out.solid])?;
         if let Some(directory) = &directory {
-            // The boolean engine cannot load a partial cone at its apex, and
-            // its integrator is 4e-4 low in area on the five-section loft.
+            // The boolean engine cannot load a partial cone at its apex.
             let [volume, area] = match exact_solid_measure(&store, out.solid) {
-                Ok(found) if *name != "loft_five_squares" => found,
+                Ok(found) => found,
                 _ => {
                     let found = solid_properties(&store, out.solid)?;
                     [found.volume, found.area]

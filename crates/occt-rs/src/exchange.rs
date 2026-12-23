@@ -19,7 +19,6 @@ mod report;
 mod section;
 mod sew;
 mod structure;
-mod sweeps;
 mod write;
 mod write_curves;
 
@@ -34,8 +33,6 @@ pub use sew::{SewReport, sew};
 pub use structure::Source;
 pub use write::{MAX_OUTPUT_BYTES, write_new_file, write_shapes};
 pub use write_curves::write_step_curves;
-
-pub(crate) use sweeps::as_spline as swept_spline;
 
 use std::collections::HashMap;
 
@@ -90,7 +87,7 @@ pub struct ShapeSet {
     pub source_units: Vec<String>,
     /// Entities of the source that carry no faces and were left out.
     pub skipped: usize,
-    /// Free curves of an IGES file. They are not parts.
+    /// Free curves of an IGES or STEP file. They are not parts.
     pub wires: Vec<WireId>,
     /// Tessellated geometry. It is not exact and takes no part in any operation.
     pub meshes: Vec<MeshBody>,

@@ -2,13 +2,16 @@
 //! revolution and linear extrusion, offset surfaces and curves, composite curves
 //! and re-parameterised (reversed or seam-crossing) edge curves.
 
+use std::f64::consts::TAU;
 use std::sync::Arc;
 
 use occt_core::{
-    Curve3d, NurbsSurfaceData, ParamRange, Surface, UvRange, extruded_nurbs_surface_data,
-    revolved_nurbs_surface_data,
+    Curve3d, CurveDescriptor, NurbsCurveData, NurbsSurfaceData, ParamRange, Surface, UvRange,
 };
-use occt_math::{Ax1, Dir3, Point3, Vec3};
+use occt_math::{Dir3, Point3, Vec3};
+
+use crate::iges::curve::Geo;
+use crate::iges::nurbs;
 
 /// Maps `t` into `[start, start + period)` while leaving values already inside the
 /// closed period untouched.
@@ -166,6 +169,36 @@ impl Curve3d for OffsetCurve {
     }
 }
 
+/// The profile as a clamped B-spline over `range`, for lines, conics and
+/// splines. Composite and offset profiles have no exact form here.
+fn profile_data(curve: &dyn Curve3d, range: ParamRange) -> Option<NurbsCurveData> {
+    let conic = |frame, rx, ry| Geo::Conic {
+        frame,
+        rx,
+        ry,
+        t0: range.start,
+        t1: range.end,
+    };
+    let geo = match curve.descriptor() {
+        Some(CurveDescriptor::Line { .. }) => Geo::Line {
+            a: curve.point(range.start),
+            b: curve.point(range.end),
+        },
+        Some(CurveDescriptor::Circle { frame, radius }) => conic(frame, radius, radius),
+        Some(CurveDescriptor::Ellipse {
+            frame,
+            major_radius,
+            minor_radius,
+        }) => conic(frame, major_radius, minor_radius),
+        _ => Geo::Spline {
+            data: curve.nurbs_curve_data()?,
+            t0: range.start,
+            t1: range.end,
+        },
+    };
+    nurbs::curve_data(&geo).ok()
+}
+
 /// `SURFACE_OF_REVOLUTION`: `u` is the angle about the axis, `v` the profile parameter.
 #[derive(Debug)]
 pub(crate) struct RevolutionSurface {
@@ -219,20 +252,23 @@ impl Surface for RevolutionSurface {
     fn is_v_periodic(&self) -> bool {
         self.closed_profile
     }
-
-    fn nurbs_surface_data(&self) -> Option<NurbsSurfaceData> {
-        let profile = self.profile.nurbs_curve_data()?;
-        let pd = self.profile.domain();
-        let tol = 1e-9 * (1.0 + pd.length());
-        if pd.start > self.domain.start + tol || pd.end < self.domain.end - tol {
-            return None;
-        }
-        let axis = Ax1 {
-            origin: self.origin,
-            direction: self.axis,
-        };
-        let u_range = ParamRange::try_new(0.0, std::f64::consts::TAU).ok()?;
-        revolved_nurbs_surface_data(&profile, axis, u_range)
+    /// The same surface as a rational B-spline; its `u` is not the angle, but
+    /// runs the same way.
+    fn spline_form(&self) -> Option<NurbsSurfaceData> {
+        let profile = profile_data(self.profile.as_ref(), self.domain)?;
+        // Built with `u` along the profile, so swap the directions.
+        let turned = nurbs::revolve(&profile, self.origin, self.axis.as_vec(), (0.0, TAU));
+        let columns = turned.control_grid.first().map_or(0, Vec::len);
+        let transpose = |j: usize| turned.control_grid.iter().map(|row| row[j]).collect();
+        let weigh = |j: usize| turned.weights.iter().map(|row| row[j]).collect();
+        Some(NurbsSurfaceData {
+            degree_u: turned.degree_v,
+            degree_v: turned.degree_u,
+            knots_u: turned.knots_v,
+            knots_v: turned.knots_u,
+            control_grid: (0..columns).map(transpose).collect(),
+            weights: (0..columns).map(weigh).collect(),
+        })
     }
 }
 
@@ -268,15 +304,22 @@ impl Surface for ExtrusionSurface {
     fn is_u_periodic(&self) -> bool {
         self.closed_profile
     }
-
-    fn nurbs_surface_data(&self) -> Option<NurbsSurfaceData> {
-        let profile = self.profile.nurbs_curve_data()?;
-        let pd = self.profile.domain();
-        let tol = 1e-9 * (1.0 + pd.length());
-        if pd.start > self.domain.u.start + tol || pd.end < self.domain.u.end - tol {
-            return None;
-        }
-        extruded_nurbs_surface_data(&profile, self.direction, self.domain.v)
+    fn spline_form(&self) -> Option<NurbsSurfaceData> {
+        let profile = profile_data(self.profile.as_ref(), self.domain.u)?;
+        let v = self.domain.v;
+        let ends = [v.start, v.end].map(|t| self.direction * t);
+        Some(NurbsSurfaceData {
+            degree_u: profile.degree,
+            degree_v: 1,
+            knots_u: profile.knots,
+            knots_v: vec![v.start, v.start, v.end, v.end],
+            control_grid: profile
+                .control_points
+                .iter()
+                .map(|&p| ends.map(|d| p + d).to_vec())
+                .collect(),
+            weights: profile.weights.iter().map(|&w| vec![w; 2]).collect(),
+        })
     }
 }
 

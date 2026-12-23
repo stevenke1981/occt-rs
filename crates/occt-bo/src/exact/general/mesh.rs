@@ -1,7 +1,7 @@
 //! Watertight tessellation of solids whose curved faces are arbitrary trims.
 //! Every edge is sampled once and shared by its faces.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::f64::consts::PI;
 
 use occt_core::{Curve3d, KernelResult, TessellationParams, TriangleMesh};
@@ -100,7 +100,15 @@ fn wire_loop(
         if oe.orientation == Orientation::Reversed {
             points.reverse();
         }
-        let mut uv: Vec<[f64; 2]> = points.iter().map(|&p| surf.invert(p)).collect();
+        // Each sample continues from the one before it.
+        let mut uv: Vec<[f64; 2]> = Vec::with_capacity(points.len());
+        for &p in &points {
+            let q = match uv.last() {
+                Some(&near) => surf.invert_near(p, near),
+                None => surf.invert(p),
+            };
+            uv.push(q);
+        }
         let n = uv.len();
         for i in 0..n {
             if surf.singular(points[i]) {
@@ -200,24 +208,31 @@ fn spacing(surf: &Surf, loops: &[Vec<Node>], params: TessellationParams) -> ([f6
     match surf.kind {
         Kind::Plane => ([1.0, 1.0], [0.0, 0.0]),
         Kind::Nurbs(ref n) => {
-            // Cells follow the turning of the normal along the middle isolines.
-            let mid = [0.5 * (n.lo[0] + n.hi[0]), 0.5 * (n.lo[1] + n.hi[1])];
+            // Cells follow the turning of the normal along isolines. One is
+            // not enough: along the crest of a revolved profile the normal
+            // does not turn at all.
             let step = |k: usize| {
                 let span = n.hi[k] - n.lo[k];
-                let (mut turn, mut length) = (0.0, 0.0);
-                for i in 0..32 {
+                let (mut turn, mut length) = (0.0_f64, 0.0_f64);
+                for across in [0.07, 0.29, 0.5, 0.71, 0.93] {
+                    let other = n.lo[1 - k] + (n.hi[1 - k] - n.lo[1 - k]) * across;
                     let at = |i: usize| {
-                        let mut q = mid;
+                        let mut q = [other; 2];
                         q[k] = n.lo[k] + span * (i as f64 + 0.01) / 32.02;
                         q
                     };
-                    let (a, b) = (at(i), at(i + 1));
-                    turn += n
-                        .normal(a[0], a[1])
-                        .dot(n.normal(b[0], b[1]))
-                        .clamp(-1.0, 1.0)
-                        .acos();
-                    length += n.point(a[0], a[1]).distance(n.point(b[0], b[1]));
+                    let (mut along, mut way) = (0.0, 0.0);
+                    for i in 0..32 {
+                        let (a, b) = (at(i), at(i + 1));
+                        along += n
+                            .normal(a[0], a[1])
+                            .dot(n.normal(b[0], b[1]))
+                            .clamp(-1.0, 1.0)
+                            .acos();
+                        way += n.point(a[0], a[1]).distance(n.point(b[0], b[1]));
+                    }
+                    turn = turn.max(along);
+                    length = length.max(way);
                 }
                 let cells = (turn / angle(0.25 * n.size)).ceil().clamp(8.0, 256.0);
                 (span / cells, length.max(1e-6) / span)
@@ -341,9 +356,49 @@ fn face_mesh(
             }
         }
     }
-    let Some(triangles) = cdt::triangulate(&points, &segments) else {
-        return Ok(false);
-    };
+    let fixed: HashSet<(usize, usize)> = segments
+        .iter()
+        .map(|&(a, b)| (a.min(b), a.max(b)))
+        .collect();
+    let mut triangles;
+    let mut round = 0;
+    loop {
+        triangles = match cdt::triangulate(&points, &segments) {
+            Some(found) => found,
+            None => return Ok(false),
+        };
+        round += 1;
+        if step[0] <= 0.0 || round > 6 {
+            break;
+        }
+        // A trimmed region can join boundary points far apart on the surface:
+        // split the inner edges whose chord misses it.
+        let mut seen = HashSet::new();
+        let mut added = Vec::new();
+        for [a, b, c] in &triangles {
+            for (i, k) in [(*a, *b), (*b, *c), (*c, *a)] {
+                let key = (i.min(k), i.max(k));
+                if fixed.contains(&key) || !seen.insert(key) {
+                    continue;
+                }
+                let q = [0, 1].map(|d| 0.5 * (params_of[i][d] + params_of[k][d]));
+                let sag = surf
+                    .point(q[0], q[1])
+                    .distance(positions[i].midpoint(positions[k]));
+                if sag > params.linear_deflection {
+                    added.push(q);
+                }
+            }
+        }
+        if added.is_empty() || points.len() + added.len() > 20_000 {
+            break;
+        }
+        for q in added {
+            points.push(scaled(q));
+            positions.push(surf.point(q[0], q[1]));
+            params_of.push(q);
+        }
+    }
     let base = draft.mesh.positions.len() as u32;
     let flip = if sense { 1.0 } else { -1.0 };
     for (p, q) in positions.iter().zip(&params_of) {

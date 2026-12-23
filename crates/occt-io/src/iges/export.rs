@@ -184,7 +184,7 @@ fn plan(store: &BRepStore, oriented: Oriented<Face>) -> KernelResult<Plan> {
         None => {
             let data = face
                 .surface
-                .nurbs_surface_data()
+                .spline_form()
                 .ok_or_else(|| unsupported("surface without an analytic or NURBS form"))?;
             (Patch::Spline(data), true)
         }

@@ -291,6 +291,13 @@ impl BSplineSurface {
 
     // Fused evaluation shares the span lookup, basis values, and homogeneous accumulation.
     // ROWS = 2 gives the first partials; ROWS = 3 adds the second partials.
+    /// The point and both first partials from one evaluation.
+    #[must_use]
+    pub fn point_d1(&self, u: f64, v: f64) -> (Point3, Vec3, Vec3) {
+        let (p, [du, dv, ..]) = self.point_and_partials::<2>(u, v);
+        (p, du, dv)
+    }
+
     pub(crate) fn point_and_partials<const ROWS: usize>(
         &self,
         u: f64,

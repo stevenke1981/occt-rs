@@ -378,5 +378,24 @@ Rust 1.95.0 release，基準與本次版本各預熱一次後，交替執行 7 �
 
 ### 後續事項
 
-- [ ] Parabola/hyperbola profile 的 extrusion/revolution STEP 匯入面仍無 NURBS 資料（維持明確拒絕）
+- [x] Parabola profile 的 extrusion STEP 匯入面可進入布林運算（Wave 30，`r09_imported.rs`）
 - [ ] general engine NURBS tracing 在 debug 建置過慢（revolution 案例數分鐘），release 為秒級
+
+## Wave 30
+
+基準 `ca85db8`。Windows x86-64 MSVC、rustc 1.99.0、Python 3.12 與 cadquery-ocp 7.9.3.1（OCP 僅作外部比對）。合併 `round/fillet`、`round/attrs`、`round/bridge`、`round/stress`。
+
+| 目標 | 觀察與證據 | 狀態 |
+| --- | --- | --- |
+| 邊線圓角與倒角 | [features.rs](crates/occt-rs/src/features.rs) 對選取邊與相切鏈做定值圓角／倒角；非解析曲面的封閉邊環改用滾球 B-spline（偏差 `< 2e-7`）。`r14_*` 測試與 `oracle_features.py`。 | PASS |
+| STEP 產品結構與線框 | 顏色（件、面、occurrence）、圖層、材質、驗證屬性寫出與讀回；純曲線 STEP 讀為 wire。`r15_*` 測試、`oracle_step_attributes.py`、`oracle_wires.py`。 | PASS |
+| 匯入修復 | `occt-exchange repair`：縫合、T 接點、反向面／迴圈、缺失 seam、重複／微小／狹長面。直線邊改通過焊接頂點；[trim_uv.rs](crates/occt-io/src/trim_uv.rs) 把差一點碰到極點的邊吸附到極點（原本 `1e-7` 縫隙就會讓圓角盒體積偏 `0.1`）。`oracle_repair.py` 29/29、[r16_repair.rs](crates/occt-rs/tests/r16_repair.rs)。 | PASS |
+| `occt-forma` | 取代 Forma 3D 的 Python worker：import、export、sew、precision、solid-gaps、intersection。`crosscheck_forma_worker.py` 241 案例：183 一致、40 雙方皆拒絕、18 已註明差異、0 失敗；[r17_forma.rs](crates/occt-rs/tests/r17_forma.rs)。 | PASS |
+| 布林壓力測試 | `stress_boolean.py` 160 條隨機布林鏈對 OCCT：596 步一致、0 錯誤；`oracle_forma_exchange.py` 509 項 0 不符。球面 seam p-curve 改用 `[0, 2π)` 的圓參數起點，修正 OCCT 讀成補面的問題。swept 面統一以 `Surface::spline_form` 提供（參數不必與 `point` 一致），取代 Wave 29 在 `nurbs_surface_data` 的做法。 | PASS |
+| 工作區 | fmt、clippy `-D warnings` 通過；測試 485 通過、0 失敗，另以 release 執行 44 項 ignored 測試全過。 | PASS |
+
+### 後續事項
+
+- [ ] Forma 的 `shell`／`shell-step`／`shell-audit` 與 Img2CAD 模型仍明確拒絕
+- [ ] B-Rep 的非等比縮放與鏡像匯出
+- [ ] 修復時不重新擬合曲線邊：頂點偏離超過 `1e-3` mm 會在寫出時拒絕

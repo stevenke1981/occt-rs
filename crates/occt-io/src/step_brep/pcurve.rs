@@ -162,6 +162,106 @@ impl Trim {
     }
 }
 
+/// The meridian arc of a sphere's parameter seam: `v = offset + sense * t`
+/// along the parameter `t` of its STEP circle.
+fn meridian(store: &BRepStore, edge: &Edge, sphere: Ax3, radius: f64) -> Option<(f64, f64)> {
+    let CurveDescriptor::Circle {
+        frame: circle,
+        radius: circle_radius,
+    } = edge.curve.as_ref()?.descriptor()?
+    else {
+        return None;
+    };
+    let close = 1e-7 * radius.max(1.0);
+    if (circle_radius - radius).abs() > close || circle.origin.distance(sphere.origin) > close {
+        return None;
+    }
+    // STEP placements are right-handed: y is z x x.
+    let cx = circle.x_dir.as_vec();
+    let cy = circle.z_dir.as_vec().cross(cx);
+    let angle = |vertex| {
+        let d = store.vertex(vertex).ok()?.point - circle.origin;
+        Some(d.dot(cy).atan2(d.dot(cx)))
+    };
+    // Importers start an edge between 0 and one turn along its circle. The
+    // line must hold for those parameters, or `v` is off by a turn on this
+    // piece of the seam and not on the next.
+    let mut t0 = angle(edge.start)?.rem_euclid(TAU);
+    if t0 > TAU - 1e-9 {
+        t0 = 0.0;
+    }
+    let mut t1 = angle(edge.end)?.rem_euclid(TAU);
+    if t1 <= t0 + 1e-9 {
+        t1 += TAU;
+    }
+    let (sin, cos) = (0.5 * (t0 + t1)).sin_cos();
+    let d = (cx * cos + cy * sin) * radius;
+    let (x, z) = (sphere.x_dir.as_vec(), sphere.z_dir.as_vec());
+    let y = z.cross(x);
+    // Only an arc at longitude zero lies on the surface's own seam.
+    if d.dot(x) <= close || d.dot(y).abs() > close {
+        return None;
+    }
+    let tangent = cy * cos - cx * sin;
+    let sense = if tangent.dot(z) > 0.0 { 1.0 } else { -1.0 };
+    let v = (d.dot(z) / radius).clamp(-1.0, 1.0).asin();
+    Some((v - sense * 0.5 * (t0 + t1), sense))
+}
+
+impl StepEmitter {
+    /// Both p-curves of every sphere seam. Without them an importer has to
+    /// guess the side of each use, and Open CASCADE guesses wrong when a hole
+    /// crosses the seam, filling in the complement of the face.
+    pub(super) fn sphere_seams(
+        &mut self,
+        store: &BRepStore,
+        shell: &Shell,
+        surfaces: &mut HashMap<FaceId, u64>,
+    ) -> KernelResult<()> {
+        let mut context = None;
+        for of in &shell.faces {
+            let face = store.face(of.id)?;
+            let Some(desc @ SurfaceDescriptor::Sphere { frame, radius }) =
+                face.surface.descriptor()
+            else {
+                continue;
+            };
+            let mut uses = Vec::new();
+            for wid in std::iter::once(face.outer_wire).chain(face.inner_wires.iter().copied()) {
+                uses.extend(store.wire(wid)?.edges.iter().map(|oe| oe.id));
+            }
+            for (i, &id) in uses.iter().enumerate() {
+                if !uses[i + 1..].contains(&id) {
+                    continue;
+                }
+                let Some((offset, sense)) = meridian(store, store.edge(id)?, frame, radius) else {
+                    continue;
+                };
+                let surface = match surfaces.entry(of.id) {
+                    std::collections::hash_map::Entry::Occupied(e) => *e.get(),
+                    std::collections::hash_map::Entry::Vacant(e) => *e.insert(self.surface(desc)?),
+                };
+                let ctx = *context.get_or_insert_with(|| self.emit("(GEOMETRIC_REPRESENTATION_CONTEXT(2) PARAMETRIC_REPRESENTATION_CONTEXT() REPRESENTATION_CONTEXT('2D SPACE',''))"));
+                // Going north keeps the face to the west: the first p-curve,
+                // for the forward use, is then on the far side of the period.
+                let sides = if sense > 0.0 { [TAU, 0.0] } else { [0.0, TAU] };
+                let pcurves = sides.map(|u| {
+                    let origin = self
+                        .emit_args(format_args!("CARTESIAN_POINT('',({u:.16E},{offset:.16E}))"));
+                    let along = self.emit(&format!("DIRECTION('',(0.0,{sense:.1}))"));
+                    let vector = self.emit(&format!("VECTOR('',#{along},1.0)"));
+                    let line = self.emit(&format!("LINE('',#{origin},#{vector})"));
+                    let rep =
+                        self.emit(&format!("DEFINITIONAL_REPRESENTATION('',(#{line}),#{ctx})"));
+                    self.emit(&format!("PCURVE('',#{surface},#{rep})"))
+                });
+                self.seams.insert(id, pcurves);
+            }
+        }
+        Ok(())
+    }
+}
+
 impl StepEmitter {
     pub(super) fn ellipse_pcurves(
         &mut self,

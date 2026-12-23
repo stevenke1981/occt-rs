@@ -61,15 +61,12 @@ impl Surf {
                 },
             ),
             _ => {
-                let Some(data) = surface.nurbs_surface_data() else {
+                let Some(data) = surface.spline_form() else {
                     return Err(unsupported(
                         "face surface is neither analytic nor a NURBS surface",
                     ));
                 };
-                (
-                    Ax3::STANDARD,
-                    Kind::Nurbs(Arc::new(Nurbs::new(surface, data)?)),
-                )
+                (Ax3::STANDARD, Kind::Nurbs(Arc::new(Nurbs::new(data)?)))
             }
         };
         let hand = frame.x_dir.cross(frame.y_dir).dot(frame.z_dir.as_vec());
@@ -169,6 +166,14 @@ impl Surf {
                 f.origin + self.radial(u) * (major + minor * v.cos()) + z * (minor * v.sin())
             }
         }
+    }
+
+    pub fn point_d1(&self, u: f64, v: f64) -> (Point3, Vec3, Vec3) {
+        if let Kind::Nurbs(n) = &self.kind {
+            return n.point_d1(u, v);
+        }
+        let (su, sv) = self.d1(u, v);
+        (self.point(u, v), su, sv)
     }
 
     pub fn d1(&self, u: f64, v: f64) -> (Vec3, Vec3) {

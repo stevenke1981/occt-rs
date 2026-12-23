@@ -6,7 +6,7 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 use std::sync::Arc;
 
 use occt_core::{Curve3d, KernelResult, Surface, SurfaceDescriptor};
-use occt_geom::Line3d;
+use occt_geom::{BSplineSurface, Line3d};
 use occt_math::{Point3, Vec3};
 use occt_topo::{BRepStore, EdgeId, FaceId, Orientation, Oriented, VertexId};
 
@@ -172,12 +172,20 @@ pub(super) fn edge_curve(
 }
 
 /// Surface of a face in a form that can be bounded: analytic or NURBS.
-fn carrier_of(store: &BRepStore, face: &occt_topo::Face) -> KernelResult<Carrier> {
+fn carrier_of(face: &occt_topo::Face) -> KernelResult<Carrier> {
     let surface = face.surface.clone();
     if surface.descriptor().is_some() || surface.nurbs_surface_data().is_some() {
         return Ok(Carrier::new(surface));
     }
-    if let Some(spline) = crate::exchange::swept_spline(store, face)? {
+    if let Some(data) = surface.spline_form() {
+        let spline = BSplineSurface::new(
+            data.degree_u,
+            data.degree_v,
+            data.knots_u,
+            data.knots_v,
+            data.control_grid,
+            data.weights,
+        )?;
         return Ok(Carrier::new(Arc::new(spline)));
     }
     Err(unsupported(
@@ -611,7 +619,7 @@ impl Model {
         let first = self.faces.len();
         for oriented in faces {
             let face = store.face(oriented.id)?;
-            let carrier = carrier_of(store, face)?;
+            let carrier = carrier_of(face)?;
             let trim = face_trim(store, face, &carrier)?;
             let sense = oriented.orientation.compose(face.orientation) == Orientation::Forward;
             let outward = sense == (handedness(carrier.surface.as_ref()) > 0.0);

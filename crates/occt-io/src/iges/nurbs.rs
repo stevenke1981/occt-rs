@@ -116,7 +116,7 @@ fn arc_count(sweep: f64) -> usize {
 }
 
 /// The same geometry as a clamped B-spline running in the same direction.
-pub(super) fn curve_data(geo: &Geo) -> KernelResult<NurbsCurveData> {
+pub(crate) fn curve_data(geo: &Geo) -> KernelResult<NurbsCurveData> {
     Ok(match geo {
         Geo::Line { a, b } => NurbsCurveData {
             degree: 1,
@@ -160,7 +160,7 @@ pub(super) fn curve_data(geo: &Geo) -> KernelResult<NurbsCurveData> {
 
 /// `profile` turned from angle `from` to `to` about the axis; `u` follows the
 /// profile and `v` the angle.
-pub(super) fn revolve(
+pub(crate) fn revolve(
     profile: &NurbsCurveData,
     origin: Point3,
     axis: Vec3,
