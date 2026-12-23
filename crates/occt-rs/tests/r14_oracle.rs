@@ -74,8 +74,8 @@ fn build(store: &mut BRepStore, steps: &str) -> Result<SolidId, String> {
     Ok(solid)
 }
 
-#[test]
-fn blends_match_open_cascade() {
+/// Every second line of the table, so that the halves run side by side.
+fn compare(half: usize) {
     let table = include_str!("r14_data/features.txt");
     let out = std::env::var_os("R14_OUT").map(std::path::PathBuf::from);
     if let Some(dir) = &out {
@@ -83,7 +83,7 @@ fn blends_match_open_cascade() {
     }
     let mut failures = Vec::new();
     let mut count = 0;
-    for line in table.lines() {
+    for line in table.lines().skip(half).step_by(2) {
         let parts: Vec<&str> = line.split('|').map(str::trim).collect();
         let [name, steps, expected] = parts[..] else {
             panic!("bad table line {line}");
@@ -116,6 +116,16 @@ fn blends_match_open_cascade() {
             std::fs::write(dir.join(format!("{name}.step")), text).expect("write");
         }
     }
-    assert!(count >= 20);
+    assert!(count >= 15);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn blends_match_open_cascade_even_cases() {
+    compare(0);
+}
+
+#[test]
+fn blends_match_open_cascade_odd_cases() {
+    compare(1);
 }

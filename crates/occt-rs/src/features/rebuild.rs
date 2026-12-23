@@ -18,15 +18,18 @@ use occt_topo::{
 use super::adjacency::{Topology, invert};
 use super::blend::Blend;
 use super::curves::{Path, arc, retrim, segment};
+use super::framed::Framed;
 use super::junction::Plan;
+use super::roll::Item;
 use super::section::{V, add, dot, mul, sub};
 use super::{too_large, unsupported};
 
-const TOLERANCE: f64 = 1e-7;
+pub(super) const TOLERANCE: f64 = 1e-7;
 
-struct Builder<'a> {
-    store: &'a mut BRepStore,
-    points: Vec<VertexId>,
+pub(super) struct Builder<'a> {
+    pub store: &'a mut BRepStore,
+    /// The vertex of each point of the plan.
+    pub points: Vec<VertexId>,
     vertices: HashMap<VertexId, VertexId>,
     edges: HashMap<EdgeId, EdgeId>,
     crosses: Vec<EdgeId>,
@@ -36,8 +39,25 @@ struct Builder<'a> {
     crossed: HashMap<usize, bool>,
 }
 
-impl Builder<'_> {
-    fn edge(
+impl<'a> Builder<'a> {
+    pub fn new(store: &'a mut BRepStore, plan: &Plan) -> Self {
+        let points = plan
+            .points
+            .iter()
+            .map(|&p| store.add_vertex(p, TOLERANCE))
+            .collect();
+        Self {
+            store,
+            points,
+            vertices: HashMap::new(),
+            edges: HashMap::new(),
+            crosses: Vec::new(),
+            contacts: Vec::new(),
+            crossed: HashMap::new(),
+        }
+    }
+
+    pub fn edge(
         &mut self,
         start: VertexId,
         end: VertexId,
@@ -151,29 +171,26 @@ impl Builder<'_> {
         ])
     }
 
-    /// Rewrites one wire of `face`, bridging the gaps left at end faces.
+    /// Copies one wire of a face from its items, bridging the gaps left at
+    /// end faces.
     fn wire(
         &mut self,
         plan: &Plan,
-        blends: &[Blend],
-        face: FaceId,
-        wire: &[Oriented<Edge>],
+        items: Vec<Item>,
         changed: &mut bool,
     ) -> KernelResult<Vec<Oriented<Edge>>> {
         let mut uses = Vec::new();
-        for oe in wire {
-            let new = match blends.iter().position(|b| b.edge == oe.id) {
-                Some(k) => {
+        for item in items {
+            uses.push(match item {
+                Item::New(oe) => {
                     *changed = true;
-                    let side = usize::from(blends[k].faces[1] == face);
-                    self.contacts[k][side]
+                    oe
                 }
-                None => {
+                Item::Keep(oe) => {
                     *changed |= (0..2).any(|k| plan.moved.contains_key(&(oe.id, k)));
-                    self.side_edge(plan, oe.id)?
+                    Oriented::new(self.side_edge(plan, oe.id)?, oe.orientation)
                 }
-            };
-            uses.push(Oriented::new(new, oe.orientation));
+            });
         }
         let mut out: Vec<Oriented<Edge>> = Vec::new();
         for (i, &oe) in uses.iter().enumerate() {
@@ -198,27 +215,28 @@ impl Builder<'_> {
         Ok(out)
     }
 
-    fn face(
+    fn face<F>(
         &mut self,
         topo: &Topology,
         plan: &Plan,
-        blends: &[Blend],
         id: FaceId,
-    ) -> KernelResult<FaceId> {
+        rewrite: &F,
+    ) -> KernelResult<FaceId>
+    where
+        F: Fn(&Self, FaceId, &[Oriented<Edge>]) -> KernelResult<Vec<Item>>,
+    {
         let face = self.store.face(id)?.clone();
         let mut changed = false;
         let mut wires = Vec::new();
         for w in &topo.wires[&id] {
-            wires.push(self.wire(plan, blends, id, w, &mut changed)?);
+            let items = rewrite(self, id, w)?;
+            wires.push(self.wire(plan, items, &mut changed)?);
         }
-        let surface = if changed {
-            let descriptor = face
-                .surface
-                .descriptor()
-                .ok_or_else(|| unsupported("a trimmed face is not an analytic surface"))?;
-            make_surface(descriptor, self.window(descriptor, &wires)?)?
-        } else {
-            face.surface.clone()
+        let surface = match face.surface.descriptor() {
+            Some(descriptor) if changed => {
+                make_surface(descriptor, self.window(descriptor, &wires)?)?
+            }
+            _ => Framed::wrap(face.surface.clone()),
         };
         let mut ids = wires
             .into_iter()
@@ -232,6 +250,66 @@ impl Builder<'_> {
             orientation: face.orientation,
             tolerance: face.tolerance,
         }))
+    }
+
+    /// A face bounded by one loop, `natural` if its outward normal is the
+    /// surface normal.
+    pub fn face_with(
+        &mut self,
+        surface: Arc<dyn Surface>,
+        uses: Vec<Oriented<Edge>>,
+        natural: bool,
+        tolerance: f64,
+    ) -> FaceId {
+        let outer_wire = self.store.add_wire(Wire::new(uses, true));
+        self.store.add_face(Face {
+            surface,
+            outer_wire,
+            inner_wires: Vec::new(),
+            orientation: if natural {
+                Orientation::Forward
+            } else {
+                Orientation::Reversed
+            },
+            tolerance,
+        })
+    }
+
+    /// Copies every face, rewritten by `rewrite`, and adds `added` to the
+    /// shells of the faces they sit beside.
+    pub fn assemble<F>(
+        &mut self,
+        topo: &Topology,
+        plan: &Plan,
+        added: Vec<(FaceId, FaceId)>,
+        rewrite: F,
+    ) -> KernelResult<SolidId>
+    where
+        F: Fn(&Self, FaceId, &[Oriented<Edge>]) -> KernelResult<Vec<Item>>,
+    {
+        let mut shells: Vec<Vec<Oriented<Face>>> = Vec::new();
+        for faces in &topo.shells {
+            let mut out = Vec::new();
+            for of in faces {
+                let new = self.face(topo, plan, of.id, &rewrite)?;
+                out.push(Oriented::new(new, of.orientation));
+            }
+            shells.push(out);
+        }
+        for (beside, face) in added {
+            let shell = topo
+                .shells
+                .iter()
+                .position(|s| s.iter().any(|f| f.id == beside))
+                .unwrap_or(0);
+            shells[shell].push(Oriented::forward(face));
+        }
+        let mut ids = shells
+            .into_iter()
+            .map(|faces| self.store.add_shell(Shell::new(faces, true)))
+            .collect::<Vec<_>>();
+        let outer = ids.remove(0);
+        Ok(self.store.add_solid(Solid::new(outer, ids)))
     }
 
     /// Parameter rectangle of the boundary on an analytic surface.
@@ -321,18 +399,7 @@ impl Builder<'_> {
             None => self.window(surface, std::slice::from_ref(&uses))?,
         };
         let surface = make_surface(surface, domain)?;
-        let wire = self.store.add_wire(Wire::new(uses, true));
-        Ok(self.store.add_face(Face {
-            surface,
-            outer_wire: wire,
-            inner_wires: Vec::new(),
-            orientation: if natural {
-                Orientation::Forward
-            } else {
-                Orientation::Reversed
-            },
-            tolerance: TOLERANCE,
-        }))
+        Ok(self.face_with(surface, uses, natural, TOLERANCE))
     }
 
     fn cross_use(&mut self, plan: &Plan, cross: usize, from: usize) -> Oriented<Edge> {
@@ -522,20 +589,7 @@ pub(super) fn solid(
     blends: &[Blend],
     plan: &Plan,
 ) -> KernelResult<SolidId> {
-    let points = plan
-        .points
-        .iter()
-        .map(|&p| store.add_vertex(p, TOLERANCE))
-        .collect();
-    let mut b = Builder {
-        store,
-        points,
-        vertices: HashMap::new(),
-        edges: HashMap::new(),
-        crosses: Vec::new(),
-        contacts: Vec::new(),
-        crossed: HashMap::new(),
-    };
+    let mut b = Builder::new(store, plan);
     for cross in &plan.crosses {
         let id = b.edge(
             b.points[cross.ends[0]],
@@ -551,24 +605,10 @@ pub(super) fn solid(
         let pair = [b.contact(plan, blend, k, 0)?, b.contact(plan, blend, k, 1)?];
         b.contacts.push(pair);
     }
-    let mut shells: Vec<Vec<Oriented<Face>>> = Vec::new();
-    for faces in &topo.shells {
-        let mut out = Vec::new();
-        for of in faces {
-            let new = b.face(topo, plan, blends, of.id)?;
-            out.push(Oriented::new(new, of.orientation));
-        }
-        shells.push(out);
-    }
-    let shell_of = |face: FaceId| {
-        topo.shells
-            .iter()
-            .position(|s| s.iter().any(|f| f.id == face))
-            .unwrap_or(0)
-    };
+    let mut added = Vec::new();
     for (k, blend) in blends.iter().enumerate() {
         let face = b.blend_face(plan, blend, k)?;
-        shells[shell_of(blend.faces[0])].push(Oriented::forward(face));
+        added.push((blend.faces[0], face));
     }
     for corner in &plan.corners {
         let mut arcs = Vec::new();
@@ -594,12 +634,18 @@ pub(super) fn solid(
             uses.push(arcs.remove(n));
         }
         let face = b.outward_face(corner.surface, corner.outward, uses, None)?;
-        shells[shell_of(corner.beside)].push(Oriented::forward(face));
+        added.push((corner.beside, face));
     }
-    let mut ids = shells
-        .into_iter()
-        .map(|faces| b.store.add_shell(Shell::new(faces, true)))
-        .collect::<Vec<_>>();
-    let outer = ids.remove(0);
-    Ok(b.store.add_solid(Solid::new(outer, ids)))
+    b.assemble(topo, plan, added, |b, face, wire| {
+        Ok(wire
+            .iter()
+            .map(|&oe| match blends.iter().position(|x| x.edge == oe.id) {
+                Some(k) => {
+                    let side = usize::from(blends[k].faces[1] == face);
+                    Item::New(Oriented::new(b.contacts[k][side], oe.orientation))
+                }
+                None => Item::Keep(oe),
+            })
+            .collect())
+    })
 }

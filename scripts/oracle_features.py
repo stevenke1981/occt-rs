@@ -6,6 +6,13 @@
         test -p occt-rs --test r14_oracle`) and compares volume, area, face
         count and BRepCheck validity with the same operations done by OCCT.
 
+  python scripts/oracle_features.py rolling DIR
+        the same for the B-spline blends of `r14_rolling.rs`, against OCCT's
+        own (approximated) fillets
+  python scripts/oracle_features.py saddle
+        the exact volumes a ball of radius 0.8 adds to and removes from the two
+        saddle edges, by quadrature, independent of both kernels (needs numpy)
+
 A case is a list of steps: a first solid, Booleans with further solids, and
 blends of the edges closest to the given points.
 """
@@ -15,7 +22,8 @@ from pathlib import Path
 
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
 from OCP.BRepBuilderAPI import (BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakePolygon,
-                                BRepBuilderAPI_MakeVertex)
+                                BRepBuilderAPI_MakeVertex, BRepBuilderAPI_Sewing,
+                                BRepBuilderAPI_Transform)
 from OCP.BRepCheck import BRepCheck_Analyzer
 from OCP.BRepExtrema import BRepExtrema_DistShapeShape
 from OCP.BRepFilletAPI import BRepFilletAPI_MakeChamfer, BRepFilletAPI_MakeFillet
@@ -24,12 +32,16 @@ from OCP.BRepPrimAPI import (BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCone,
                              BRepPrimAPI_MakeCylinder, BRepPrimAPI_MakePrism,
                              BRepPrimAPI_MakeSphere)
 from OCP.GProp import GProp_GProps
+from OCP.Geom import Geom_BSplineSurface
 from OCP.STEPControl import STEPControl_Reader
 from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_SOLID
+from OCP.ShapeFix import ShapeFix_Solid
+from OCP.TColStd import TColStd_Array1OfInteger, TColStd_Array1OfReal
+from OCP.TColgp import TColgp_Array2OfPnt
 from OCP.TopExp import TopExp
 from OCP.TopTools import TopTools_IndexedMapOfShape
 from OCP.TopoDS import TopoDS
-from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt, gp_Vec
+from OCP.gp import gp_Ax1, gp_Ax2, gp_Dir, gp_Pnt, gp_Trsf, gp_Vec
 
 TABLE = Path(__file__).resolve().parents[1] / "crates/occt-rs/tests/r14_data/features.txt"
 
@@ -120,8 +132,51 @@ CASES = [
 ]
 
 
+def wavy_block():
+    """The 10 x 10 x 8 block of `r04_common` with a bicubic lid."""
+    poles = TColgp_Array2OfPnt(1, 5, 1, 5)
+    lifts = [1.5, -1.0, 0.8, -1.2, 2.0, 0.5, 1.0, -0.7, 1.2]
+    for i in range(5):
+        for j in range(5):
+            inner = 0 < i < 4 and 0 < j < 4
+            z = 8 + (lifts[(i - 1) * 3 + j - 1] if inner else 0)
+            poles.SetValue(i + 1, j + 1, gp_Pnt(2.5 * i, 2.5 * j, z))
+    knots, mults = TColStd_Array1OfReal(1, 3), TColStd_Array1OfInteger(1, 3)
+    for k, (value, count) in enumerate(((0, 4), (0.5, 1), (1, 4)), 1):
+        knots.SetValue(k, value)
+        mults.SetValue(k, count)
+    lid = Geom_BSplineSurface(poles, knots, knots, mults, mults, 3, 3)
+    sewing = BRepBuilderAPI_Sewing(1e-7)
+    sewing.Add(BRepBuilderAPI_MakeFace(lid, 1e-7).Face())
+    corners = [(0, 0), (10, 0), (10, 10), (0, 10)]
+    faces = [[(x, y, 0) for x, y in corners]]
+    for (x0, y0), (x1, y1) in zip(corners, corners[1:] + corners[:1]):
+        faces.append([(x0, y0, 0), (x1, y1, 0), (x1, y1, 8), (x0, y0, 8)])
+    for points in faces:
+        wire = BRepBuilderAPI_MakePolygon()
+        for point in points:
+            wire.Add(gp_Pnt(*point))
+        wire.Close()
+        sewing.Add(BRepBuilderAPI_MakeFace(wire.Wire()).Face())
+    sewing.Perform()
+    solid = ShapeFix_Solid().SolidFromShell(TopoDS.Shell_s(sewing.SewedShape()))
+    assert BRepCheck_Analyzer(solid).IsValid()
+    return solid
+
+
 def primitive(words):
+    if words[0] == "wavy":
+        return wavy_block()
     kind, v = words[0], [float(w) for w in words[1:]]
+    if kind == "xcyl":
+        frame = gp_Ax2(gp_Pnt(*v[:3]), gp_Dir(1, 0, 0), gp_Dir(0, 1, 0))
+        return BRepPrimAPI_MakeCylinder(frame, v[3], v[4]).Shape()
+    if kind == "tilted":
+        # A slab above z = 7, turned by 0.4 about the line (0, t, 7).
+        slab = BRepPrimAPI_MakeBox(gp_Pnt(-10, -10, 7), 20, 20, 8).Shape()
+        turn = gp_Trsf()
+        turn.SetRotation(gp_Ax1(gp_Pnt(0, 0, 7), gp_Dir(0, 1, 0)), 0.4)
+        return BRepBuilderAPI_Transform(slab, turn).Shape()
     if kind == "box":
         return BRepPrimAPI_MakeBox(gp_Pnt(*v[:3]), *v[3:]).Shape()
     axis = lambda: gp_Ax2(gp_Pnt(*v[:3]), gp_Dir(0, 0, 1))
@@ -206,6 +261,120 @@ def generate():
     TABLE.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
 
 
+def saddle_point():
+    s, c = math.sin(1.9), math.cos(1.9)
+    return (math.sqrt(25 - 9 * c * c), 3 * c, 8 + 3 * s)
+
+
+ROLLING = [
+    ("oblique_fillet", ["cyl 0 0 0 4 10", "cut tilted",
+                        fillet(0.6, (4 * math.cos(1.9), 4 * math.sin(1.9),
+                                     7 - 4 * math.cos(1.9) * math.tan(0.4)))]),
+    ("saddle_fuse_fillet", ["cyl 0 0 0 5 16", "fuse xcyl 0 0 8 3 9",
+                            fillet(0.8, saddle_point())]),
+    ("saddle_cut_fillet", ["cyl 0 0 0 5 16", "cut xcyl 0 0 8 3 9",
+                           fillet(0.8, saddle_point())]),
+    ("sphere_boss_fillet", ["sphere 0 0 0 5", "fuse cyl 1 0.5 0 2 8",
+                            fillet(0.7, around(1, 0.5, 2, math.sqrt(
+                                25 - (1 + 2 * math.cos(1.9)) ** 2
+                                - (0.5 + 2 * math.sin(1.9)) ** 2)))]),
+    ("wavy_cut_fillet", ["wavy", "cut cyl 4.6 5.3 4 2.2 8", fillet(0.5, around(4.6, 5.3, 2.2, 8.3))]),
+    ("wavy_fuse_fillet", ["wavy", "fuse cyl 4.6 5.3 4 2.2 8",
+                          fillet(0.5, around(4.6, 5.3, 2.2, 8.3))]),
+]
+
+
+def rolling(directory):
+    """OCCT approximates these fillets, so the comparison with its own result
+    is looser than the one with its reading of ours."""
+    bad = 0
+    for name, steps in ROLLING:
+        theirs = measure(build(steps))
+        reader = STEPControl_Reader()
+        reader.ReadFile(str(Path(directory) / f"{name}.step"))
+        reader.TransferRoots()
+        shape = reader.OneShape()
+        found = measure(shape)
+        valid = BRepCheck_Analyzer(shape).IsValid()
+        solids = len(subshapes(shape, TopAbs_SOLID))
+        ev = abs(found[0] - theirs[0]) / theirs[0]
+        ea = abs(found[1] - theirs[1]) / theirs[1]
+        ok = valid and solids == 1 and ev <= 5e-4 and ea <= 6e-4
+        bad += not ok
+        print(f"{name:20} ours {found[0]:14.8f} {found[1]:13.8f} occt {theirs[0]:14.8f} "
+              f"{theirs[1]:13.8f} dV {ev:.1e} dA {ea:.1e} faces {found[2]}/{theirs[2]} "
+              f"valid {valid} {'OK' if ok else 'FAIL'}")
+    print(f"{bad} failures")
+    return bad
+
+
+def saddle(nodes=32, stations=360, radius=5.0, hole=3.0, ball=0.8):
+    """Integrates the region between the two cylinders and the rolling ball in
+    the planes normal to the ball's path."""
+    import numpy as np
+
+    weights_x, weights = np.polynomial.legendre.leggauss(nodes)
+    for name, cut in (("added by the boss fillet", False), ("removed by the hole fillet", True)):
+        a = radius - ball if cut else radius + ball
+        b = hole + ball
+
+        def spine(t):
+            y = b * np.cos(t)
+            return np.array([np.sqrt(a * a - y * y), y, 8 + b * np.sin(t)])
+
+        def inside(q):
+            big = np.hypot(q[0], q[1]) < radius
+            boss = np.hypot(q[1], q[2] - 8) < hole
+            return (big and not boss) if cut else (big or (boss and q[0] > 0))
+
+        def edge(u):
+            y = hole * np.cos(u)
+            return np.array([np.sqrt(radius ** 2 - y * y), y, 8 + hole * np.sin(u)])
+
+        total = 0.0
+        for t in np.arange(stations) * 2 * np.pi / stations:
+            centre = spine(t)
+            h = 1e-4
+            first = (spine(t + h) - spine(t - h)) / (2 * h)
+            second = (spine(t + h) - 2 * centre + spine(t - h)) / h ** 2
+            speed = np.linalg.norm(first)
+            along = first / speed
+            curvature = (second - along * np.dot(second, along)) / speed ** 2
+            out = np.array([centre[0], centre[1], 0]) / np.hypot(centre[0], centre[1])
+            off = np.array([0, centre[1], centre[2] - 8]) / np.hypot(centre[1], centre[2] - 8)
+            touch = [np.array([radius * out[0], radius * out[1], centre[2]]),
+                     np.array([centre[0], hole * off[1], 8 + hole * off[2]])]
+            e1, e2 = ((p - centre) / ball for p in touch)
+            angle = np.arccos(np.clip(np.dot(e1, e2), -1, 1))
+            e3 = e2 - e1 * np.dot(e1, e2)
+            e3 /= np.linalg.norm(e3)
+            u = t
+            for _ in range(30):
+                f = np.dot(edge(u) - centre, along)
+                u -= f / ((np.dot(edge(u + 1e-6) - centre, along) - f) / 1e-6)
+            corner = edge(u) - centre
+            split = np.arctan2(np.dot(corner, e3), np.dot(corner, e1))
+            area = 0.0
+            for low, high in ((0, split), (split, angle)):
+                for x, w in zip(weights_x, weights):
+                    phi = low + (x + 1) / 2 * (high - low)
+                    ray = np.cos(phi) * e1 + np.sin(phi) * e3
+                    start = inside(centre + ray * (ball + 1e-9))
+                    if start != cut:
+                        continue
+                    near, far = ball, ball + 0.02
+                    while inside(centre + ray * far) == start:
+                        near, far = far, far + 0.02
+                    for _ in range(50):
+                        mid = (near + far) / 2
+                        near, far = (mid, far) if inside(centre + ray * mid) == start else (near, mid)
+                    value = ((near ** 2 - ball ** 2) / 2
+                             - np.dot(curvature, ray) * (near ** 3 - ball ** 3) / 3)
+                    area += w * (high - low) / 2 * value
+            total += area * speed * 2 * np.pi / stations
+        print(f"volume {name}: {total:.9f}")
+
+
 def check(directory):
     bad = 0
     for line in TABLE.read_text(encoding="utf-8").splitlines():
@@ -237,5 +406,9 @@ def check(directory):
 if __name__ == "__main__":
     if sys.argv[1] == "gen":
         generate()
+    elif sys.argv[1] == "saddle":
+        saddle()
+    elif sys.argv[1] == "rolling":
+        sys.exit(1 if rolling(sys.argv[2]) else 0)
     else:
         sys.exit(1 if check(sys.argv[2]) else 0)

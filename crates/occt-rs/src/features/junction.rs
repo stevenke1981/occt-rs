@@ -55,7 +55,7 @@ pub(super) struct Plan {
 }
 
 impl Plan {
-    fn point(&mut self, p: Point3) -> usize {
+    pub fn point(&mut self, p: Point3) -> usize {
         self.points.push(p);
         self.points.len() - 1
     }

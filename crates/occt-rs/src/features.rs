@@ -1,15 +1,22 @@
 //! Local features on existing solids: constant-radius fillets and chamfers
 //! (`BRepFilletAPI_MakeFillet`, `MakeChamfer`).
 //!
-//! Every result is an exact B-Rep. A configuration that cannot be built
-//! exactly is reported as an error; nothing is approximated by a mesh.
+//! Fillets and chamfers that are planes, cylinders, cones, spheres or tori are
+//! exact. Fillets along closed edge loops that need another surface (saddle
+//! and ellipse edges, spline faces) are quintic B-splines within 2e-7 of the
+//! rolling ball, reported as [`Blended::deviation`]. A configuration that
+//! cannot be built is reported as an error; nothing is approximated by a mesh.
 
 mod adjacency;
 mod blend;
+mod carrier;
 mod curves;
+mod framed;
 mod junction;
 mod rebuild;
+mod roll;
 mod section;
+mod spine;
 
 use occt_core::{KernelError, KernelResult};
 use occt_math::Point3;
@@ -48,15 +55,25 @@ pub(crate) fn too_large(detail: impl Into<String>) -> KernelError {
     }
 }
 
+/// A blended solid and how far its blend faces are from exact.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Blended {
+    pub solid: SolidId,
+    /// Zero for planes, cylinders, cones, spheres and tori; for B-spline
+    /// blends the largest distance found from the true rolling-ball surface.
+    pub deviation: f64,
+}
+
 /// Fillets `edges` of `solid` with a constant radius. Edges tangent to a
-/// selected edge are filleted with it, as in Open CASCADE.
+/// selected edge are filleted with it, as in Open CASCADE. Closed edge loops
+/// between other surfaces get a B-spline blend; see [`blend_edges`].
 pub fn fillet_edges(
     store: &mut BRepStore,
     solid: SolidId,
     edges: &[EdgeId],
     radius: f64,
 ) -> KernelResult<SolidId> {
-    blend_edges(store, solid, edges, Profile::Fillet(radius))
+    blend_edges(store, solid, edges, Profile::Fillet(radius)).map(|b| b.solid)
 }
 
 /// Chamfers `edges` of `solid`, setting back `distance` on both faces.
@@ -66,7 +83,7 @@ pub fn chamfer_edges(
     edges: &[EdgeId],
     distance: f64,
 ) -> KernelResult<SolidId> {
-    blend_edges(store, solid, edges, Profile::Chamfer(distance))
+    blend_edges(store, solid, edges, Profile::Chamfer(distance)).map(|b| b.solid)
 }
 
 /// Applies `profile` to `edges` and their tangent chains. The input solid is
@@ -76,7 +93,7 @@ pub fn blend_edges(
     solid: SolidId,
     edges: &[EdgeId],
     profile: Profile,
-) -> KernelResult<SolidId> {
+) -> KernelResult<Blended> {
     let size = profile.size();
     if !size.is_finite() || size <= 1e-6 {
         return Err(KernelError::InvalidParameter {
@@ -99,11 +116,31 @@ pub fn blend_edges(
             });
         }
     }
-    let blends = blend::chain(store, &topo, edges, profile)?;
-    let plan = junction::resolve(store, &topo, &blends, profile)?;
-    let result = rebuild::solid(store, &topo, &blends, &plan)?;
+    let swept = blend::chain(store, &topo, edges, profile).and_then(|blends| {
+        let plan = junction::resolve(store, &topo, &blends, profile)?;
+        rebuild::solid(store, &topo, &blends, &plan)
+    });
+    let (result, deviation) = match (swept, profile) {
+        (Ok(solid), _) => (solid, 0.0),
+        // No plane, cylinder or torus fits: roll a ball along the loop.
+        (Err(error @ KernelError::UnsupportedOperation { .. }), Profile::Fillet(radius)) => {
+            match roll::fillet(store, &topo, edges, radius) {
+                Ok(rolled) => rolled,
+                Err(KernelError::UnsupportedOperation { detail }) => {
+                    return Err(KernelError::UnsupportedOperation {
+                        detail: format!("{error}; {detail}"),
+                    });
+                }
+                Err(other) => return Err(other),
+            }
+        }
+        (Err(error), _) => return Err(error),
+    };
     validate(store, result)?;
-    Ok(result)
+    Ok(Blended {
+        solid: result,
+        deviation,
+    })
 }
 
 /// The blended solid must be closed, clean and have positive volume; a blend
