@@ -334,6 +334,7 @@ PROVEN = {
     # OCCT's volume of a cylinder, ball and box result is off.
     (519, 3): (93.685352, 162.877885),
     (519, 5): (6.543817, 28.588800),
+    (519, 6): (6.344115, 27.463934),
 }
 
 
