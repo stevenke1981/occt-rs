@@ -43,7 +43,8 @@ use crate::step_units::{Contexts, Units, invalid};
 pub use csg::{StepBooleanOp, StepCsg, StepProfile};
 pub use meta::StepValidation;
 pub use shapes::{
-    StepCsgSolid, StepInfo, StepLayer, StepMesh, StepShapes, StepValidationCheck, read_step_shapes,
+    StepCsgSolid, StepInfo, StepLayer, StepMesh, StepOccurrence, StepShapes, StepValidationCheck,
+    read_step_shapes,
 };
 pub use tree::{
     LayerItems, StepAssemblyAttributes, StepMaterial, read_step_assembly,

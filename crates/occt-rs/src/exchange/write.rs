@@ -6,13 +6,13 @@ use std::ops::Range;
 use std::path::Path;
 
 use occt_core::{KernelError, KernelResult};
-use occt_io::{IgesWriteMode, StepItem, StepLengthUnit, StepPart, StepProtocol};
-use occt_math::Trsf;
-use occt_topo::{Assembly, AssemblyNode, BRepStore, ShellId, SolidId};
+use occt_io::{IgesWriteMode, StepLengthUnit, StepProtocol};
+use occt_topo::{BRepStore, ShellId, SolidId};
 
 use super::load::{load_bytes, unsupported};
 use super::measure::measure;
-use super::{Body, Format, ShapeSet, brep, canonical};
+use super::structure::replace_body;
+use super::{Body, Format, ShapeSet, brep, canonical, structure};
 
 /// Largest result file, as in the Forma worker.
 pub const MAX_OUTPUT_BYTES: usize = 256 * 1024 * 1024;
@@ -22,50 +22,9 @@ fn step_text(
     parts: Range<usize>,
     protocol: StepProtocol,
 ) -> KernelResult<String> {
-    let selected = &set.parts[parts];
-    if selected.iter().any(|p| matches!(p.body, Body::Shell(_))) {
-        let items: Vec<StepPart> = selected
-            .iter()
-            .map(|part| StepPart {
-                item: match part.body {
-                    Body::Solid(id) => StepItem::Solid(id),
-                    Body::Shell(id) => StepItem::Shell(id),
-                },
-                name: part.name.clone(),
-                color: part.color,
-            })
-            .collect();
-        let name = selected.first().map_or("", |p| p.name.as_str());
-        let unit = StepLengthUnit::Millimetre;
-        return occt_io::write_step_parts(&set.store, &items, name, unit, protocol);
-    }
-    let solids: Vec<SolidId> = selected
-        .iter()
-        .filter_map(|p| match p.body {
-            Body::Solid(id) => Some(id),
-            Body::Shell(_) => None,
-        })
-        .collect();
-    let attributed = selected.iter().any(|p| p.color.is_some())
-        || (selected.len() > 1 && selected.iter().any(|p| !p.name.is_empty()));
-    if !attributed {
-        let name = selected.first().map_or("", |p| p.name.as_str());
-        return occt_io::write_step_solids_with_protocol(&set.store, &solids, name, protocol);
-    }
-    let mut assembly = Assembly::new("assembly");
-    for (i, part) in selected.iter().enumerate() {
-        let name = if part.name.is_empty() {
-            format!("part {}", i + 1)
-        } else {
-            part.name.clone()
-        };
-        let mut node = AssemblyNode::part(name, solids[i], Trsf::IDENTITY);
-        if let Some(color) = part.color {
-            node = node.with_color(color);
-        }
-        assembly.add_node(node);
-    }
-    occt_io::write_step_assembly_with_protocol(&mut set.store, &assembly, protocol)
+    let model = structure::model(set, parts)?;
+    let unit = StepLengthUnit::Millimetre;
+    occt_io::write_step_model(&set.store, &model, unit, protocol)
 }
 
 /// Whether a face is bounded by nothing but seams and degenerate edges.
@@ -143,7 +102,7 @@ pub fn write_shapes(
     for index in parts.clone() {
         if let Body::Solid(id) = set.parts[index].body {
             if let Some(copy) = canonical::solid(&mut set.store, id)? {
-                set.parts[index].body = Body::Solid(copy);
+                replace_body(set, index, Body::Solid(copy))?;
             }
         }
     }

@@ -88,14 +88,22 @@ impl StyleIndex {
     }
 
     pub(super) fn color_for(&self, item: u64, context_ids: Option<(u64, u64)>) -> Option<ColorRgb> {
-        context_ids
-            .and_then(|(cds, rel)| {
-                self.overrides
-                    .get(&(cds, item))
-                    .or_else(|| self.overrides.get(&(rel, item)))
-                    .copied()
-            })
+        self.occurrence_color(item, context_ids)
             .or_else(|| self.items.get(&item).copied())
+    }
+
+    /// The colour an occurrence gives `item`, if any.
+    pub(super) fn occurrence_color(
+        &self,
+        item: u64,
+        context_ids: Option<(u64, u64)>,
+    ) -> Option<ColorRgb> {
+        context_ids.and_then(|(cds, rel)| {
+            self.overrides
+                .get(&(cds, item))
+                .or_else(|| self.overrides.get(&(rel, item)))
+                .copied()
+        })
     }
 }
 
