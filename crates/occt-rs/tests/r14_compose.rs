@@ -203,3 +203,22 @@ fn blends_on_a_blended_solid_and_a_mirrored_one() {
         Err(other) => panic!("{other}"),
     }
 }
+
+#[test]
+fn a_blend_running_into_a_curved_face_is_refused() {
+    let mut store = BRepStore::new();
+    let shaft = cylinder(&mut store, 0.0, 0.0, 0.0, 5.0, 10.0);
+    let tool = cuboid(&mut store, 6.0, 12.0, 12.0);
+    let tool = transform_solid(
+        &mut store,
+        tool,
+        &Trsf::translation(occt_rs::math::Vec3::new(3.0, -6.0, -1.0)),
+    )
+    .expect("moved");
+    let flat = combine(&mut store, shaft, tool, BooleanOp::Cut);
+    let chord = edges(&store, flat, &[p(3.0, 0.0, 10.0)]);
+    assert!(matches!(
+        chamfer_edges(&mut store, flat, &chord, 0.5),
+        Err(occt_rs::core::KernelError::UnsupportedOperation { .. })
+    ));
+}

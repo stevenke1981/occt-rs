@@ -12,7 +12,7 @@ use occt_geom::{Cone, Cylinder, Plane, Sphere, Torus};
 use occt_math::{Ax3, Point3, Vec3};
 use occt_topo::{
     BRepStore, Edge, EdgeId, Face, FaceId, Orientation, Oriented, Shell, Solid, SolidId, VertexId,
-    Wire, WireId,
+    Wire,
 };
 
 use super::adjacency::{Topology, invert};
@@ -157,12 +157,11 @@ impl Builder<'_> {
         plan: &Plan,
         blends: &[Blend],
         face: FaceId,
-        id: WireId,
+        wire: &[Oriented<Edge>],
         changed: &mut bool,
     ) -> KernelResult<Vec<Oriented<Edge>>> {
-        let wire = self.store.wire(id)?.clone();
         let mut uses = Vec::new();
-        for oe in &wire.edges {
+        for oe in wire {
             let new = match blends.iter().position(|b| b.edge == oe.id) {
                 Some(k) => {
                     *changed = true;
@@ -199,11 +198,17 @@ impl Builder<'_> {
         Ok(out)
     }
 
-    fn face(&mut self, plan: &Plan, blends: &[Blend], id: FaceId) -> KernelResult<FaceId> {
+    fn face(
+        &mut self,
+        topo: &Topology,
+        plan: &Plan,
+        blends: &[Blend],
+        id: FaceId,
+    ) -> KernelResult<FaceId> {
         let face = self.store.face(id)?.clone();
         let mut changed = false;
         let mut wires = Vec::new();
-        for w in std::iter::once(face.outer_wire).chain(face.inner_wires.iter().copied()) {
+        for w in &topo.wires[&id] {
             wires.push(self.wire(plan, blends, id, w, &mut changed)?);
         }
         let surface = if changed {
@@ -550,7 +555,7 @@ pub(super) fn solid(
     for faces in &topo.shells {
         let mut out = Vec::new();
         for of in faces {
-            let new = b.face(plan, blends, of.id)?;
+            let new = b.face(topo, plan, blends, of.id)?;
             out.push(Oriented::new(new, of.orientation));
         }
         shells.push(out);

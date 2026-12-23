@@ -98,6 +98,7 @@ fn cross(
         if n.dot(along).abs() > 1e-7 {
             return Err(unsupported("a face is not tangent to its edge"));
         }
+        // Left of the travel, seen from outside: the side the face is on.
         let travel = if i == 0 { along } else { -along };
         let t = flat(n.cross(travel));
         let n = unit(flat(n)).ok_or_else(|| unsupported("a face normal is degenerate"))?;

@@ -3,9 +3,10 @@
 use std::collections::HashMap;
 use std::f64::consts::TAU;
 
+use crate::analysis::{PreparedShape, Shape};
 use occt_core::{KernelResult, SurfaceDescriptor};
 use occt_math::{Point3, Vec3};
-use occt_topo::{BRepStore, EdgeId, Face, FaceId, Orientation, Oriented, SolidId, VertexId};
+use occt_topo::{BRepStore, Edge, EdgeId, Face, FaceId, Orientation, Oriented, SolidId, VertexId};
 
 use super::curves::Path;
 use super::unsupported;
@@ -21,6 +22,9 @@ pub(super) struct Use {
 pub(super) struct Topology {
     /// Faces of each shell, outer shell first.
     pub shells: Vec<Vec<Oriented<Face>>>,
+    /// Wires of each face, outer first, running with the face on the left of
+    /// the stored surface normal.
+    pub wires: HashMap<FaceId, Vec<Vec<Oriented<Edge>>>>,
     /// Outward normal equals the natural surface normal.
     pub sense: HashMap<FaceId, bool>,
     pub uses: HashMap<EdgeId, Vec<Use>>,
@@ -31,21 +35,25 @@ pub(super) struct Topology {
 }
 
 impl Topology {
-    pub fn new(store: &BRepStore, solid: SolidId) -> KernelResult<Self> {
+    pub fn new(store: &mut BRepStore, solid: SolidId) -> KernelResult<Self> {
         if !occt_topo::validate_solid(store, solid)?.is_closed_manifold {
             return Err(unsupported("the input solid is not a closed manifold"));
         }
-        let data = store.solid(solid)?;
+        let data = store.solid(solid)?.clone();
         let mut out = Self::default();
         for shell in std::iter::once(data.outer_shell).chain(data.inner_shells.iter().copied()) {
-            let mut faces = Vec::new();
-            for oriented in &store.shell(shell)?.faces {
-                let face = store.face(oriented.id)?;
+            let faces = store.shell(shell)?.faces.clone();
+            for oriented in &faces {
+                let face = store.face(oriented.id)?.clone();
                 let sense = oriented.orientation.compose(face.orientation);
                 out.sense.insert(oriented.id, sense == Orientation::Forward);
-                faces.push(*oriented);
+                let mut wires = Vec::new();
                 for wire in std::iter::once(face.outer_wire).chain(face.inner_wires.clone()) {
-                    for oe in &store.wire(wire)?.edges {
+                    wires.push(store.wire(wire)?.edges.clone());
+                }
+                out.orient(store, oriented.id, &mut wires)?;
+                for wire in &wires {
+                    for oe in wire {
                         let edge = store.edge(oe.id)?;
                         if edge.is_degenerated {
                             out.degenerate.push(edge.start);
@@ -62,10 +70,85 @@ impl Topology {
                         });
                     }
                 }
+                out.wires.insert(oriented.id, wires);
             }
             out.shells.push(faces);
         }
         Ok(out)
+    }
+
+    /// Producers disagree about the direction of wires on reversed faces and
+    /// of holes bounded by a closed edge, so it is found on the face itself.
+    fn orient(
+        &self,
+        store: &mut BRepStore,
+        face: FaceId,
+        wires: &mut [Vec<Oriented<Edge>>],
+    ) -> KernelResult<()> {
+        if store.face(face)?.surface.descriptor().is_none() {
+            return Ok(());
+        }
+        let carrier = surface(store, face)?;
+        let mut region = None;
+        let uses: Vec<EdgeId> = wires.iter().flatten().map(|oe| oe.id).collect();
+        for wire in wires {
+            let mut probe = None;
+            for oe in wire.iter() {
+                let edge = store.edge(oe.id)?;
+                if edge.is_degenerated || uses.iter().filter(|&&e| e == oe.id).count() > 1 {
+                    continue;
+                }
+                let (middle, along) = match &edge.curve {
+                    Some(curve) => {
+                        let t = edge.range.lerp(0.5);
+                        (curve.point(t), curve.d1(t))
+                    }
+                    None => {
+                        let a = store.vertex(edge.start)?.point;
+                        let b = store.vertex(edge.end)?.point;
+                        (a.midpoint(b), b - a)
+                    }
+                };
+                let along = if oe.orientation == Orientation::Forward {
+                    along
+                } else {
+                    -along
+                };
+                probe = along.try_normalize().map(|d| (middle, d.as_vec()));
+                break;
+            }
+            let Some((middle, along)) = probe else {
+                continue;
+            };
+            let along = if self.sense[&face] { along } else { -along };
+            // Left of the travel, seen from outside the material.
+            let left = normal(store, self, face, middle)?.cross(along);
+            if region.is_none() {
+                region = Some(PreparedShape::new(store, Shape::Face(face))?);
+            }
+            let Some(region) = &region else {
+                continue;
+            };
+            let lies = |store: &mut BRepStore, side: Vec3, step: f64| -> KernelResult<bool> {
+                let uv = invert(carrier, middle + side * step);
+                let vertex = store.add_vertex(carrier.point(uv[0], uv[1]), 1e-7);
+                let vertex = PreparedShape::new(store, Shape::Vertex(vertex))?;
+                Ok(region.distance(&vertex)?.distance < 0.1 * step)
+            };
+            for step in [1e-4, 1e-6] {
+                if lies(store, left, step)? {
+                    break;
+                }
+                if lies(store, -left, step)? {
+                    wire.reverse();
+                    for oe in wire.iter_mut() {
+                        *oe = oe.flipped();
+                    }
+                    break;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The two faces of an edge; a seam gives the same face twice.
