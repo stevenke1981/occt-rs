@@ -19,6 +19,7 @@ pub mod analysis;
 pub mod draft;
 pub mod exchange;
 pub mod features;
+pub mod forma;
 pub use draft::{analyze_solid_draft, face_draft_angle};
 pub mod gprop;
 mod trimmed_cylinder;
