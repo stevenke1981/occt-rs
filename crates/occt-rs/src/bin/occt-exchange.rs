@@ -123,6 +123,10 @@ fn mesh_json(set: &mut ShapeSet, tolerance: f64) -> KernelResult<Json> {
     ]))
 }
 
+fn color_json(c: occt_rs::topo::ColorRgb) -> Json {
+    Json::nums(&[f64::from(c.r), f64::from(c.g), f64::from(c.b)])
+}
+
 fn info(set: &mut ShapeSet, options: &Options) -> KernelResult<Vec<(&'static str, Json)>> {
     let report = exchange::report(set)?;
     let bodies = report
@@ -130,9 +134,19 @@ fn info(set: &mut ShapeSet, options: &Options) -> KernelResult<Vec<(&'static str
         .iter()
         .zip(&set.parts)
         .map(|(body, part)| {
-            let color = part.color.map_or(Json::Null, |c| {
-                Json::nums(&[f64::from(c.r), f64::from(c.g), f64::from(c.b)])
-            });
+            let color = part.color.map_or(Json::Null, color_json);
+            let validation = body
+                .validation
+                .iter()
+                .map(|check| {
+                    Json::Obj(vec![
+                        ("quantity", Json::str(check.quantity)),
+                        ("declared", Json::Num(check.declared)),
+                        ("computed", Json::Num(check.computed)),
+                        ("relativeError", Json::Num(check.relative_error)),
+                    ])
+                })
+                .collect();
             Json::Obj(vec![
                 (
                     "type",
@@ -155,6 +169,37 @@ fn info(set: &mut ShapeSet, options: &Options) -> KernelResult<Vec<(&'static str
                 ("wires", Json::count(body.wires)),
                 ("edges", Json::count(body.edges)),
                 ("vertices", Json::count(body.vertices)),
+                ("validation", Json::Arr(validation)),
+            ])
+        })
+        .collect::<Vec<_>>();
+    let details = (0..set.parts.len())
+        .map(|i| set.details.get(&i).cloned().unwrap_or_default())
+        .map(|d| {
+            let materials = d.materials.iter().map(|m| {
+                Json::Obj(vec![
+                    ("name", Json::str(&m.name)),
+                    ("density", optional(m.density_g_cm3)),
+                ])
+            });
+            Json::Obj(vec![
+                ("materials", Json::Arr(materials.collect())),
+                (
+                    "layers",
+                    Json::Arr(d.layers.iter().map(Json::str).collect()),
+                ),
+            ])
+        })
+        .collect();
+    let meshes = set
+        .meshes
+        .iter()
+        .map(|mesh| {
+            Json::Obj(vec![
+                ("name", Json::str(&mesh.name)),
+                ("solid", Json::Bool(mesh.solid)),
+                ("color", mesh.color.map_or(Json::Null, color_json)),
+                ("triangles", Json::count(mesh.mesh.indices.len())),
             ])
         })
         .collect();
@@ -176,6 +221,13 @@ fn info(set: &mut ShapeSet, options: &Options) -> KernelResult<Vec<(&'static str
         ("area", Json::Num(report.area)),
         ("bbox", bbox(report.bbox)),
         ("bodies", Json::Arr(bodies)),
+        ("details", Json::Arr(details)),
+        ("meshes", Json::Arr(meshes)),
+        ("wires", Json::count(set.wires.len())),
+        (
+            "warnings",
+            Json::Arr(set.warnings.iter().map(Json::str).collect()),
+        ),
     ];
     if options.mesh {
         out.push(("mesh", mesh_json(set, options.tolerance.unwrap_or(0.035))?));

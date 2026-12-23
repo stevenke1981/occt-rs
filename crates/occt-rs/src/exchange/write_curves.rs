@@ -115,63 +115,7 @@ pub fn write_step_curves(section: &Section, protocol: StepProtocol) -> KernelRes
         curves.push(format!("#{}", e.curve(&curve.geometry)?));
     }
     let set = e.add(&format!("GEOMETRIC_CURVE_SET('',({}))", curves.join(",")));
-    let (schema, year, application) = match protocol {
-        StepProtocol::Ap203 => (
-            "CONFIG_CONTROL_DESIGN",
-            1994,
-            "configuration_control_3d_design",
-        ),
-        StepProtocol::Ap214 => (
-            "AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }",
-            2000,
-            "automotive_design",
-        ),
-        StepProtocol::Ap242 => (
-            "AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF { 1 0 10303 442 1 1 4 }",
-            2014,
-            "managed_model_based_3d_engineering",
-        ),
-    };
-    let app = e.add(&format!("APPLICATION_CONTEXT('{application}')"));
-    e.add(&format!(
-        "APPLICATION_PROTOCOL_DEFINITION('international standard','{application}',{year},#{app})"
-    ));
-    let product_context = e.add(&format!("PRODUCT_CONTEXT('',#{app},'mechanical')"));
-    let product = e.add(&format!(
-        "PRODUCT('section','section','',(#{product_context}))"
-    ));
-    let formation = e.add(&format!("PRODUCT_DEFINITION_FORMATION('','',#{product})"));
-    let definition_context = e.add(&format!(
-        "PRODUCT_DEFINITION_CONTEXT('part definition',#{app},'design')"
-    ));
-    let definition = e.add(&format!(
-        "PRODUCT_DEFINITION('design','',#{formation},#{definition_context})"
-    ));
-    let shape = e.add(&format!("PRODUCT_DEFINITION_SHAPE('','',#{definition})"));
-    let length = e.add("(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.))");
-    let angle = e.add("(NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.))");
-    let solid_angle = e.add("(NAMED_UNIT(*) SI_UNIT($,.STERADIAN.) SOLID_ANGLE_UNIT())");
-    let uncertainty = e.add(&format!(
-        "UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-07),#{length},\
-         'distance_accuracy_value','confusion accuracy')"
-    ));
-    let context = e.add(&format!(
-        "(GEOMETRIC_REPRESENTATION_CONTEXT(3) \
-         GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#{uncertainty})) \
-         GLOBAL_UNIT_ASSIGNED_CONTEXT((#{length},#{angle},#{solid_angle})) \
-         REPRESENTATION_CONTEXT('',''))"
-    ));
-    let representation = e.add(&format!(
-        "GEOMETRICALLY_BOUNDED_WIREFRAME_SHAPE_REPRESENTATION('',(#{set}),#{context})"
-    ));
-    e.add(&format!(
-        "SHAPE_DEFINITION_REPRESENTATION(#{shape},#{representation})"
-    ));
-    Ok(format!(
-        "ISO-10303-21;\nHEADER;\n\
-         FILE_DESCRIPTION(('occt-rs section curves'),'2;1');\n\
-         FILE_NAME('section','',(''),(''),'occt-rs','occt-rs','');\n\
-         FILE_SCHEMA(('{schema}'));\nENDSEC;\nDATA;\n{}ENDSEC;\nEND-ISO-10303-21;\n",
-        e.data
+    Ok(occt_io::write_step_wireframe(
+        &e.data, e.next, set, "section", protocol,
     ))
 }

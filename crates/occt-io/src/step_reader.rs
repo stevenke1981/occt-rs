@@ -18,13 +18,17 @@ use occt_topo::{
 
 mod args;
 mod attrs;
+mod csg;
 mod curves;
 pub(crate) mod lexer;
+mod meta;
 mod orient;
+mod scene;
 mod shapes;
 mod span;
 mod splines;
 mod surfaces;
+mod tess;
 mod tree;
 use args::{Args, entity_name, expected_err};
 pub(crate) use args::{
@@ -36,7 +40,11 @@ use surfaces::Shape;
 use crate::imported::ImportedSurface;
 use crate::step::{StepDocument, StepEntity};
 use crate::step_units::{Contexts, Units, invalid};
-pub use shapes::{StepShapes, read_step_shapes};
+pub use csg::{StepBooleanOp, StepCsg, StepProfile};
+pub use meta::StepValidation;
+pub use shapes::{
+    StepCsgSolid, StepInfo, StepLayer, StepMesh, StepShapes, StepValidationCheck, read_step_shapes,
+};
 pub use tree::{
     LayerItems, StepAssemblyAttributes, StepMaterial, read_step_assembly,
     read_step_assembly_with_attributes,
@@ -66,16 +74,14 @@ pub fn read_step_solids(input: &str, store: &mut BRepStore) -> KernelResult<Vec<
 
 fn no_solids(doc: &StepDocument) -> KernelError {
     // Name the representation the file does use, so the gap is actionable.
+    let csg = doc.entities.iter().find(|e| scene::is_csg_item(e));
     let other = doc.entities.iter().find(|e| {
         matches!(
             e.entity_type.as_str(),
             "SHELL_BASED_SURFACE_MODEL"
                 | "TESSELLATED_SOLID"
                 | "TESSELLATED_SHELL"
-                | "CSG_SOLID"
                 | "SWEPT_AREA_SOLID"
-                | "EXTRUDED_AREA_SOLID"
-                | "REVOLVED_AREA_SOLID"
                 | "SOLID_REPLICA"
                 | "GEOMETRIC_CURVE_SET"
                 | "GEOMETRIC_SET"
@@ -87,7 +93,14 @@ fn no_solids(doc: &StepDocument) -> KernelError {
             format!("; #{} is a surface model, use read_step_shapes", e.id)
         }
         Some(e) => format!("; unsupported entity {} (#{})", entity_name(e), e.id),
-        None => String::new(),
+        None => match csg {
+            Some(e) => format!(
+                "; #{} is a {} solid, which occt_rs::exchange::load_bytes can build",
+                e.id,
+                entity_name(e)
+            ),
+            None => String::new(),
+        },
     };
     invalid(format!(
         "no MANIFOLD_SOLID_BREP or BREP_WITH_VOIDS entity found{hint}"
@@ -97,12 +110,13 @@ fn no_solids(doc: &StepDocument) -> KernelError {
 impl StepDocument {
     /// As [`read_step_solids`], reusing a parsed document.
     pub fn load_solids(&self, store: &mut BRepStore) -> KernelResult<Vec<SolidId>> {
-        let solids = if self.is_assembly() {
+        let surfaces = self.entities.iter().any(scene::is_surface_item);
+        let solids = if self.is_assembly() && !surfaces {
             let asm = self.load_assembly(store)?;
             let (_, placed) = asm.build_compound(store)?;
             placed.into_iter().map(|part| part.solid).collect()
-        } else if self.has_mapped_items() {
-            shapes::mapped_solids(self, store)?
+        } else if self.has_mapped_items() || (self.is_assembly() && surfaces) {
+            shapes::placed_solids(self, store)?
         } else {
             load_solids(self, store, false)?
         };
@@ -145,6 +159,9 @@ struct StepLoader<'a> {
     legacy_bounds: bool,
     /// Written by occt-rs: analytic faces keep the historical parameter domains.
     native: bool,
+    /// Written by occt-rs 0.1, whose void shells and early bounds broke the
+    /// standard orientation rules.
+    legacy: bool,
     wires: HashMap<(u64, bool), WireId>,
     faces: HashMap<u64, FaceId>,
     shells: HashMap<u64, ShellId>,
@@ -161,6 +178,7 @@ impl<'a> StepLoader<'a> {
             return Err(invalid("duplicate STEP entity number"));
         }
         let native = doc.header_description.contains("occt-rs");
+        let legacy = native && doc.header_name.contains("'occt-rs 0.1'");
         Ok(Self {
             contexts: Contexts::resolve(doc, &entities)?,
             units: Units::default(),
@@ -169,12 +187,13 @@ impl<'a> StepLoader<'a> {
             edges: HashMap::new(),
             // Older occt-rs files wrote every bound as forward even when the
             // stored loop was relative to a reversed surface.
-            legacy_bounds: native
+            legacy_bounds: legacy
                 && !doc.entities.iter().any(|e| {
                     matches!(e.entity_type.as_str(), "FACE_BOUND" | "FACE_OUTER_BOUND")
                         && e.params.ends_with(".F.")
                 }),
             native,
+            legacy,
             wires: HashMap::new(),
             faces: HashMap::new(),
             shells: HashMap::new(),
@@ -228,10 +247,10 @@ impl<'a> StepLoader<'a> {
         let mut inner_shells = Vec::new();
         if solid.entity_type == "BREP_WITH_VOIDS" {
             for mut r in args.ids(2)? {
-                // occt-rs files store void faces already pointing into the cavity
-                // and still flag the shell reversed.
+                // occt-rs 0.1 stored void faces already pointing into the cavity
+                // and still flagged the shell reversed.
                 let ent = self.entity(r)?;
-                if self.native && ent.entity_type == "ORIENTED_CLOSED_SHELL" {
+                if self.legacy && ent.entity_type == "ORIENTED_CLOSED_SHELL" {
                     r = Args::of(ent).id_at(2)?;
                 }
                 inner_shells.push(self.load_shell(r, store, 0)?);

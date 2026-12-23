@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 
 use occt_core::{CurveDescriptor, KernelError, KernelResult, SurfaceDescriptor, TriangleMesh};
 use occt_math::{Ax3, Dir3, Point3, Vec3};
-use occt_topo::{BRepStore, EdgeId, FaceId, Orientation, ShellId, SolidId, VertexId, WireId};
+use occt_topo::{BRepStore, EdgeId, FaceId, Orientation, Shell, SolidId, VertexId, WireId};
 
 use crate::step::{
     StepProtocol, escape_step_string, extract_cartesian_points, parse_step, write_step_header,
@@ -31,7 +31,8 @@ pub(crate) struct Product {
 
 pub(crate) struct StepEmitter {
     unit: StepLengthUnit,
-    protocol: StepProtocol,
+    pub(crate) protocol: StepProtocol,
+    pub(crate) managed: crate::step_product::Managed,
     next_id: u64,
     pub(crate) data: String,
     vertices: HashMap<VertexId, u64>,
@@ -46,6 +47,7 @@ impl StepEmitter {
         Self {
             unit,
             protocol,
+            managed: Default::default(),
             next_id: 1,
             data: String::new(),
             vertices: HashMap::new(),
@@ -54,6 +56,16 @@ impl StepEmitter {
             seams: HashMap::new(),
             faces: HashMap::new(),
         }
+    }
+
+    pub(crate) fn next_id(&self) -> u64 {
+        self.next_id
+    }
+
+    /// Continues after entities numbered below `next_id`.
+    pub(crate) fn resume(&mut self, entities: &str, next_id: u64) {
+        self.data.push_str(entities);
+        self.next_id = next_id;
     }
 
     pub(crate) fn emit_args(&mut self, args: std::fmt::Arguments<'_>) -> u64 {
@@ -72,19 +84,7 @@ impl StepEmitter {
     }
 
     pub(crate) fn context_with_accuracy(&mut self, accuracy_mm: f64) -> StepContext {
-        let app = self.emit(&format!(
-            "APPLICATION_CONTEXT('{}')",
-            self.protocol.application_context()
-        ));
-        self.emit(&format!(
-            "APPLICATION_PROTOCOL_DEFINITION('international standard','{}',{},#{app})",
-            self.protocol.application_protocol(),
-            self.protocol.application_year()
-        ));
-        let product_ctx = self.emit(&format!("PRODUCT_CONTEXT('',#{app},'mechanical')"));
-        let def_ctx = self.emit(&format!(
-            "PRODUCT_DEFINITION_CONTEXT('part definition',#{app},'design')"
-        ));
+        let (product_ctx, def_ctx) = self.application();
 
         let length = match self.unit {
             StepLengthUnit::Millimetre => {
@@ -136,39 +136,31 @@ impl StepEmitter {
         } else {
             "SHAPE_REPRESENTATION"
         };
-        self.product_with_representation(ctx, name, items, kind)
+        self.product_with_representation(ctx, name, items, kind, part)
     }
 
     pub(crate) fn surface_product(&mut self, ctx: StepContext, name: &str, items: &str) {
-        self.product_with_representation(ctx, name, items, "MANIFOLD_SURFACE_SHAPE_REPRESENTATION");
+        let kind = "MANIFOLD_SURFACE_SHAPE_REPRESENTATION";
+        self.product_with_representation(ctx, name, items, kind, true);
     }
 
-    fn product_with_representation(
+    pub(crate) fn product_with_representation(
         &mut self,
         ctx: StepContext,
         name: &str,
         items: &str,
         kind: &str,
+        part: bool,
     ) -> Product {
         let StepContext {
             product_ctx,
             def_ctx,
             context,
         } = ctx;
-        let i = self.next_id;
-        let product = self.emit(&format!(
-            "PRODUCT('product_{i}','{name}','',(#{product_ctx}))"
-        ));
-        let formation = self.emit(&format!("PRODUCT_DEFINITION_FORMATION('','',#{product})"));
-        let definition = self.emit(&format!(
-            "PRODUCT_DEFINITION('design','',#{formation},#{def_ctx})"
-        ));
+        let definition = self.product_definition(name, part, product_ctx, def_ctx);
         let shape = self.emit(&format!("PRODUCT_DEFINITION_SHAPE('','',#{definition})"));
         let rep = self.emit(&format!("{kind}('',({items}),#{context})"));
         self.emit(&format!("SHAPE_DEFINITION_REPRESENTATION(#{shape},#{rep})"));
-        self.emit(&format!(
-            "PRODUCT_RELATED_PRODUCT_CATEGORY('part',$,(#{product}))"
-        ));
         Product { definition, rep }
     }
 
@@ -179,7 +171,7 @@ impl StepEmitter {
         escaped_name: &str,
     ) -> KernelResult<u64> {
         let solid = store.solid(solid_id)?;
-        let outer_id = self.shell(store, solid.outer_shell)?;
+        let outer_id = self.shell(store, store.shell(solid.outer_shell)?, false)?;
         if solid.inner_shells.is_empty() {
             Ok(self.emit(&format!(
                 "MANIFOLD_SOLID_BREP('{escaped_name}',#{outer_id})"
@@ -187,7 +179,9 @@ impl StepEmitter {
         } else {
             let mut voids = Vec::with_capacity(solid.inner_shells.len());
             for &inner in &solid.inner_shells {
-                let sid = self.shell(store, inner)?;
+                // The void shell is written facing out of the void, as Open
+                // CASCADE does, and the oriented shell turns it around.
+                let sid = self.shell(store, store.shell(inner)?, true)?;
                 let os = self.emit(&format!("ORIENTED_CLOSED_SHELL('',*,#{sid},.F.)"));
                 voids.push(format!("#{os}"));
             }
@@ -335,9 +329,15 @@ impl StepEmitter {
             refs.push(format!("#{oe_id}"));
         }
         if refs.is_empty() {
-            return Err(KernelError::InvalidTopology {
-                detail: format!("wire {wid:?} has no non-degenerate edges for STEP export"),
-            });
+            // A loop that is only a pole or an apex, as on a whole sphere.
+            let edge = wire
+                .edges
+                .first()
+                .ok_or_else(|| KernelError::InvalidTopology {
+                    detail: format!("wire {wid:?} has no edges for STEP export"),
+                })?;
+            let vertex = self.vertex_point(store, store.edge(edge.id)?.start)?;
+            return Ok(self.emit(&format!("VERTEX_LOOP('',#{vertex})")));
         }
         Ok(self.emit(&format!("EDGE_LOOP('',({}))", refs.join(","))))
     }
@@ -397,16 +397,23 @@ impl StepEmitter {
         Ok(id)
     }
 
-    fn shell(&mut self, store: &BRepStore, shell_id: ShellId) -> KernelResult<u64> {
-        let shell = store.shell(shell_id)?;
+    /// `turned` writes every face with the opposite sense.
+    pub(crate) fn shell(
+        &mut self,
+        store: &BRepStore,
+        shell: &Shell,
+        turned: bool,
+    ) -> KernelResult<u64> {
         let mut surfaces = self.ellipse_pcurves(store, shell)?;
         self.sphere_seams(store, shell, &mut surfaces)?;
         let mut face_refs = Vec::with_capacity(shell.faces.len());
         for of in &shell.faces {
             let face = store.face(of.id)?;
-            let same_sense = match of.orientation.compose(face.orientation) {
-                Orientation::Forward => ".T.",
-                Orientation::Reversed => ".F.",
+            // Turning a face reverses its normal and its loops together.
+            let sense = of.orientation.compose(face.orientation);
+            let same_sense = match (sense, turned) {
+                (Orientation::Forward, false) | (Orientation::Reversed, true) => ".T.",
+                _ => ".F.",
             };
             let outer_loop = self.edge_loop(store, face.outer_wire)?;
             let mut bounds = vec![format!(
@@ -542,7 +549,8 @@ pub fn write_step_solids_in_unit_with_protocol(
     Ok(finish(emitter, &name))
 }
 
-pub(crate) fn finish(emitter: StepEmitter, name: &str) -> String {
+pub(crate) fn finish(mut emitter: StepEmitter, name: &str) -> String {
+    emitter.product_management();
     let protocol = emitter.protocol;
     let description = format!("occt-rs analytic B-Rep STEP {protocol} export");
     let mut out = String::new();

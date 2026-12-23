@@ -16,7 +16,10 @@ pub mod step;
 pub mod step_asm;
 pub mod step_brep;
 pub mod step_nurbs;
+mod step_product;
 pub mod step_reader;
+mod step_shapes_write;
+pub use step_shapes_write::{StepItem, StepPart, write_step_parts, write_step_wireframe};
 mod step_trim;
 mod step_units;
 pub use step_units::StepLengthUnit;
@@ -30,7 +33,7 @@ pub use trim_mesh::{
 };
 mod trim_props;
 mod trim_uv;
-pub use trim_props::{BrepProperties, shell_properties, solid_properties};
+pub use trim_props::{BrepProperties, shell_properties, solid_centroid, solid_properties};
 pub mod threemf;
 pub use threemf::write_3mf;
 
@@ -64,8 +67,10 @@ pub use step_nurbs::{
     write_step_nurbs_surface_with_protocol,
 };
 pub use step_reader::{
-    LayerItems, StepAssemblyAttributes, StepMaterial, StepShapes, read_step_assembly,
-    read_step_assembly_with_attributes, read_step_shapes, read_step_solid, read_step_solids,
+    LayerItems, StepAssemblyAttributes, StepBooleanOp, StepCsg, StepCsgSolid, StepInfo, StepLayer,
+    StepMaterial, StepMesh, StepProfile, StepShapes, StepValidation, StepValidationCheck,
+    read_step_assembly, read_step_assembly_with_attributes, read_step_shapes, read_step_solid,
+    read_step_solids,
 };
 pub use step_trim::{
     SewnNurbsSolid, StepNurbsFace, sew_trimmed_nurbs_solid, write_step_trimmed_nurbs,

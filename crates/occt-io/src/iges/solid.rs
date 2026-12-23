@@ -209,7 +209,7 @@ impl<'a, 's> SolidLoader<'a, 's> {
         Ok((self.store.add_wire(Wire::new(edges, true)), poles_only))
     }
 
-    fn face(
+    pub(super) fn face(
         &mut self,
         pointer: usize,
         agrees: bool,

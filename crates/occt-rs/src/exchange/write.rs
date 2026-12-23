@@ -6,7 +6,7 @@ use std::ops::Range;
 use std::path::Path;
 
 use occt_core::{KernelError, KernelResult};
-use occt_io::{IgesWriteMode, StepProtocol};
+use occt_io::{IgesWriteMode, StepItem, StepLengthUnit, StepPart, StepProtocol};
 use occt_math::Trsf;
 use occt_topo::{Assembly, AssemblyNode, BRepStore, ShellId, SolidId};
 
@@ -23,17 +23,29 @@ fn step_text(
     protocol: StepProtocol,
 ) -> KernelResult<String> {
     let selected = &set.parts[parts];
-    let mut solids = Vec::new();
-    for part in selected {
-        match part.body {
-            Body::Solid(id) => solids.push(id),
-            Body::Shell(_) => {
-                return Err(unsupported(
-                    "STEP export of open shells is not supported, use IGES or BREP",
-                ));
-            }
-        }
+    if selected.iter().any(|p| matches!(p.body, Body::Shell(_))) {
+        let items: Vec<StepPart> = selected
+            .iter()
+            .map(|part| StepPart {
+                item: match part.body {
+                    Body::Solid(id) => StepItem::Solid(id),
+                    Body::Shell(id) => StepItem::Shell(id),
+                },
+                name: part.name.clone(),
+                color: part.color,
+            })
+            .collect();
+        let name = selected.first().map_or("", |p| p.name.as_str());
+        let unit = StepLengthUnit::Millimetre;
+        return occt_io::write_step_parts(&set.store, &items, name, unit, protocol);
     }
+    let solids: Vec<SolidId> = selected
+        .iter()
+        .filter_map(|p| match p.body {
+            Body::Solid(id) => Some(id),
+            Body::Shell(_) => None,
+        })
+        .collect();
     let attributed = selected.iter().any(|p| p.color.is_some())
         || (selected.len() > 1 && selected.iter().any(|p| !p.name.is_empty()));
     if !attributed {
@@ -94,20 +106,31 @@ fn brep_text(
     }
 }
 
-/// Total volume of the solids of `parts`.
-fn volume(set: &ShapeSet, parts: Range<usize>) -> KernelResult<(usize, f64)> {
-    let mut total = (0, 0.0);
+/// Solid count and volume, then shell count and area, of `parts`.
+fn totals(set: &ShapeSet, parts: Range<usize>) -> KernelResult<[(usize, f64); 2]> {
+    let mut total = [(0, 0.0); 2];
     for part in &set.parts[parts] {
-        if let Body::Solid(id) = part.body {
-            total.0 += 1;
-            total.1 += measure(&set.store, id)?.volume;
+        match part.body {
+            Body::Solid(id) => {
+                total[0].0 += 1;
+                total[0].1 += measure(&set.store, id)?.volume;
+            }
+            Body::Shell(id) => {
+                total[1].0 += 1;
+                total[1].1 += occt_io::shell_properties(&set.store, id)?.area;
+            }
         }
     }
     Ok(total)
 }
 
+fn same(expected: (usize, f64), found: (usize, f64)) -> bool {
+    found.0 == expected.0 && (found.1 - expected.1).abs() <= 1e-6 * expected.1.abs().max(1.0)
+}
+
 /// Text of `parts` in `format`. The text is loaded again and rejected if the
-/// number of solids or their volume changed.
+/// number of solids or their volume changed, or for STEP the number of shells
+/// or their area.
 pub fn write_shapes(
     set: &mut ShapeSet,
     parts: Range<usize>,
@@ -161,15 +184,17 @@ pub fn write_shapes(
     if text.len() > MAX_OUTPUT_BYTES {
         return Err(unsupported("the result is larger than 256 MiB"));
     }
-    let expected = volume(set, parts)?;
+    let expected = totals(set, parts)?;
     let reread = load_bytes(text.as_bytes(), None)?;
-    let found = volume(&reread, 0..reread.parts.len())?;
-    if found.0 != expected.0 || (found.1 - expected.1).abs() > 1e-6 * expected.1.abs().max(1.0) {
+    let found = totals(&reread, 0..reread.parts.len())?;
+    // IGES and BREP readers may sew shells together differently.
+    let shells = format != Format::Step || same(expected[1], found[1]);
+    if !same(expected[0], found[0]) || !shells {
         return Err(KernelError::IoFormatError {
             format: "exchange",
             detail: format!(
-                "the written file does not read back: {} solids of volume {} became {} of {}",
-                expected.0, expected.1, found.0, found.1
+                "the written file does not read back: solids {:?} became {:?}, shells {:?} became {:?}",
+                expected[0], found[0], expected[1], found[1]
             ),
         });
     }

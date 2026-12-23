@@ -3,8 +3,11 @@
 use std::collections::HashSet;
 
 use occt_core::KernelResult;
+use occt_io::StepValidation;
 use occt_math::{BBox3, Tolerance};
 use occt_topo::{BRepStore, free_boundaries, validate_solid, validate_solid_geometry};
+
+use crate::analysis::{Problem, Shape, check_shape};
 
 use super::bbox::body_bbox;
 use super::facemesh::{body_faces, body_shells};
@@ -19,6 +22,8 @@ pub struct BodyReport {
     /// Every edge is used twice with opposite directions.
     pub closed: bool,
     pub issues: Vec<String>,
+    /// Geometric faults found by [`deep_report`].
+    pub problems: Vec<Problem>,
     /// Signed by face orientation; absent for open shells.
     pub volume: Option<f64>,
     pub area: Option<f64>,
@@ -28,6 +33,18 @@ pub struct BodyReport {
     pub wires: usize,
     pub edges: usize,
     pub vertices: usize,
+    /// Values the source file declares, beside those of the loaded geometry.
+    pub validation: Vec<PropertyCheck>,
+}
+
+/// A declared validation property and its exact counterpart.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PropertyCheck {
+    /// `"volume"`, `"area"` or `"centroid"`; the centroid compares distance.
+    pub quantity: &'static str,
+    pub declared: f64,
+    pub computed: f64,
+    pub relative_error: f64,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -109,8 +126,64 @@ fn examine(store: &mut BRepStore, body: Body, out: &mut BodyReport) -> KernelRes
     Ok(())
 }
 
+/// Compares the declared properties of a part with what was measured.
+fn declared(store: &BRepStore, body: Body, values: StepValidation, out: &mut BodyReport) {
+    let mut add = |quantity, declared: f64, computed: f64, scale: f64| {
+        out.validation.push(PropertyCheck {
+            quantity,
+            declared,
+            computed,
+            relative_error: (computed - declared).abs() / scale.abs().max(1e-12),
+        });
+    };
+    if let (Some(a), Some(b)) = (values.volume, out.volume) {
+        add("volume", a, b, a);
+    }
+    if let (Some(a), Some(b)) = (values.area, out.area) {
+        add("area", a, b, a);
+    }
+    if let (Some(centre), Body::Solid(id)) = (values.centroid, body) {
+        if let (Ok(found), Some(volume)) = (occt_io::solid_centroid(store, id), out.volume) {
+            add("centroid", 0.0, found.distance(centre), volume.abs().cbrt());
+        }
+    }
+}
+
+/// Geometric checks: crossing wires and faces, entities off their surfaces,
+/// shell orientation and cavity placement.
+fn examine_geometry(store: &BRepStore, body: Body, out: &mut BodyReport) {
+    let shape = match body {
+        Body::Solid(id) => Shape::Solid(id),
+        Body::Shell(id) => Shape::Shell(id),
+    };
+    match check_shape(store, shape) {
+        Ok(found) => {
+            out.issues.extend(found.problems.iter().map(|p| {
+                format!(
+                    "{:?}: faces {:?}, edges {:?}, vertices {:?}",
+                    p.kind, p.faces, p.edges, p.vertices
+                )
+            }));
+            out.issues
+                .extend(found.unchecked.iter().map(|u| format!("not checked: {u}")));
+            out.problems = found.problems;
+        }
+        Err(error) => out.issues.push(format!("not checked: {error}")),
+    }
+}
+
 /// Examines every part. Problems are recorded per body, not returned as errors.
 pub fn report(set: &mut ShapeSet) -> KernelResult<Report> {
+    examine_parts(set, false)
+}
+
+/// [`report`] with the geometric checks of [`crate::analysis::check_shape`].
+/// A test that could not run also leaves a body invalid.
+pub fn deep_report(set: &mut ShapeSet) -> KernelResult<Report> {
+    examine_parts(set, true)
+}
+
+fn examine_parts(set: &mut ShapeSet, deep: bool) -> KernelResult<Report> {
     let mut out = Report {
         valid: true,
         ..Report::default()
@@ -123,6 +196,12 @@ pub fn report(set: &mut ShapeSet) -> KernelResult<Report> {
             ..BodyReport::default()
         };
         examine(&mut set.store, body, &mut one)?;
+        if let Some(values) = set.details.get(&index).and_then(|d| d.validation) {
+            declared(&set.store, body, values, &mut one);
+        }
+        if deep {
+            examine_geometry(&set.store, body, &mut one);
+        }
         one.valid = one.issues.is_empty();
         out.valid &= one.valid;
         if one.solid {
