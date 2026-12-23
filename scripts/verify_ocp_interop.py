@@ -497,6 +497,7 @@ def check_booleans(tmp):
         ("miter_cyl", (0, 0, 0), (0, 0, 1), 2, 12),
         ("big_z", (0, 0, -7), (0, 0, 1), 3, 14),
         ("small_x", (-7, 0, 0), (1, 0, 0), 1.5, 14),
+        ("small_x_skew", (-7, 1.0, 0), (1, 0, 0), 1.5, 14),
         ("big_z_long", (0, 0, -10), (0, 0, 1), 3, 20),
         (
             "small_oblique",
@@ -562,6 +563,8 @@ def check_booleans(tmp):
         ("big_z", "small_x", "common cut fuse"),
         ("small_x", "big_z", "cut"),
         ("big_z_long", "small_oblique", "common cut fuse"),
+        ("big_z", "small_x_skew", "common cut fuse"),
+        ("small_x_skew", "big_z", "cut"),
     ]
     for left, right, ops in cases:
         for op in ops.split():

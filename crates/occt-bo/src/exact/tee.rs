@@ -1,4 +1,4 @@
-//! Unequal-radius cylinders (`R > r`) whose axes intersect orthogonally or obliquely.
+//! Unequal-radius cylinders (`R > r + |offset|`) whose axes cross orthogonally, obliquely, or skew.
 //! The intersection consists of two disjoint smooth closed saddle loops represented
 //! as paired clamped cubic B-spline half-curves (`B_SPLINE_CURVE_WITH_KNOTS` in STEP).
 use super::{
@@ -28,6 +28,7 @@ struct Tee {
     n: Dir3,
     r_big: f64,
     r_small: f64,
+    offset_n: f64,
     along_a: f64,
     top_a: f64,
     along_b: f64,
@@ -79,6 +80,7 @@ struct SaddleFrame {
     w: Dir3,
     r_big: f64,
     r_small: f64,
+    offset_n: f64,
     cos_a: f64,
     sin_a: f64,
 }
@@ -86,10 +88,10 @@ struct SaddleFrame {
 impl SaddleFrame {
     fn eval(&self, sigma: f64, theta: f64) -> Point3 {
         let (sin_t, cos_t) = theta.sin_cos();
-        let rad_sq =
-            (self.r_big * self.r_big - self.r_small * self.r_small * cos_t * cos_t).max(0.0);
+        let y = self.offset_n + self.r_small * cos_t;
+        let rad_sq = (self.r_big * self.r_big - y * y).max(0.0);
         let s = (self.r_small * self.cos_a * sin_t + sigma * rad_sq.sqrt()) / self.sin_a;
-        self.center + self.v * s + self.n * (self.r_small * cos_t) + self.w * (self.r_small * sin_t)
+        self.center + self.v * s + self.n * y + self.w * (self.r_small * sin_t)
     }
 }
 
@@ -185,8 +187,22 @@ impl Tee {
         axes(self.center, self.u, self.e_x)
     }
 
+    fn small_center(&self) -> Point3 {
+        self.center + self.n * self.offset_n
+    }
+
+    fn phi_bounds(&self) -> (f64, f64) {
+        let phi_pos = ((self.offset_n + self.r_small) / self.r_big)
+            .clamp(-1.0, 1.0)
+            .asin();
+        let phi_neg = ((self.offset_n - self.r_small) / self.r_big)
+            .clamp(-1.0, 1.0)
+            .asin();
+        (phi_neg, phi_pos)
+    }
+
     fn small_frame(&self) -> KernelResult<Ax3> {
-        axes(self.center, self.v, self.n)
+        axes(self.small_center(), self.v, self.n)
     }
 
     fn window_face(
@@ -195,11 +211,10 @@ impl Tee {
         plus: bool,
         reversed: bool,
     ) -> KernelResult<Oriented<Face>> {
-        let phi0 = (self.r_small / self.r_big).asin();
-        let (idx, u_range, wire) = if plus {
+        let (phi_neg, phi_pos) = self.phi_bounds();
+        let (u_range, wire) = if plus {
             (
-                0,
-                ParamRange::try_new(-phi0, phi0)?,
+                ParamRange::try_new(phi_neg, phi_pos)?,
                 vec![
                     Oriented::forward(self.arcs[0][1]),
                     Oriented::forward(self.arcs[0][0]),
@@ -207,15 +222,13 @@ impl Tee {
             )
         } else {
             (
-                1,
-                ParamRange::try_new(PI - phi0, PI + phi0)?,
+                ParamRange::try_new(PI - phi_pos, PI - phi_neg)?,
                 vec![
                     Oriented::reversed(self.arcs[1][0]),
                     Oriented::reversed(self.arcs[1][1]),
                 ],
             )
         };
-        let _ = idx;
         self.patch(s, self.big_frame()?, self.r_big, u_range, wire, reversed)
     }
 
@@ -272,13 +285,14 @@ impl Tee {
             (1, -self.along_b)
         };
         let fb = self.small_frame()?;
-        let cap_frame = axes(self.center + self.v * offset, self.v, self.n)?;
+        let small_origin = self.small_center();
+        let cap_frame = axes(small_origin + self.v * offset, self.v, self.n)?;
         let v0 = s.add_vertex(
-            self.center + self.v * offset + self.n * self.r_small,
+            small_origin + self.v * offset + self.n * self.r_small,
             self.eps,
         );
         let v1 = s.add_vertex(
-            self.center + self.v * offset - self.n * self.r_small,
+            small_origin + self.v * offset - self.n * self.r_small,
             self.eps,
         );
         let vs = [v0, v1];
@@ -330,17 +344,17 @@ impl Tee {
 
     fn big_shell_with_windows(&self, s: &mut BRepStore) -> KernelResult<Vec<Oriented<Face>>> {
         let fa = self.big_frame()?;
-        let phi0 = (self.r_small / self.r_big).asin();
+        let (phi_neg, phi_pos) = self.phi_bounds();
         let top_frame = axes(self.center + self.u * self.top_a, self.u, self.e_x)?;
         let bot_frame = axes(self.center - self.u * self.along_a, self.u, self.e_x)?;
         let (vt, vb) = self.build_big_cap_vertices(s)?;
         let top_order = [vt[0][1], vt[0][0], vt[1][0], vt[1][1]];
         let bot_order = [vb[0][1], vb[0][0], vb[1][0], vb[1][1]];
         let spans = [
-            (-phi0, phi0),
-            (phi0, PI - phi0),
-            (PI - phi0, PI + phi0),
-            (PI + phi0, TAU - phi0),
+            (phi_neg, phi_pos),
+            (phi_pos, PI - phi_pos),
+            (PI - phi_pos, PI - phi_neg),
+            (PI - phi_neg, TAU + phi_neg),
         ];
         let mut top_arcs = Vec::with_capacity(4);
         let mut bot_arcs = Vec::with_capacity(4);
@@ -376,7 +390,7 @@ impl Tee {
                 s,
                 fa,
                 self.r_big,
-                ParamRange::try_new(-phi0, phi0)?,
+                ParamRange::try_new(phi_neg, phi_pos)?,
                 vec![
                     Oriented::reversed(self.arcs[0][0]),
                     gt[0][0],
@@ -389,7 +403,7 @@ impl Tee {
                 s,
                 fa,
                 self.r_big,
-                ParamRange::try_new(-phi0, phi0)?,
+                ParamRange::try_new(phi_neg, phi_pos)?,
                 vec![
                     bot_arcs[0],
                     gb[0][0],
@@ -402,7 +416,7 @@ impl Tee {
                 s,
                 fa,
                 self.r_big,
-                ParamRange::try_new(PI - phi0, PI + phi0)?,
+                ParamRange::try_new(PI - phi_pos, PI - phi_neg)?,
                 vec![
                     Oriented::forward(self.arcs[1][0]),
                     gt[1][1],
@@ -415,7 +429,7 @@ impl Tee {
                 s,
                 fa,
                 self.r_big,
-                ParamRange::try_new(PI - phi0, PI + phi0)?,
+                ParamRange::try_new(PI - phi_pos, PI - phi_neg)?,
                 vec![
                     bot_arcs[2],
                     gb[1][1],
@@ -428,7 +442,7 @@ impl Tee {
                 s,
                 fa,
                 self.r_big,
-                ParamRange::try_new(phi0, PI - phi0)?,
+                ParamRange::try_new(phi_pos, PI - phi_pos)?,
                 vec![
                     bot_arcs[1],
                     gb[1][0],
@@ -443,7 +457,7 @@ impl Tee {
                 s,
                 fa,
                 self.r_big,
-                ParamRange::try_new(PI + phi0, TAU - phi0)?,
+                ParamRange::try_new(PI - phi_neg, TAU + phi_neg)?,
                 vec![
                     bot_arcs[3],
                     gb[0][1],
@@ -502,7 +516,8 @@ pub(super) fn apply(
     }
     let n = unit(cross)?;
     let delta = small.base - big.base;
-    if delta.dot(n.as_vec()).abs() > eps {
+    let offset_n = delta.dot(n.as_vec());
+    if offset_n.abs() + small.radius >= big.radius - eps {
         return Ok(None);
     }
     let cos_a = u.dot(v);
@@ -531,6 +546,7 @@ pub(super) fn apply(
         w,
         r_big: big.radius,
         r_small: small.radius,
+        offset_n,
         cos_a,
         sin_a,
     };
@@ -562,6 +578,7 @@ pub(super) fn apply(
         n,
         r_big: big.radius,
         r_small: small.radius,
+        offset_n,
         along_a,
         top_a: big.height - along_a,
         along_b,
